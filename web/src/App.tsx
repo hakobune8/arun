@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import RdadPage from './RdadPage'
+import LegacyRuns from './LegacyRuns'
 import type { ButtonHTMLAttributes, Dispatch, FormEvent, ReactNode, SetStateAction } from 'react'
 import {
   Activity,
@@ -160,7 +161,7 @@ function renderTemplateText(template: string, values: Record<string, string>) {
   return rendered
 }
 
-type PageName = 'orchestrates' | 'schedules' | 'storage' | 'agents' | 'audit' | 'rdad'
+type PageName = 'orchestrates' | 'schedules' | 'storage' | 'agents' | 'audit' | 'rdad' | 'history'
 type OrchPanel = 'new' | 'list' | 'detail'
 type DetailTab = 'overview' | 'runs' | 'memory' | 'guidelines' | 'search' | 'github'
 
@@ -870,6 +871,12 @@ function App() {
       </header>
 
       <main className="mx-auto grid max-w-7xl min-w-0 gap-4 overflow-hidden px-4 py-4 md:px-6">
+        {page === 'history' && <LegacyRuns language={language} back={() => navTo('orchestrates')} />}
+        {page === 'orchestrates' && <div className="flex justify-end">
+          <button type="button" className="inline-flex min-h-9 items-center gap-2 rounded-os border border-line px-3 text-sm hover:border-cyan-os" onClick={() => navTo('history')}>
+            <History className="size-4" />{language === 'ja' ? '実行履歴' : 'Run history'}
+          </button>
+        </div>}
         {page === 'orchestrates' ? (
           <OrchestratesPage
             panel={orchPanel}

@@ -330,6 +330,13 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
             <span className="break-all text-sm text-cyan-os">{work.state}</span></div>
+          {(work.state === 'verified' || work.state === 'awaiting_acceptance') && <p className="text-sm text-soft">
+            {work.state === 'awaiting_acceptance'
+              ? t('Contract verified. Awaiting a human decision for this candidate.', '契約検証に合格しました。この候補は人による受入判断を待っています。')
+              : t('Contract verified. This package finished its required checks.', '契約検証に合格しました。この WP の必須検査は完了しています。')}</p>}
+          {work.state === 'accepted' && <p className="text-sm text-green-os">{t('Human acceptance recorded for this candidate.', 'この候補に対する受入判断が記録されています。')}</p>}
+          {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
+            <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{work.reason}</p>}
           <Attempts attempts={attempts} checks={checks} t={t} />
           {request && <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} t={t} />}
