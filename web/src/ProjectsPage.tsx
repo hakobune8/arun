@@ -54,6 +54,10 @@ function projectRoute(hash: string) {
   return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft', execution: params.get('execution') ?? undefined, revision: params.get('revision') ?? undefined }
 }
 
+function awaitingUsageReconciliation(project: Project) {
+  return project.status === 'stopped' && project.reason === 'registered worker stopped; reconcile outstanding usage before reassignment'
+}
+
 function stage(project: Project, t: T) {
   switch (project.status) {
     case 'not_started': return project.remoteHistoryOnly ? t('Previous registration', '以前の登録履歴') : t('Not started', '開始前')
@@ -61,7 +65,8 @@ function stage(project: Project, t: T) {
     case 'decision_required': return project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length
       ? t('Your decision needed', 'あなたの判断待ち') : t('Awaiting a decision', '判断待ち')
     case 'stopping': return t('Checking worker shutdown', '停止確認中')
-    case 'stopped': return t('Stopped', '停止')
+    case 'stopped': return awaitingUsageReconciliation(project)
+      ? t('Stopped: awaiting usage reconciliation', '停止：利用量の照合待ち') : t('Stopped', '停止')
     case 'complete': return t('Complete', '完了')
     case 'unavailable': return t('Status unavailable', '取得失敗')
   }
@@ -75,6 +80,16 @@ function currentPlan(project: Project) {
 
 function nextStep(project: Project, login: string, t: T) {
   if (project.remoteHistoryOnly) return t('See source issues in the repository.', '起点 Issue はリポジトリで確認できます。')
+  if (awaitingUsageReconciliation(project)) {
+    const actor = project.owner || project.nextActor
+    if (actor && actor.toLowerCase() === login.toLowerCase()) {
+      return t('Reconcile the outstanding usage. Work can restart only after reconciliation is complete.',
+        'あなたが利用量を照合します。照合が済んでから再開できます。')
+    }
+    const owner = actor || t('The project owner', 'プロジェクトオーナー')
+    return t(owner + ' reconciles the outstanding usage. Work can restart only after reconciliation is complete.',
+      owner + 'が利用量を照合します。照合が済んでから再開できます。')
+  }
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
@@ -178,6 +193,7 @@ function ProjectCard({ project, source, login, onRefresh, restore, t }: {
   project: Project; source?: RemoteProject; login: string; onRefresh: (message: string) => void; restore?: ProjectVisibility; t: T
 }) {
   const next = nextStep(project, login, t)
+  const usagePending = awaitingUsageReconciliation(project)
   const recoveryWP = project.currentWP || project.recoveryRequest?.wp
   const firstPlan = project.planApprovals?.length === 1 && !project.decisions.length && !project.proposalReviews?.length ? project.planApprovals[0] : undefined
   const combined = project.planRevision && project.planRevision.wp === recoveryWP && project.recoveryRequest?.id === project.planRevision.requestId &&
@@ -204,12 +220,13 @@ function ProjectCard({ project, source, login, onRefresh, restore, t }: {
       {source && source.fullName === project.name && <p className="text-sm"><RepositoryLink project={source} label={t('Open linked repository', '紐付け先を開く')} /></p>}
     </header>
     <div className="grid min-w-0 content-start gap-2">
+      {usagePending && <p className="break-words text-sm font-medium">{next}</p>}
       {source && <RepositoryStatus project={source} canRead t={t} />}
       <ProjectProgress project={project} t={t} />
-      {next && <p className="text-sm">{next}</p>}
-      {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
-      {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
-      {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
+      {!usagePending && next && <p className="text-sm">{next}</p>}
+      {!usagePending && project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
+      {!usagePending && activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
+      {!usagePending && combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
     </div>
     <div className="grid min-w-0 content-start gap-2">
       {source && <RepositoryAction project={source} canRead t={t} />}
@@ -217,15 +234,15 @@ function ProjectCard({ project, source, login, onRefresh, restore, t }: {
         <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
           {t('Review restart plan', '再開計画を確認')} ({plan.wp})
         </a></li>)}</ul>}
-      {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
+      {!usagePending && project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
         wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', 'プロジェクトオーナー')}
         login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
-      {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
+      {!usagePending && visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
         <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
           className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
           {revisionLinkLabel(link.status, t)} ({link.wp})
         </a></li>)}</ul>}
-      {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
+      {!usagePending && prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
         <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
           {t('Read draft', '改訂案を読む')} ({wp})
         </a></li>)}</ul>}
@@ -276,7 +293,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
     const pending = visible.some(project => project.status !== 'complete' && (
-      project.status === 'in_progress' || project.hasPendingProposal || project.hasPendingRecovery ||
+      awaitingUsageReconciliation(project) || project.status === 'in_progress' || project.hasPendingProposal || project.hasPendingRecovery ||
       currentPlan(project)?.status === 'ready' || !!project.planApprovals?.length ||
       project.revisionLinks?.some(link => link.status !== 'blocked') || waitingForAgent(project.recoveryRequest, project.stopId)))
     const polling = pending ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
@@ -297,26 +314,29 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
     <button type="button" className={button + ' ml-2'} onClick={refresh}>{t('Refresh', '再取得')}</button>
     {failure instanceof ApiError && failure.status === 401 && <a href="/auth/login" className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
   if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', 'プロジェクトを読み込み中…')}</p></>
-  const projects = index.projects.map(project => ({ ...project,
-    decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
-    planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) }))
+  const projects = index.projects.map<Project>(project => awaitingUsageReconciliation(project)
+    ? { ...project, decisions: [], planApprovals: [], proposalReviews: [], canStart: false }
+    : { ...project,
+      decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
+      planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) })
   const remotes = { t, login, hash, visibility, legacyProjects: projects, refreshVersion: remoteRefresh, emptyLocal: !projects.length && !index.candidates.length }
   if (hash.startsWith('#repositories/')) return <RemoteProjects {...remotes} />
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
     if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'このプロジェクトは閲覧できません。')}</p></>
     const next = nextStep(project, login, t)
+    const usagePending = awaitingUsageReconciliation(project)
     const focused = !!(route.execution || route.proposal)
     const reviewingDecision = project.status === 'decision_required' && project.decisions.some(item => item.requestId === route.request)
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
         {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('Project work', '作業一覧')}</a>}
       </nav>
-      {!focused && <div>
+      {(!focused || usagePending) && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
         {!reviewingDecision && <div className="mt-1 grid gap-1 text-sm">
           <p className="text-soft">{stage(project, t)}</p>
-          {project.status !== 'not_started' && next && <p>{next}</p>}
+          {project.status !== 'not_started' && next && <p className="break-words">{next}</p>}
         </div>}
       </div>}
       {!focused && !!project.planApprovals?.length && <div className="flex flex-wrap gap-2">{project.planApprovals.map(item =>
@@ -328,9 +348,9 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
         <RemoteProjects {...remotes} legacyId={project.id} />
         {!project.remoteHistoryOnly && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={visibility} returnToList t={t} />}
       </>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      {!usagePending && <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
         remoteHistoryOnly={project.remoteHistoryOnly}
-        projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
+        projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />}
     </section>
   }
   const count = projects.reduce((sum, project) => sum + project.decisions.length, 0)
