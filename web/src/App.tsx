@@ -857,6 +857,11 @@ function App() {
             {session.rdadEnabled && <NavButton active={page === 'rdad'} icon={<ShieldCheck className="size-4" />} onClick={() => navTo('rdad')}>RDAD</NavButton>}
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-3 text-sm text-soft">
+            <button type="button" aria-pressed={page === 'history'} title={language === 'ja' ? '実行履歴' : 'Run history'}
+              className="inline-flex min-h-9 shrink-0 items-center gap-2 rounded-os border border-line px-2 hover:border-cyan-os aria-pressed:text-cyan-os"
+              onClick={() => navTo('history')}>
+              <History className="size-4" /><span className="sr-only xl:not-sr-only">{language === 'ja' ? '実行履歴' : 'Run history'}</span>
+            </button>
             <LanguageSelect language={language} setLanguage={setLanguage} compact />
             {session.user?.avatarUrl ? <img className="size-7 rounded-full" src={session.user.avatarUrl} alt="" /> : null}
             {session.user?.login ? <span className="hidden max-w-40 truncate sm:inline">{session.user.login}</span> : null}
@@ -872,11 +877,6 @@ function App() {
 
       <main className="mx-auto grid max-w-7xl min-w-0 gap-4 overflow-hidden px-4 py-4 md:px-6">
         {page === 'history' && <LegacyRuns language={language} back={() => navTo('orchestrates')} />}
-        {page === 'orchestrates' && <div className="flex justify-end">
-          <button type="button" className="inline-flex min-h-9 items-center gap-2 rounded-os border border-line px-3 text-sm hover:border-cyan-os" onClick={() => navTo('history')}>
-            <History className="size-4" />{language === 'ja' ? '実行履歴' : 'Run history'}
-          </button>
-        </div>}
         {page === 'orchestrates' ? (
           <OrchestratesPage
             panel={orchPanel}
