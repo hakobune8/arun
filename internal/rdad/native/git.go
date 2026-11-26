@@ -128,6 +128,9 @@ func (a Adapter) project(ctx context.Context, scratch, sha string, edits []Edit)
 				return nil, err
 			}
 			if len(out) == 0 {
+				if edit.Delete {
+					return nil, errors.New("deletion requires an existing regular blob")
+				}
 				break
 			}
 			m := treeEntry.FindSubmatch(out)
@@ -155,6 +158,9 @@ func (a Adapter) project(ctx context.Context, scratch, sha string, edits []Edit)
 				return nil, errors.New("base projection exceeds size limit")
 			}
 			total += n
+			if edit.Delete {
+				continue
+			} // deletion is applied only in the trusted index
 			data, err := a.git(ctx, "", nil, "cat-file", "blob", oid)
 			if err != nil {
 				return nil, err

@@ -41,7 +41,7 @@ func CheckEvidence(ctx context.Context, evidenceDir string, approved Contract, i
 	for i, condition := range c.Conditions {
 		row := prior.Manifest.Conditions[i]
 		if row.Status != Pass || row.ID != condition.ID || row.Path != condition.Path ||
-			row.ExpectedSHA256 != condition.SHA256 || row.ArtifactSHA256 != condition.SHA256 {
+			!MatchesPassed(condition, row) {
 			return errors.New("prerequisite artifact does not satisfy the approved condition")
 		}
 	}

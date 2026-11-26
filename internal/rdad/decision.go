@@ -247,14 +247,23 @@ func (c *Controller) CancelGate(ctx context.Context, actor, id string) (*State, 
 // deterministically names the verifier receipt even if the controller exits
 // after the verifier writes it and before the state transaction commits.
 func (c *Controller) Reverify(ctx context.Context, key, wpID string) (*State, error) {
+	return c.reverify(ctx, key, wpID, nil)
+}
+func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evidenceWake) (*State, error) {
 	if !identifier.MatchString(key) || !identifier.MatchString(wpID) {
 		return nil, ErrInvalid
 	}
+	driver, err := lockWriter(filepath.Join(c.dir, "driver.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer driver.Close()
 	lock, err := lockWriter(filepath.Join(c.dir, "writer.lock"))
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Close()
+	tx := &writerTxn{c, lock}
+	defer tx.release()
 	st, err := c.snapshot()
 	if err != nil {
 		return nil, err
@@ -270,6 +279,15 @@ func (c *Controller) Reverify(ctx context.Context, key, wpID string) (*State, er
 		}
 		return st, nil
 	}
+	if wake != nil {
+		current, err := c.evidenceReady(st, wpID)
+		if err != nil {
+			return nil, err
+		}
+		if current == nil || *current != *wake {
+			return st, nil
+		}
+	}
 	if why := c.authority("reverify", "verify"); why != "" {
 		return nil, fmt.Errorf("%w: %s", ErrForbidden, why)
 	}
@@ -278,7 +296,7 @@ func (c *Controller) Reverify(ctx context.Context, key, wpID string) (*State, er
 	}
 	a := &w.Attempts[len(w.Attempts)-1]
 	previous, _ := currentObservation(a)
-	recoverable := w.State == "blocked" && gitSHA.MatchString(a.CandidateSHA) && a.Spent != nil && previous != nil && (previous.Status == "Blocked" || w.Reason == staleContractReason)
+	recoverable := w.State == "blocked" && gitSHA.MatchString(a.CandidateSHA) && a.Terminated && previous != nil && (previous.Status == "Blocked" || w.Reason == staleContractReason)
 	if !recoverable && w.State != "awaiting_acceptance" && w.State != "accepted" && w.State != "verified" {
 		return nil, ErrConflict
 	}
@@ -297,7 +315,22 @@ func (c *Controller) Reverify(ctx context.Context, key, wpID string) (*State, er
 		result.Reason = "no worker for required OS " + contract.TargetOS
 		checkErr = errors.New(result.Reason)
 	} else {
-		result, checkErr = c.verify(ctx, contract, req)
+		originalState, requestID := w.State, w.RequestID
+		w, a, err = c.external(ctx, tx, st, wpID, a.ID, a.Generation, func(child context.Context) { result, checkErr = c.verify(child, contract, req) })
+		if err != nil {
+			return nil, err
+		}
+		if a != latest(w) || w.RequestID != requestID || w.State != originalState {
+			// An owner or generation fence won while the verifier was running.
+			// The protected manifest remains available as a historical observation;
+			// it must not replace the active receipt or reactivate a canceled gate.
+			st.Operations[key] = Operation{SpecSHA256: fprint, Handle: req.AttemptID}
+			st.event("verifier", wpID, "late_reverification", result.ManifestSHA256)
+			if err = c.save(st); err != nil {
+				return nil, err
+			}
+			return st, ErrConflict
+		}
 	}
 	supersede(st, w)
 	w.ContractIndex = &nextIndex
@@ -312,6 +345,7 @@ func (c *Controller) Reverify(ctx context.Context, key, wpID string) (*State, er
 	case result.Status == "Fail":
 		w.State = "failed"
 		w.Reason = result.Reason
+		enforceIteration(st, w)
 	case HumanGateRequired(c.plan, wpID):
 		w.State = "awaiting_acceptance"
 		w.Reason = ""

@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"time"
 
-	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -54,6 +53,11 @@ func validatePlan(p Plan) error {
 			return fmt.Errorf("%w: package %q has invalid identity, base or revisions", ErrInvalid, wp.ID)
 		}
 		known[wp.ID] = true
+		if wp.Publication != nil {
+			if err := wp.Publication.Validate(); err != nil {
+				return fmt.Errorf("%w: package %s publication: %v", ErrInvalid, wp.ID, err)
+			}
+		}
 		if _, err := verify.ContractDigest(wp.Contract); err != nil {
 			return fmt.Errorf("%w: package %s contract: %v", ErrInvalid, wp.ID, err)
 		}
@@ -66,7 +70,7 @@ func validatePlan(p Plan) error {
 			if rev.Units < 0 {
 				return fmt.Errorf("%w: package %s has negative units", ErrInvalid, wp.ID)
 			}
-			if err := native.ValidateInput(wp.BaseSHA, rev.Edits); err != nil {
+			if err := validateRevision(wp.BaseSHA, rev); err != nil {
 				return fmt.Errorf("%w: package %s revision: %v", ErrInvalid, wp.ID, err)
 			}
 		}
@@ -116,7 +120,7 @@ func (c *Controller) snapshot() (*State, error) {
 	}
 	for _, wp := range c.plan.Packages {
 		work := st.Work[wp.ID]
-		if work == nil || work.ID != wp.ID || len(work.Attempts) > len(wp.Attempts) {
+		if work == nil || work.ID != wp.ID {
 			return nil, fmt.Errorf("inconsistent RDAD package %s", wp.ID)
 		}
 		if (work.State == "building" || work.State == "verifying") && len(work.Attempts) == 0 {
@@ -126,16 +130,25 @@ func (c *Controller) snapshot() (*State, error) {
 			return nil, err
 		}
 		for i, a := range work.Attempts {
-			if a.Number != i+1 || a.Reserved != wp.Attempts[i].Units || a.Reserved < 0 ||
+			if a.Revision == 0 && a.CandidateSHA != "" && a.Spent != nil && !a.Terminated {
+				// Before explicit leases, only a returned synchronous build could
+				// save both the candidate and its fixed-price settlement.
+				work.Attempts[i].Terminated = true
+				st.needsWrite = true
+			}
+			ri := revisionIndex(a)
+			if ri < 0 || ri >= len(wp.Attempts) || a.Generation != i+1 || a.Number != i+1 || a.Reserved != wp.Attempts[ri].Units || a.Reserved < 0 ||
 				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(wp.ID, i+1) {
 				return nil, fmt.Errorf("inconsistent RDAD ledger for %s", wp.ID)
 			}
 		}
 	}
+	st.Ledger = c.ledger(&st)
 	return &st, nil
 }
 
 func (c *Controller) save(st *State) error {
+	st.Ledger = c.ledger(st)
 	// Under the sole writer lease the pending path can be reused after a
 	// crash. Readers only consume phase.json, and unrelated files are untouched.
 	pending := filepath.Join(c.dir, "phase.pending")

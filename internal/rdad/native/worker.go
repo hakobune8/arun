@@ -2,6 +2,7 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -26,7 +27,33 @@ const maxContent = 1 << 20
 
 type Edit struct {
 	Path    string `json:"path"`
-	Content string `json:"content"`
+	Content string `json:"content,omitempty"`
+	Delete  bool   `json:"delete,omitempty"`
+}
+
+// A deletion has no content field, including an explicitly empty one.
+func (e *Edit) UnmarshalJSON(raw []byte) error {
+	var v struct {
+		Path    string          `json:"path"`
+		Content json.RawMessage `json:"content"`
+		Delete  bool            `json:"delete"`
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&v); err != nil {
+		return err
+	}
+	edit := Edit{Path: v.Path, Delete: v.Delete}
+	if v.Content != nil {
+		if v.Delete {
+			return errors.New("delete and content cannot be combined")
+		}
+		if err := json.Unmarshal(v.Content, &edit.Content); err != nil {
+			return err
+		}
+	}
+	*e = edit
+	return nil
 }
 
 type Request struct {
@@ -56,7 +83,7 @@ func validateEdits(edits []Edit) error {
 	total := 0
 	for _, edit := range edits {
 		path := strings.ToLower(edit.Path)
-		if len(path) > 256 || seen[path] || edit.Content == "" || !utf8.ValidString(edit.Content) {
+		if len(path) > 256 || seen[path] || (!edit.Delete && edit.Content == "") || (edit.Delete && edit.Content != "") || !utf8.ValidString(edit.Content) {
 			return errors.New("duplicate or invalid edit")
 		}
 		for _, part := range strings.Split(path, "/") {

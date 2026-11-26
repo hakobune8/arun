@@ -14,10 +14,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/publish"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -25,7 +28,7 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	store := filepath.Join(cfg.Directory, "controller")
 	artifacts := filepath.Join(cfg.Directory, "evidence")
 	engines := filepath.Join(cfg.Directory, "native")
-	for _, dir := range []string{store, artifacts, engines} {
+	for _, dir := range []string{store, artifacts, engines, filepath.Join(cfg.Directory, "proposals")} {
 		if err := os.MkdirAll(dir, 0700); err != nil {
 			return nil, err
 		}
@@ -36,11 +39,46 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	}
 	adapter := &native.Adapter{SourceRepo: cfg.Repository, StoreDir: engines}
 	check := func(ctx context.Context, approved verify.Contract, in verify.Request) (verify.Result, error) {
-		return verify.RunWithOutputs(ctx, adapter.GitDir(), artifacts, approved, in, cfg.OutputsDirectory)
+		return verify.RunWithPolicy(ctx, adapter.GitDir(), artifacts, approved, in, cfg.OutputsDirectory, cfg.EvidencePolicy)
 	}
 	c, err := rdad.Open(store, cfg.Plan, adapter.Build, check)
 	if err != nil {
 		return nil, err
+	}
+	c.Publisher = &publish.Broker{CandidateGitDir: adapter.GitDir(), RemoteRoot: filepath.Join(cfg.Directory, "remotes")}
+	if cfg.ProposalDirectory != "" {
+		c.Proposals = &rdad.ProposalStore{Inbox: cfg.ProposalDirectory, Directory: filepath.Join(cfg.Directory, "proposals")}
+	}
+	c.Reconcile = func(ctx context.Context, wp string, a rdad.Attempt) (rdad.WorkerObservation, error) {
+		h, err := adapter.ObserveHandle(ctx, a.ID)
+		obs := rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}
+		if err != nil {
+			return obs, err
+		}
+		if !h.Started && !h.Terminal {
+			return obs, rdad.ErrWorkerAbsent
+		}
+		obs.Terminal, obs.CandidateSHA = h.Terminal, h.CandidateSHA
+		if h.Terminal && h.KnownUsage {
+			units := a.Reserved
+			revision := a.Revision
+			if revision == 0 {
+				revision = a.Number
+			}
+			for _, pkg := range cfg.Plan.Packages {
+				if pkg.ID == wp && revision >= 1 && revision <= len(pkg.Attempts) && pkg.Attempts[revision-1].Meter == "files" {
+					units = h.ChangedFiles
+				}
+			}
+			if h.CandidateSHA == "" {
+				units = h.ChangedFiles
+			}
+			obs.Units = &units
+		}
+		return obs, nil
+	}
+	c.WakeEvidence = func(contract verify.Contract, req verify.Request) (string, error) {
+		return verify.OutputReceiptDigest(cfg.OutputsDirectory, contract, req)
 	}
 	c.CheckEvidence = func(ctx context.Context, contract verify.Contract, in verify.Request, id string) error {
 		return verify.CheckEvidence(ctx, artifacts, contract, in, id)
@@ -50,12 +88,27 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory {
+		if current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
 	}
 	return c, nil
+}
+
+// Only an unopened phase may initialize its native handle store. After a restart
+// an unreadable store leaves outstanding work indeterminate.
+func startRDAD(ctx context.Context, cfg rdadConfig, c *rdad.Controller, key string) (*rdad.State, error) {
+	if _, err := c.Snapshot(); errors.Is(err, rdad.ErrNotStarted) {
+		if cfg.Plan.Revoked || !time.Now().Before(cfg.Plan.Expires) {
+			return nil, rdad.ErrForbidden
+		}
+		adapter := native.Adapter{SourceRepo: cfg.Repository, StoreDir: filepath.Join(cfg.Directory, "native")}
+		if err := adapter.Prepare(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return c.Start(ctx, key)
 }
 
 func (s *Server) recoverRDAD(ctx context.Context) error {
@@ -68,8 +121,33 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 		return err
 	}
 	go func() {
-		if _, err := c.Pump(ctx); err != nil && !errors.Is(err, rdad.ErrNotStarted) && !errors.Is(err, rdad.ErrBusy) && !errors.Is(err, context.Canceled) {
+		_, err := c.Snapshot()
+		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
+			_, err = startRDAD(ctx, cfg, c, cfg.StartKey)
+		} else {
+			_, err = c.Pump(ctx)
+		}
+		if err != nil && !errors.Is(err, rdad.ErrNotStarted) && !errors.Is(err, rdad.ErrBusy) && ctx.Err() == nil {
 			slog.Warn("RDAD recovery held", "error", err)
+		}
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		last := ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				err := c.DriveGranted(ctx)
+				if err == nil || errors.Is(err, rdad.ErrNotStarted) || errors.Is(err, rdad.ErrBusy) {
+					last = ""
+					continue
+				}
+				if ctx.Err() == nil && last != err.Error() {
+					last = err.Error()
+					slog.Warn("RDAD phase is waiting", "reason", last)
+				}
+			}
 		}
 	}()
 	return nil
@@ -147,7 +225,7 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "state", "overview":
 		method = http.MethodGet
-	case "decide", "start", "retry", "revise", "reverify":
+	case "decide", "start", "retry", "revise", "reverify", "publish", "cancel", "reassign", "resume", "pump", "cleanup":
 	default:
 		rdadFailure(w, 404, "unknown RDAD operation")
 		return
@@ -189,6 +267,57 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		state, err = c.DecideBefore(s.rdadContext, user.Login, answer, user.ExpiresAt)
+	case "pump":
+		if err := rdadJSON(r, w, &struct{}{}); err != nil {
+			rdadFailure(w, 400, "expected an empty object")
+			return
+		}
+		state, err = c.Pump(s.rdadContext)
+	case "cancel", "reassign", "resume":
+		var body struct {
+			Key         string `json:"key"`
+			WP          string `json:"wp"`
+			ExecutionID string `json:"executionId,omitempty"`
+			Generation  int    `json:"generation,omitempty"`
+			Reason      string `json:"reason"`
+		}
+		if err := rdadJSON(r, w, &body); err != nil || body.Key == "" || body.WP == "" || strings.TrimSpace(body.Reason) == "" ||
+			(path != "resume" && (body.ExecutionID == "" || body.Generation < 1)) ||
+			(path == "resume" && (body.ExecutionID != "" || body.Generation != 0)) {
+			rdadFailure(w, 400, "invalid execution control request")
+			return
+		}
+		switch path {
+		case "cancel":
+			state, err = c.CancelExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+		case "reassign":
+			state, err = c.Reassign(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+		case "resume":
+			state, err = c.Resume(s.rdadContext, body.Key, body.WP, body.Reason)
+		}
+	case "cleanup":
+		if !slices.Contains(cfg.Plan.Operations, "maintain_evidence") || cfg.Plan.Revoked || !time.Now().Before(cfg.Plan.Expires) {
+			rdadFailure(w, 403, "evidence maintenance not granted")
+			return
+		}
+		var body struct {
+			Plan string `json:"plan,omitempty"`
+		}
+		if err := rdadJSON(r, w, &body); err != nil {
+			rdadFailure(w, 400, "invalid evidence cleanup request")
+			return
+		}
+		res, e := verify.Cleanup(filepath.Join(cfg.Directory, "evidence"), body.Plan)
+		if errors.Is(e, verify.ErrCleanupChanged) {
+			rdadFailure(w, 409, e.Error())
+			return
+		}
+		if e != nil {
+			rdadFailure(w, 503, e.Error())
+			return
+		}
+		_ = json.NewEncoder(w).Encode(res)
+		return
 	default:
 		var body struct {
 			Key string `json:"key"`
@@ -200,7 +329,9 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		}
 		switch path {
 		case "start":
-			state, err = c.Start(s.rdadContext, body.Key)
+			state, err = startRDAD(s.rdadContext, cfg, c, body.Key)
+		case "publish":
+			state, err = c.Publish(s.rdadContext, body.Key, body.WP)
 		case "retry":
 			state, err = c.Retry(s.rdadContext, body.Key, body.WP)
 		case "revise":

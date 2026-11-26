@@ -13,15 +13,19 @@ import (
 	"strings"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
-	OutputsDirectory string    `json:"outputsDirectory,omitempty"`
-	Repository       string    `json:"repository"`
-	Directory        string    `json:"directory"`
-	Plan             rdad.Plan `json:"plan"`
+	StartKey          string               `json:"startKey,omitempty"`
+	ProposalDirectory string               `json:"proposalDirectory,omitempty"`
+	EvidencePolicy    verify.StoragePolicy `json:"evidencePolicy,omitempty"`
+	OutputsDirectory  string               `json:"outputsDirectory,omitempty"`
+	Repository        string               `json:"repository"`
+	Directory         string               `json:"directory"`
+	Plan              rdad.Plan            `json:"plan"`
 }
 
 func rdadWithin(path, parent string) bool {
@@ -80,20 +84,28 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		rdadWithin(path, config.Repository) || rdadWithin(path, config.Directory) {
 		return config, errors.New("keep the grant, candidate repository and storage separate")
 	}
-	if config.OutputsDirectory != "" {
-		config.OutputsDirectory, err = rdadRealPath(config.OutputsDirectory)
+	roots := []string{config.Directory, config.Repository, path}
+	for _, sidecar := range []*string{&config.OutputsDirectory, &config.ProposalDirectory} {
+		if *sidecar == "" {
+			continue
+		}
+		*sidecar, err = rdadRealPath(*sidecar)
 		if err != nil {
 			return config, err
 		}
-		st, err := os.Stat(config.OutputsDirectory)
+		st, err := os.Stat(*sidecar)
 		if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
-			return config, errors.New("build outputs require a private directory")
+			return config, errors.New("RDAD input requires a private directory")
 		}
-		for _, other := range []string{config.Directory, config.Repository, path} {
-			if rdadWithin(config.OutputsDirectory, other) || rdadWithin(other, config.OutputsDirectory) {
-				return config, errors.New("build publisher must be separate from the installation and candidate")
+		for _, other := range roots {
+			if rdadWithin(*sidecar, other) || rdadWithin(other, *sidecar) {
+				return config, errors.New("publisher, proposal, grant, repository and state must be separate")
 			}
 		}
+		roots = append(roots, *sidecar)
+	}
+	if config.EvidencePolicy.LimitBytes < 0 || config.EvidencePolicy.LimitBytes > verify.DefaultLimit || config.EvidencePolicy.MinFreeBytes < 0 {
+		return config, errors.New("invalid evidence budget")
 	}
 	return config, nil
 }

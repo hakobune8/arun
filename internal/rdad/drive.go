@@ -1,0 +1,137 @@
+package rdad
+
+import (
+	"context"
+	"errors"
+	"os"
+
+	"github.com/hakobune8/arun/internal/rdad/verify"
+)
+
+type evidenceWake struct {
+	ExecutionID string
+	Candidate   string
+	ContractSHA string
+	ReceiptSHA  string
+}
+
+func awaitingReceipt(result *verify.Result) bool {
+	if result == nil || result.Status != verify.Blocked {
+		return false
+	}
+	switch result.Reason {
+	case "independent build receipt unavailable", "independent test report unavailable",
+		"independent test report is incomplete or bound to a different subject",
+		"build receipt does not bind the candidate and contract", "independent build output unavailable or corrupt":
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Controller) evidenceReady(st *State, wpID string) (*evidenceWake, error) {
+	w := st.Work[wpID]
+	wp := c.spec(wpID)
+	if w == nil || wp == nil || w.State != "blocked" || c.WakeEvidence == nil || c.authority("reverify", "verify") != "" {
+		return nil, nil
+	}
+	a := latest(w)
+	if a == nil || !gitSHA.MatchString(a.CandidateSHA) || !a.Terminated {
+		return nil, nil
+	}
+	result, req := currentObservation(a)
+	if !awaitingReceipt(result) || req.ExecutionID != a.ID || req.Commit != a.CandidateSHA {
+		return nil, nil
+	}
+	contract := currentContract(*wp, w)
+	binding, err := verify.ContractDigest(contract)
+	if err != nil {
+		return nil, err
+	}
+	digest, err := c.WakeEvidence(contract, req)
+	if errors.Is(err, os.ErrNotExist) || err == nil && digest == "" {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !sha256Text.MatchString(digest) {
+		return nil, ErrInvalid
+	}
+	return &evidenceWake{a.ID, a.CandidateSHA, binding, digest}, nil
+}
+
+// DriveGranted is the opt-in backend tick. It never creates a phase or a
+// human decision. Ordinary pending approvals do no work and emit no events.
+func (c *Controller) DriveGranted(ctx context.Context) error {
+	st, err := c.snapshot()
+	if errors.Is(err, ErrNotStarted) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	needsPump := c.pendingObservations(st)
+	if c.authority() != "" {
+		if !needsPump {
+			return nil
+		}
+		_, err = c.Pump(ctx)
+		if errors.Is(err, ErrBusy) {
+			return nil
+		}
+		return err
+	}
+	for _, spec := range c.plan.Packages {
+		w := st.Work[spec.ID]
+		switch w.State {
+		case "pending", "awaiting_proposal", "building", "verifying", "reconciling", "cancel_requested":
+			if c.authority("build", "verify") == "" && c.dependenciesPassed(spec, st) {
+				needsPump = true
+			}
+		case "blocked":
+			canWakeBudget := w.BlockedKind == "budget" && nextRevision(w) < len(spec.Attempts) && spec.Attempts[nextRevision(w)].Units <= c.available(st)
+			waitResolved := w.BlockedKind == "unresolved_worker" && !unresolvedOtherWorker(st, w.ID)
+			pubReady := (w.BlockedKind == "publication" || w.BlockedKind == "publication_intent") && c.publicationHold(st, w.ID) != w.Reason
+			if ((w.BlockedKind == "unknown" && c.Reconcile != nil) || canWakeBudget || waitResolved || pubReady) && c.authority("build", "verify") == "" {
+				needsPump = true
+			}
+		}
+		for _, p := range w.Publications {
+			if (p.Status == "prepared" || p.Status == "dispatching") && c.authority("publish") == "" {
+				needsPump = true
+			}
+		}
+	}
+	if needsPump {
+		st, err = c.Pump(ctx)
+		if errors.Is(err, ErrBusy) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
+	for _, spec := range c.plan.Packages {
+		wake, e := c.evidenceReady(st, spec.ID)
+		if e != nil {
+			return e
+		}
+		if wake == nil {
+			continue
+		}
+		id, _ := fingerprint([]any{c.planSHA, spec.ID, *wake})
+		key := "auto-check-" + id
+		if _, seen := st.Operations[key]; seen {
+			continue
+		}
+		_, e = c.reverify(ctx, key, spec.ID, wake)
+		if errors.Is(e, ErrBusy) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}

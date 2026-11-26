@@ -32,9 +32,10 @@ const (
 )
 
 type Condition struct {
-	ID     string `json:"id"`
-	Path   string `json:"path"`
-	SHA256 string `json:"sha256"`
+	VerifierSHA256 string `json:"verifierSHA256,omitempty"`
+	ID             string `json:"id"`
+	Path           string `json:"path"`
+	SHA256         string `json:"sha256"`
 }
 type Contract struct {
 	Version    string      `json:"version"`
@@ -48,6 +49,7 @@ type Request struct {
 	Retry       bool   `json:"retry"`
 }
 type ConditionResult struct {
+	VerifierSHA256 string `json:"verifier_sha256,omitempty"`
 	ID             string `json:"id"`
 	Path           string `json:"path"`
 	ExpectedSHA256 string `json:"expected_sha256"`
@@ -108,7 +110,7 @@ func canonical(c Contract) (Contract, string, error) {
 	c.Conditions = append([]Condition(nil), c.Conditions...)
 	sort.Slice(c.Conditions, func(i, j int) bool { return c.Conditions[i].ID < c.Conditions[j].ID })
 	for i, k := range c.Conditions {
-		if !identifier.MatchString(k.ID) || (i > 0 && c.Conditions[i-1].ID == k.ID) || !safePath(k.Path) || !digest.MatchString(k.SHA256) {
+		if !identifier.MatchString(k.ID) || (i > 0 && c.Conditions[i-1].ID == k.ID) || !safePath(k.Path) || !validCheck(k) {
 			return c, "", errors.New("invalid or duplicate condition, artifact path or SHA-256")
 		}
 	}
@@ -143,16 +145,31 @@ func Run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in
 // RunWithLimit applies a smaller store budget, e.g. after a Goal reservation.
 // Infrastructure failures never return a publishable Pass.
 func RunWithLimit(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, limit int64) (Result, error) {
-	return run(ctx, repoDir, evidenceDir, approved, in, limit, "")
+	return run(ctx, repoDir, evidenceDir, approved, in, limit, "", 0)
 }
 
 // RunWithOutputs additionally verifies a protected build's receipt for this
 // exact candidate. The HTTP client and Native worker cannot choose the source.
 func RunWithOutputs(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, outputsDir string) (Result, error) {
-	return run(ctx, repoDir, evidenceDir, approved, in, DefaultLimit, outputsDir)
+	return run(ctx, repoDir, evidenceDir, approved, in, DefaultLimit, outputsDir, 0)
 }
 
-func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, limit int64, outputsDir string) (Result, error) {
+type StoragePolicy struct {
+	LimitBytes   int64 `json:"limitBytes,omitempty"`
+	MinFreeBytes int64 `json:"minFreeBytes,omitempty"`
+}
+
+func RunWithPolicy(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, outputsDir string, p StoragePolicy) (Result, error) {
+	if p.LimitBytes == 0 {
+		p.LimitBytes = DefaultLimit
+	}
+	if p.MinFreeBytes < 0 {
+		return Result{Status: Blocked}, errors.New("invalid minimum free space")
+	}
+	return run(ctx, repoDir, evidenceDir, approved, in, p.LimitBytes, outputsDir, p.MinFreeBytes)
+}
+
+func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, limit int64, outputsDir string, minimumFree int64) (Result, error) {
 	block := func(err error) (Result, error) { return Result{Status: Blocked, Reason: err.Error()}, err }
 	if !identifier.MatchString(in.ExecutionID) || !identifier.MatchString(in.AttemptID) || !gitID.MatchString(in.Commit) {
 		return block(errors.New("invalid execution, attempt or full commit ID"))
@@ -174,6 +191,7 @@ func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in
 		return block(err)
 	}
 	defer s.unlock()
+	s.minimumFree = minimumFree
 
 	// One durable pointer per execution/attempt. Redelivery recovers exactly
 	// the same observation and checks every referenced byte before reusing it.
@@ -205,9 +223,26 @@ func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in
 	}
 	remaining := maxInput
 	blobs := make(map[string][]byte)
+	var outputs []Output
+	var outputErr error
+	if outputsDir != "" {
+		outputs, blobs, outputErr = readOutputs(outputsDir, in.Commit, contractHash, c, remaining)
+		if blobs == nil {
+			blobs = make(map[string][]byte)
+		}
+		for _, data := range blobs {
+			remaining -= len(data)
+		}
+	}
+	reports := map[string]bool{}
 	for _, k := range c.Conditions {
-		row := ConditionResult{ID: k.ID, Path: k.Path, ExpectedSHA256: k.SHA256, Status: Blocked, Reason: setup}
-		if setup == "" {
+		row := ConditionResult{ID: k.ID, Path: k.Path, ExpectedSHA256: k.SHA256, VerifierSHA256: k.VerifierSHA256, Status: Blocked, Reason: setup}
+		if k.VerifierSHA256 != "" {
+			reports[k.Path] = true
+			if setup == "" {
+				row.Status, row.ArtifactSHA256, row.Reason = observeCheck(k, outputs, blobs, in.Commit, contractHash, c.TargetOS)
+			}
+		} else if setup == "" {
 			data, status, reason := source.artifact(ctx, in.Commit, k.Path, remaining)
 			row.Status, row.Reason = status, reason
 			if status == Pass {
@@ -224,15 +259,12 @@ func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in
 		}
 		m.Conditions = append(m.Conditions, row)
 	}
-	if m.Status == Pass && outputsDir != "" {
-		outputs, more, e := readOutputs(outputsDir, in.Commit, contractHash, c, remaining)
-		if e != nil {
-			m.Status, m.Reason = Blocked, e.Error()
-		} else {
-			m.Outputs = outputs
-			for id, bytes := range more {
-				blobs[id] = bytes
-			}
+	if outputErr != nil && m.Status == Pass {
+		m.Status, m.Reason = Blocked, outputErr.Error()
+	}
+	for _, o := range outputs {
+		if !reports[o.Path] {
+			m.Outputs = append(m.Outputs, o)
 		}
 	}
 	if ctx.Err() != nil {

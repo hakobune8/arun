@@ -3,11 +3,7 @@ package native
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,7 +17,7 @@ func scopeContains(root, p string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
+func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buildErr error) {
 	if !platformAvailable() {
 		return "", ErrIsolation
 	}
@@ -37,9 +33,6 @@ func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
 	// The store and source are trusted server configuration; neither comes from the worker.
 	if scopeContains(a.SourceRepo, a.StoreDir) || scopeContains(a.StoreDir, a.SourceRepo) {
 		return "", errors.New("candidate store must be separate from source")
-	}
-	if err := os.MkdirAll(a.StoreDir, 0700); err != nil {
-		return "", err
 	}
 	info, err := os.Lstat(a.StoreDir)
 	if err != nil {
@@ -62,21 +55,36 @@ func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
 	a.StoreDir, a.SourceRepo = store, source
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	if _, err := os.Stat(filepath.Join(a.GitDir(), "HEAD")); os.IsNotExist(err) {
-		if _, err := gitOutput(gitCommand(ctx, nil, "init", "--bare", "--template=", "--initial-branch=main", a.GitDir()), nil); err != nil {
-			return "", err
-		}
-	} else if err != nil {
+	if err := a.healthy(ctx); err != nil {
 		return "", err
 	}
-	input, _ := json.Marshal(req)
-	binding := sha256.Sum256(input)
-	msg := "ARUN Native " + hex.EncodeToString(binding[:])
-	id := sha256.Sum256([]byte(req.ExecutionID))
-	ref := "refs/rdad/executions/" + hex.EncodeToString(id[:])
-	if prior, ok, err := a.existing(ctx, ref, msg); ok || err != nil {
-		return prior, err
+	want := recordFor(req)
+	// Check older immutable execution refs against this approved binding before
+	// creating a handle. A conflicting replay must not consume the original ID.
+	if _, err := a.inspect(ctx, want); err != nil {
+		return "", err
 	}
+	h, oid, err := a.acceptHandle(ctx, want)
+	if err != nil {
+		return "", err
+	}
+	seen, err := a.inspect(ctx, h)
+	if err != nil {
+		return "", err
+	}
+	if seen.CandidateSHA != "" {
+		if h.State == "accepted" {
+			h.State, h.Candidate = "stopped", seen.CandidateSHA
+			if _, err = a.saveHandle(ctx, h, oid); err != nil {
+				return "", err
+			}
+		}
+		return seen.CandidateSHA, nil
+	}
+	if seen.Started {
+		return "", errors.New("native execution already dispatched; reconcile existing handle")
+	}
+	msg := "ARUN Native " + h.Binding
 	if err := a.ensureBase(ctx, req.BaseSHA); err != nil {
 		return "", err
 	}
@@ -111,7 +119,33 @@ func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
 	if err := os.WriteFile(canary, []byte("protected\n"), 0600); err != nil {
 		return "", err
 	}
-	if err := runWorker(ctx, scratch, tree, canary, req.Edits); err != nil {
+	// The CAS is the dispatch fence for duplicate processes. Until the synchronous
+	// subprocess wait returns, a restarted broker can only observe this handle.
+	h.State = "started"
+	startID, err := a.saveHandle(ctx, h, oid)
+	if err != nil {
+		return "", err
+	}
+	// A returned worker call has reaped its child. A killed broker never executes
+	// this cleanup; the unresolved "started" state is deliberately retained.
+	defer func() {
+		if buildErr != nil {
+			stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer stopCancel()
+			h.State = "stopped"
+			if _, err := a.saveHandle(stopCtx, h, startID); err != nil {
+				buildErr = errors.Join(buildErr, err)
+			}
+		}
+	}()
+	var writes []Edit
+	for _, edit := range req.Edits {
+		if !edit.Delete {
+			writes = append(writes, edit)
+		}
+	}
+	// Deletion-only revisions still run the isolation probe, with no extra worker tool.
+	if err := runWorker(ctx, scratch, tree, canary, writes); err != nil {
 		return "", err
 	}
 	index := filepath.Join(stage, "index")
@@ -119,6 +153,13 @@ func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
 		return "", err
 	}
 	for i, edit := range req.Edits {
+		if edit.Delete {
+			entry := "0 " + strings.Repeat("0", 40) + "\t" + edit.Path + "\x00"
+			if _, err := a.git(ctx, index, strings.NewReader(entry), "update-index", "-z", "--index-info"); err != nil {
+				return "", err
+			}
+			continue
+		}
 		data, err := readOutput(tree, edit)
 		if err != nil {
 			return "", err
@@ -150,27 +191,8 @@ func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
 	if !fullSHA.MatchString(sha) {
 		return "", errors.New("invalid candidate object id")
 	}
-	if _, err := a.git(ctx, "", nil, "update-ref", ref, sha, strings.Repeat("0", 40)); err != nil {
-		if prior, ok, readErr := a.existing(ctx, ref, msg); ok || readErr != nil {
-			return prior, readErr
-		}
+	if err := a.completeHandle(ctx, h, startID, sha); err != nil {
 		return "", err
 	}
 	return sha, nil
-}
-
-func (a Adapter) existing(ctx context.Context, ref, msg string) (string, bool, error) {
-	out, err := a.git(ctx, "", nil, "rev-parse", "--verify", ref)
-	if err != nil {
-		return "", false, nil
-	}
-	sha := strings.TrimSpace(string(out))
-	body, err := a.git(ctx, "", nil, "show", "--no-patch", "--format=%B", sha)
-	if err != nil {
-		return "", false, err
-	}
-	if strings.TrimSpace(string(body)) != msg {
-		return "", true, fmt.Errorf("execution ID already bound to another request")
-	}
-	return sha, true, nil
 }

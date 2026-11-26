@@ -21,6 +21,12 @@ type BuildFunc func(context.Context, native.Request) (string, error)
 type VerifyFunc func(context.Context, verify.Contract, verify.Request) (verify.Result, error)
 
 type Controller struct {
+	WakeEvidence func(verify.Contract, verify.Request) (string, error)
+	Proposals    *ProposalStore
+	// Reconcile observes a saved execution without starting it. Only a proven
+	// absence permits redispatch; uncertainty retains both the lease and budget.
+	Reconcile func(context.Context, string, Attempt) (WorkerObservation, error)
+	Publisher PublicationBroker
 	dir       string
 	plan      Plan
 	planSHA   string
@@ -103,16 +109,30 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 	if (action == "retry" || action == "revise") && !identifier.MatchString(wpID) {
 		return nil, fmt.Errorf("%w: invalid package", ErrInvalid)
 	}
+	driver, err := lockWriter(filepath.Join(c.dir, "driver.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer driver.Close()
 	lock, err := lockWriter(filepath.Join(c.dir, "writer.lock"))
 	if err != nil {
 		return nil, err
 	}
-	defer lock.Close()
+	tx := &writerTxn{c, lock}
+	defer tx.release()
 	st, err := c.snapshot()
 	if errors.Is(err, ErrNotStarted) && action == "start" {
 		st = c.newState()
 	} else if err != nil {
 		return nil, err
+	}
+	if action == "pump" {
+		if c.authority() != "" {
+			return c.observeOnlyLocked(ctx, st)
+		}
+		if err = c.reconcilePublicationsLocked(ctx, st, tx.f); err != nil {
+			return nil, err
+		}
 	}
 	p, err := c.currentGrant()
 	if err != nil {
@@ -147,7 +167,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 					}
 				}
 				specWP := c.spec(wpID)
-				if len(work.Attempts) >= len(specWP.Attempts) {
+				if nextRevision(work) >= len(specWP.Attempts) {
 					return nil, fmt.Errorf("%w: no further approved revision", ErrConflict)
 				}
 				handle = c.attemptID(wpID, len(work.Attempts)+1)
@@ -163,7 +183,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 			changed = true
 		}
 	}
-	return c.run(ctx, st, changed)
+	return c.run(ctx, st, changed, tx)
 }
 
 func (c *Controller) spec(id string) *Package {
@@ -229,22 +249,7 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 	return ""
 }
 
-func (c *Controller) available(st *State) int64 {
-	left := c.plan.Budget
-	for _, wp := range st.Work {
-		for _, a := range wp.Attempts {
-			units := a.Reserved
-			if a.Spent != nil {
-				units = *a.Spent
-			}
-			if units > left {
-				return -1
-			}
-			left -= units
-		}
-	}
-	return left
-}
+func (c *Controller) available(st *State) int64 { return c.ledger(st).Remaining }
 
 func (c *Controller) dependenciesPassed(wp Package, st *State) bool {
 	for _, id := range wp.DependsOn {
@@ -294,23 +299,75 @@ func block(st *State, w *Work, reason string) {
 	st.event("controller", w.ID, "blocked", reason)
 }
 
-func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, error) {
+func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerTxn) (*State, error) {
+	recovered, err := c.observeWorkers(ctx, st, true)
+	dirty = dirty || recovered
+	if err != nil {
+		if dirty {
+			err = errors.Join(err, c.save(st))
+		}
+		return st, err
+	}
+	// Reconsider a proposal only once per pump; stalled submissions must not spin.
+	probed := map[string]bool{}
 	for {
 		var selected *Package
-		// Recover an already dispatched attempt before starting any further work.
 		for i := range c.plan.Packages {
-			candidate := &c.plan.Packages[i]
-			status := st.Work[candidate.ID].State
-			if status == "building" || status == "verifying" {
-				selected = candidate
+			wp := &c.plan.Packages[i]
+			w := st.Work[wp.ID]
+			if w.State == "cancel_requested" || w.State == "reconciling" {
+				if dirty {
+					if err := c.save(st); err != nil {
+						return nil, err
+					}
+				}
+				return st, nil
+			}
+			if w.State == "building" || w.State == "verifying" {
+				selected = wp
 				break
 			}
 		}
 		if selected == nil {
 			for i := range c.plan.Packages {
-				candidate := &c.plan.Packages[i]
-				if st.Work[candidate.ID].State == "pending" && c.dependenciesPassed(*candidate, st) {
-					selected = candidate
+				wp := &c.plan.Packages[i]
+				w := st.Work[wp.ID]
+				if w.BlockedKind == "budget" && nextRevision(w) < len(wp.Attempts) && wp.Attempts[nextRevision(w)].Units <= c.available(st) {
+					w.BlockedKind = ""
+					w.State = "pending"
+					w.Reason = ""
+					dirty = true
+				}
+				if w.BlockedKind == "publication" || w.BlockedKind == "publication_intent" {
+					if hold := c.publicationHold(st, wp.ID); hold != "" {
+						if hold != w.Reason {
+							block(st, w, hold)
+							dirty = true
+						}
+						continue
+					}
+					if w.BlockedKind == "publication_intent" {
+						w.State = "building"
+						w.BlockedKind = ""
+						w.Reason = ""
+						dirty = true
+						selected = wp
+						break
+					}
+					w.State = "pending"
+					w.BlockedKind = ""
+					w.Reason = ""
+					dirty = true
+				}
+				if w.BlockedKind == "unresolved_worker" && !unresolvedOtherWorker(st, wp.ID) {
+					w.BlockedKind = ""
+					w.State = "pending"
+					w.Reason = ""
+					dirty = true
+				}
+				ready := w.State == "pending" || w.State == "awaiting_proposal" && !probed[wp.ID]
+				if ready && c.dependenciesPassed(*wp, st) {
+					selected = wp
 					break
 				}
 			}
@@ -324,28 +381,64 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 			return st, ctx.Err()
 		}
 		w := st.Work[selected.ID]
-		if w.State == "pending" {
+		if w.State == "pending" || w.State == "awaiting_proposal" {
 			n := len(w.Attempts)
+			ri := nextRevision(w)
 			why := c.preflight(*selected, w, n, w.NextOperation)
+			if why == "" {
+				if hold := c.publicationHold(st, w.ID); hold != "" {
+					why = hold
+					w.BlockedKind = "publication"
+				}
+			}
 			if why == "" {
 				why = c.dependencyEvidence(ctx, *selected, st)
 			}
-			if why == "" && (n >= len(selected.Attempts) || selected.Attempts[n].Units > c.available(st)) {
-				why = "approved revision or reservation budget unavailable"
+			if why == "" && ri >= len(selected.Attempts) {
+				why = "approved revision unavailable"
+			}
+			base := selected.BaseSHA
+			if n > 0 {
+				base = w.Attempts[n-1].CandidateSHA
+			}
+			proposal := ""
+			if why == "" && len(selected.Attempts[ri].ProposalPaths) > 0 {
+				probed[w.ID] = true
+				digest, err := c.proposed(*selected, ri, base)
+				if errors.Is(err, ErrProposalPending) {
+					if w.State != "awaiting_proposal" {
+						w.State = "awaiting_proposal"
+						w.Reason = "waiting for approved-path proposal"
+						st.event("controller", w.ID, "awaiting_proposal", w.Reason)
+						dirty = true
+					}
+					continue
+				}
+				if err != nil {
+					why = "proposal unavailable or invalid"
+				} else {
+					proposal = digest
+				}
+			}
+			if why == "" && selected.Attempts[ri].Units > c.available(st) {
+				why = "reservation budget unavailable"
+				w.BlockedKind = "budget"
+			}
+			if why == "" && unresolvedOtherWorker(st, w.ID) {
+				why = "another worker has not confirmed termination"
+				w.BlockedKind = "unresolved_worker"
 			}
 			if why != "" {
 				block(st, w, why)
 				dirty = true
 				continue
 			}
-			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, State: "building", BaseSHA: selected.BaseSHA, Reserved: selected.Attempts[n].Units}
-			if n > 0 {
-				a.BaseSHA = w.Attempts[n-1].CandidateSHA
-			}
+			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, Revision: ri + 1, State: "building", BaseSHA: base, Reserved: selected.Attempts[ri].Units, ProposalSHA256: proposal}
 			w.Attempts = append(w.Attempts, a)
 			w.NextOperation = ""
 			w.State = "building"
 			w.Reason = ""
+			w.BlockedKind = ""
 			st.event("controller", w.ID, "reserve_and_dispatch", a.ID)
 			dirty = true
 		}
@@ -355,50 +448,102 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 			}
 			dirty = false
 		}
-		if err := c.advance(ctx, st, *selected, w); err != nil {
+		if err := c.advance(ctx, st, *selected, w, tx); err != nil {
 			return nil, err
 		}
 	}
 }
 
-func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work) error {
-	a := &w.Attempts[len(w.Attempts)-1]
+func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work, tx *writerTxn) error {
+	a := latest(w)
 	if why := c.preflight(wp, w, a.Number-1, a.Operation); why != "" {
 		a.State = "blocked"
 		block(st, w, why)
 		return c.save(st)
 	}
 	if w.State == "building" {
+		if why := c.publicationHold(st, w.ID); why != "" {
+			w.BlockedKind = "publication_intent"
+			block(st, w, why)
+			return c.save(st)
+		}
 		if why := c.dependencyEvidence(ctx, wp, st); why != "" {
 			a.State = "blocked"
 			block(st, w, why)
 			return c.save(st)
 		}
-		req := native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: wp.Attempts[a.Number-1].Edits}
-		sha, err := c.build(ctx, req)
-		if err != nil || !gitSHA.MatchString(sha) {
-			// The adapter could have completed after a lost response. Retain
-			// this reservation for reconciliation; further attempts cannot spend it.
+		edits, err := c.editsFor(wp, *a)
+		if err != nil {
+			block(st, w, "approved proposal could not be restored")
+			return c.save(st)
+		}
+		req := native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: edits}
+		var sha string
+		var buildErr error
+		w, a, err = c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) { sha, buildErr = c.build(child, req) })
+		if err != nil {
+			return err
+		}
+		valid := buildErr == nil && gitSHA.MatchString(sha)
+		if valid {
+			a.ReportedSHA = sha
+		}
+		if c.Reconcile != nil {
+			obs, readErr := c.Reconcile(context.WithoutCancel(ctx), wp.ID, *a)
+			if readErr == nil && obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation && (!valid || obs.CandidateSHA == sha) {
+				if err = c.recordObservation(st, wp.ID, obs); err != nil {
+					return err
+				}
+				return c.save(st)
+			}
+			if a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.Terminated {
+				return c.save(st)
+			}
+			a.State = "indeterminate"
+			w.BlockedKind = "unknown"
+			block(st, w, "worker handle or measurement could not be reconciled; reservation retained")
+			return c.save(st)
+		}
+		if !valid {
+			if a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.Terminated {
+				return nil
+			}
 			reason := "Native result unknown; reservation retained"
-			if errors.Is(err, native.ErrIsolation) {
+			if errors.Is(buildErr, native.ErrIsolation) {
 				reason = "Native isolation could not be confirmed; reservation retained"
 			}
 			a.State = "indeterminate"
+			w.BlockedKind = "unknown"
 			block(st, w, reason)
 			return c.save(st)
 		}
-		a.CandidateSHA = sha
-		actual := a.Reserved // fixed-price local fixture units, zero external inference
-		a.Spent = &actual
-		a.State, w.State = "verifying", "verifying"
-		st.event("native", w.ID, "candidate_and_settle", a.ID)
+		var units *int64
+		if wp.Attempts[revisionIndex(*a)].Meter == "" {
+			actual := a.Reserved // fixed-price compatibility for the synchronous native adapter
+			if a.Spent != nil {
+				actual = *a.Spent
+			}
+			units = &actual
+		}
+		obs := WorkerObservation{ExecutionID: a.ID, Generation: a.Generation, Terminal: true, CandidateSHA: sha, Units: units}
+		if err = c.recordObservation(st, wp.ID, obs); err != nil {
+			return err
+		}
 		return c.save(st)
 	}
 	req := verify.Request{Commit: a.CandidateSHA, ExecutionID: a.ID, AttemptID: a.ID, Retry: a.Number > 1}
 	contract := currentContract(wp, w)
-	result, err := c.verify(ctx, contract, req)
-	a.Verification = &result
+	var result verify.Result
+	var checkErr error
+	w, a, err := c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) { result, checkErr = c.verify(child, contract, req) })
 	if err != nil {
+		return err
+	}
+	a.Verification = &result
+	if latest(w) != a || w.State != "verifying" {
+		return c.save(st)
+	}
+	if checkErr != nil {
 		block(st, w, "verification evidence unavailable")
 	} else if why := c.authority("verify"); why != "" {
 		block(st, w, why)
@@ -426,6 +571,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 				w.State = "failed"
 				w.Reason = result.Reason
 				st.event("verifier", w.ID, "failed", result.ManifestSHA256)
+				enforceIteration(st, w)
 			}
 		default:
 			reason := strings.TrimSpace(result.Reason)
@@ -458,12 +604,12 @@ func completeReceipt(approved verify.Contract, req verify.Request, result verify
 	failed := false
 	for _, item := range m.Conditions {
 		cond, ok := expected[item.ID]
-		if !ok || item.Path != cond.Path || item.ExpectedSHA256 != cond.SHA256 {
+		if !ok || item.Path != cond.Path || item.ExpectedSHA256 != cond.SHA256 || item.VerifierSHA256 != cond.VerifierSHA256 {
 			return false
 		}
 		delete(expected, item.ID)
 		if item.Status == "Pass" {
-			if !sha256Text.MatchString(item.ArtifactSHA256) || item.ArtifactSHA256 != cond.SHA256 {
+			if !verify.MatchesPassed(cond, item) {
 				return false
 			}
 		} else if item.Status == "Fail" {

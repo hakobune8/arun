@@ -24,6 +24,7 @@ type Plan struct {
 }
 
 type Package struct {
+	Publication      *PublicationGrant `json:"publication,omitempty"`
 	ID               string            `json:"id"`
 	BaseSHA          string            `json:"baseSHA"`
 	HumanGate        *bool             `json:"humanGate,omitempty"`
@@ -35,25 +36,34 @@ type Package struct {
 }
 
 type Revision struct {
-	Edits []native.Edit `json:"edits"`
-	Units int64         `json:"units"`
+	Meter         string        `json:"meter,omitempty"`
+	ProposalPaths []string      `json:"proposalPaths,omitempty"`
+	Edits         []native.Edit `json:"edits"`
+	Units         int64         `json:"units"`
 }
 
 type Attempt struct {
-	ID           string          `json:"id"`
-	Number       int             `json:"number"`
-	Generation   int             `json:"generation"`
-	State        string          `json:"state"`
-	Operation    string          `json:"operation,omitempty"`
-	Rechecks     []verify.Result `json:"rechecks,omitempty"`
-	BaseSHA      string          `json:"baseSHA"`
-	CandidateSHA string          `json:"candidateSHA,omitempty"`
-	Reserved     int64           `json:"reserved"`
-	Spent        *int64          `json:"spent,omitempty"`
-	Verification *verify.Result  `json:"verification,omitempty"`
+	ReportedSHA    string          `json:"reportedSHA,omitempty"` // a returned build result awaiting independent handle reconciliation
+	Revision       int             `json:"revision,omitempty"`    // one-based approved revision, independent of lease generation
+	Terminated     bool            `json:"terminated,omitempty"`
+	ProposalSHA256 string          `json:"proposalSHA256,omitempty"`
+	ID             string          `json:"id"`
+	Number         int             `json:"number"`
+	Generation     int             `json:"generation"`
+	State          string          `json:"state"`
+	Operation      string          `json:"operation,omitempty"`
+	Rechecks       []verify.Result `json:"rechecks,omitempty"`
+	BaseSHA        string          `json:"baseSHA"`
+	CandidateSHA   string          `json:"candidateSHA,omitempty"`
+	Reserved       int64           `json:"reserved"`
+	Spent          *int64          `json:"spent,omitempty"`
+	Verification   *verify.Result  `json:"verification,omitempty"`
 }
 
 type Work struct {
+	IterationOffset int                     `json:"iterationOffset,omitempty"`
+	BlockedKind     string                  `json:"blockedKind,omitempty"`
+	Publications    map[string]*Publication `json:"publications,omitempty"`
 	// ContractIndex survives candidate changes. Zero denotes the original contract.
 	ContractIndex *int      `json:"contractIndex,omitempty"`
 	ID            string    `json:"id"`
@@ -83,6 +93,7 @@ type Operation struct {
 }
 
 type State struct {
+	Ledger      BudgetLedger            `json:"ledger"`
 	needsWrite  bool                    // an older record was upgraded in memory
 	Schema      int                     `json:"schema"`
 	PlanSHA256  string                  `json:"planSHA256"`

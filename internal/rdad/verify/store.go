@@ -13,9 +13,10 @@ import (
 )
 
 type store struct {
-	dir    string
-	limit  int64
-	unlock func()
+	minimumFree int64
+	dir         string
+	limit       int64
+	unlock      func()
 }
 
 func within(base, name string) bool {
@@ -210,11 +211,7 @@ func (s store) usage() (int64, int, error) {
 		if !info.Mode().IsRegular() || (filepath.Dir(rel) == "." && rel != ".writer") {
 			return errors.New("unexpected file in evidence store")
 		}
-		// Only this implementation creates staging files, none is referenced by a
-		// receipt, and the writer lock excludes a live publisher.
-		if strings.HasPrefix(e.Name(), ".pending-") {
-			return os.Remove(path)
-		}
+		// Partial staged writes count against the budget until a matching cleanup plan is applied.
 		count++
 		size += info.Size()
 		if count > 65536 || size > s.limit {
@@ -257,6 +254,19 @@ func (s store) publish(key string, blobs map[string][]byte, id string, manifest 
 			return errors.New("insufficient verifier store capacity")
 		}
 		pending = append(pending, o)
+	}
+	if len(pending) > 0 {
+		available, err := freeSpace(s.dir)
+		if err != nil {
+			return err
+		}
+		var bytes int64
+		for _, o := range pending {
+			bytes += int64(len(o.data))
+		}
+		if available < bytes || available-bytes < s.minimumFree {
+			return errors.New("insufficient free space for complete evidence")
+		}
 	}
 	for _, o := range pending {
 		if err := putOnce(filepath.Join(s.dir, o.dir), o.name, o.data); err != nil {

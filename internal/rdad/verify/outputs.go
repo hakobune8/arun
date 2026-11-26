@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 )
@@ -42,7 +43,9 @@ func readOutputs(dir, commit, contractSHA string, c Contract, remaining int) ([]
 	}
 	used := map[string]bool{}
 	for _, condition := range c.Conditions {
-		used[condition.Path] = true
+		if condition.VerifierSHA256 == "" {
+			used[condition.Path] = true
+		}
 	}
 	blobs := make(map[string][]byte)
 	for _, o := range receipt.Outputs {
@@ -59,4 +62,34 @@ func readOutputs(dir, commit, contractSHA string, c Contract, remaining int) ([]
 	}
 	sort.Slice(receipt.Outputs, func(i, j int) bool { return receipt.Outputs[i].Path < receipt.Outputs[j].Path })
 	return receipt.Outputs, blobs, nil
+}
+
+// OutputReceiptDigest identifies an available protected publication for a waiting
+// verification. RunWithPolicy rechecks the receipt and every blob before use.
+func OutputReceiptDigest(dir string, c Contract, req Request) (string, error) {
+	if dir == "" {
+		return "", nil
+	}
+	if !gitID.MatchString(req.Commit) {
+		return "", errors.New("invalid output subject")
+	}
+	if err := privateDir(dir); err != nil {
+		return "", err
+	}
+	raw, err := readRegular(filepath.Join(dir, req.Commit+".json"), maxManifest)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var receipt buildReceipt
+	id, err := ContractDigest(c)
+	if err != nil {
+		return "", err
+	}
+	if json.Unmarshal(raw, &receipt) != nil || receipt.Commit != req.Commit || receipt.ContractSHA256 != id {
+		return "", nil
+	}
+	return hash(raw), nil
 }

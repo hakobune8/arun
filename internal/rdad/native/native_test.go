@@ -2,6 +2,7 @@ package native
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -30,6 +31,12 @@ func TestApprovedPaths(t *testing.T) {
 	} {
 		if validateEdits(edits) == nil {
 			t.Fatal("unsafe or incomplete edits accepted")
+		}
+	}
+	for _, raw := range []string{`{"path":"bundle.js","delete":true,"content":"x"}`, `{"path":"bundle.js","delete":true,"content":""}`} {
+		var edit Edit
+		if err := json.Unmarshal([]byte(raw), &edit); err == nil {
+			t.Fatal("deletion included content")
 		}
 	}
 	if err := validateEdits([]Edit{{Path: "a/note.md", Content: "ok"}, {Path: "b.txt", Content: "ok"}}); err != nil {
@@ -72,15 +79,37 @@ func TestDisposableNative(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "old"), []byte("seed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run("add", "old")
+	if err := os.WriteFile(filepath.Join(source, "retired.js"), []byte("old bundle"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("add", "old", "retired.js")
 	run("commit", "-m", "base")
 	base := run("rev-parse", "HEAD")
 	a := Adapter{SourceRepo: source, StoreDir: filepath.Join(t.TempDir(), "private")}
 	ctx := context.Background()
 	req := Request{BaseSHA: base, ExecutionID: "run-1", Attempt: 1, Edits: []Edit{{Path: "old", Content: "incomplete"}}}
+	if _, err := a.ObserveHandle(ctx, req.ExecutionID); err == nil {
+		t.Fatal("missing store reported as unstarted")
+	}
+	if err := a.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if none, err := a.ObserveHandle(ctx, req.ExecutionID); err != nil || none.Accepted || none.Started {
+		t.Fatalf("empty healthy store: %+v %v", none, err)
+	}
+	// Simulate a stopped supervisor immediately after the durable acceptance CAS.
+	if _, _, err := a.acceptHandle(ctx, recordFor(req)); err != nil {
+		t.Fatal(err)
+	}
+	if waiting, err := a.ObserveHandle(ctx, req.ExecutionID); err != nil || !waiting.Accepted || waiting.Started || waiting.Terminal {
+		t.Fatalf("accepted handle: %+v %v", waiting, err)
+	}
 	first, err := a.Build(ctx, req)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if seen, err := a.ObserveHandle(ctx, req.ExecutionID); err != nil || !seen.Terminal || !seen.KnownUsage || seen.CandidateSHA != first || seen.ChangedFiles != 1 {
+		t.Fatalf("completed handle: %+v %v", seen, err)
 	}
 	replay, err := a.Build(ctx, req)
 	if err != nil || replay != first {
@@ -93,19 +122,42 @@ func TestDisposableNative(t *testing.T) {
 	req.ExecutionID = "run-2"
 	req.Attempt = 2
 	req.BaseSHA = first
-	req.Edits = append(req.Edits, Edit{Path: "sub/second.txt", Content: "second"})
+	req.Edits = append(req.Edits, Edit{Path: "sub/second.txt", Content: "second"}, Edit{Path: "retired.js", Delete: true})
 	second, err := a.Build(ctx, req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if seen, err := a.ObserveHandle(ctx, req.ExecutionID); err != nil || seen.ChangedFiles != 3 || !seen.KnownUsage {
+		t.Fatalf("changed file meter: %+v %v", seen, err)
+	}
 	if first == second || run("--git-dir", a.GitDir(), "show", first+":old") != "incomplete" ||
 		run("--git-dir", a.GitDir(), "show", second+":old") != "verified" ||
 		run("--git-dir", a.GitDir(), "show", second+":sub/second.txt") != "second" ||
+		run("--git-dir", a.GitDir(), "ls-tree", second, "--", "retired.js") != "" ||
 		run("--git-dir", a.GitDir(), "rev-parse", second+"^") != first ||
 		run("rev-parse", "HEAD") != base || run("status", "--porcelain") != "" {
 		t.Fatal("unexpected candidate or source state")
 	}
+	unknown := req
+	unknown.ExecutionID = "unobserved-child"
+	h, oid, err := a.acceptHandle(ctx, recordFor(unknown))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.State = "started"
+	if _, err = a.saveHandle(ctx, h, oid); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Build(ctx, unknown); err == nil {
+		t.Fatal("uncertain execution was dispatched twice")
+	}
+	if seen, err := a.ObserveHandle(ctx, unknown.ExecutionID); err != nil || !seen.Started || seen.Terminal || seen.KnownUsage {
+		t.Fatalf("lost execution: %+v %v", seen, err)
+	}
 	b := Adapter{SourceRepo: source, StoreDir: filepath.Join(t.TempDir(), "private")}
+	if err := b.Prepare(ctx); err != nil {
+		t.Fatal(err)
+	}
 	firstCopy := req
 	firstCopy.ExecutionID, firstCopy.Attempt, firstCopy.BaseSHA, firstCopy.Edits = "run-1", 1, base, []Edit{{Path: "old", Content: "incomplete"}}
 	if got, err := b.Build(ctx, firstCopy); err != nil || got != first {

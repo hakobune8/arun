@@ -77,7 +77,7 @@ func TestRDADGrantControlsHTTPInput(t *testing.T) {
 		{"POST", "start", `{"key":"s"}`, "alice", "http://other.test", 403},
 		{"POST", "start", `{"key":"s","contract":{}}`, "alice", "", 400},
 		{"POST", "retry", `{"key":"r"}`, "alice", "", 400},
-		{"POST", "publish", `{"key":"p"}`, "alice", "", 404},
+		{"POST", "unknown-operation", `{"key":"p"}`, "alice", "", 404},
 		{http.MethodGet, "start", "", "alice", "", 405},
 	} {
 		if w := call(row.method, row.op, row.body, row.actor, row.origin); w.Code != row.status {
