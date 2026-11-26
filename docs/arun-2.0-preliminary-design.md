@@ -1,6 +1,6 @@
 # ARUN 2.0 MVP 予備設計と Contract Gate
 
-**PD-01 r2 · 判断待ち**　2026-11-26
+**PD-01 r2 · Contract Gate 承認済み**　2026-11-26
 
 対象は単一 repo・単一 Phase の MVP。基準は [採択済み RFC-458-r1](arun-2.0-rfc.md)（[親 Issue #458](https://github.com/hakobune8/arun/issues/458)）、開発ブランチは `develop/2.0`、コード調査基点は `2b854af974d81ee1d57db6363e250a7e6ded3c01`。運用規約は [RDAD v0.3 §2.2、§11](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/a8ee6d4021e58bbd8c74371ac20eac2db5964e57/RDAD-v0.3.md) と [Practice Template](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/e5126b8a27037dea1e148bee8009efe7a93d993e/RDAD-v0.3-practice-template.md) に固定する。
 
@@ -82,4 +82,4 @@ RFC/PD の承認要求には文書版と本文 digest、実装開始には契約
 
 r2 のセルフレビューでは、再割当・取消後の遅延通知、成否不明の予算予約、認証無効時の Web 判断、候補からの証拠書込みを条件に加えた。MVP の自己適用は実際の開発 WP で確かめる。
 
-**Gate 判定は「承認待ち」。** 判断者がこの PD の版を指定して C1–C6 と E1–E4 を承認した場合、次に許可するのは IP の策定。差戻し時は対象 ID と理由を記録し、新版で再点検する。実装開始の判断材料として、IP には WP 順序、担当・予算・操作範囲、Day 0 CI と独立検証の証拠取得手順を含める。実装結果や実環境での合否は、対応する検証後に記録する。
+**Gate 判定は「承認」。** 2026-11-26、本チャットで依頼者が「PD-01 r2のcontract gate承認します。次はIP策定をお願いします」と明示した。判断対象はコミット `c7381e587e45315b49f7136144744eca8ad1f1da` の本ファイル全体（SHA-256 `f639f7bcd6ea21f2bd8fed82eb48b97c58b2e4be865015f6c32f4204bfb06551`）に記載した C1–C6 と E1–E4。この digest は判断記録を追記する前の承認対象を識別する。許可範囲は IP 策定まで。実装開始は [IP-01 の Plan Gate](arun-2.0-implementation-plan.md) で別途判断する。
