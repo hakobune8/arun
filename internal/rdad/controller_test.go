@@ -103,7 +103,7 @@ func TestFailedWindowRetryAndDependentExecuteOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Work["first"].State != "awaiting_acceptance" || st.Work["second"].State != "awaiting_acceptance" || builds != 3 {
+	if st.Work["first"].State != "verified" || st.Work["second"].State != "awaiting_acceptance" || builds != 3 {
 		t.Fatalf("dependent execution: %+v", st)
 	}
 	if st.Work["first"].Attempts[0].Verification.Status != "Fail" || !st.Work["first"].Attempts[1].Verification.Manifest.Retry {
@@ -270,7 +270,7 @@ func TestRestartRechecksProtectedDependencyEvidenceBeforeDispatch(t *testing.T) 
 				return result, nil
 			})
 			st, err := first.Start(ctx, "start")
-			if !errors.Is(err, context.Canceled) || calls != 1 || st.Work["first"].State != "awaiting_acceptance" ||
+			if !errors.Is(err, context.Canceled) || calls != 1 || st.Work["first"].State != "verified" ||
 				len(st.Work["second"].Attempts) != 0 {
 				t.Fatalf("unexpected interruption: %+v %v", st, err)
 			}

@@ -36,7 +36,7 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	}
 	adapter := &native.Adapter{SourceRepo: cfg.Repository, StoreDir: engines}
 	check := func(ctx context.Context, approved verify.Contract, in verify.Request) (verify.Result, error) {
-		return verify.Run(ctx, adapter.GitDir(), artifacts, approved, in)
+		return verify.RunWithOutputs(ctx, adapter.GitDir(), artifacts, approved, in, cfg.OutputsDirectory)
 	}
 	c, err := rdad.Open(store, cfg.Plan, adapter.Build, check)
 	if err != nil {
@@ -50,7 +50,7 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if current.Directory != cfg.Directory || current.Repository != cfg.Repository {
+		if current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
@@ -84,6 +84,8 @@ func rdadStateResponse(w http.ResponseWriter, state *rdad.State, err error) {
 	if err != nil {
 		status := http.StatusServiceUnavailable
 		switch {
+		case errors.Is(err, rdad.ErrForbidden):
+			status = http.StatusForbidden
 		case errors.Is(err, rdad.ErrConflict), errors.Is(err, rdad.ErrBusy):
 			status = http.StatusConflict
 		case errors.Is(err, rdad.ErrNotStarted):
@@ -111,6 +113,18 @@ func rdadSameOrigin(r *http.Request) bool {
 		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && origin.Fragment == ""
 }
 
+func rdadJSON(r *http.Request, w http.ResponseWriter, body any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(body); err != nil {
+		return err
+	}
+	if dec.Decode(&struct{}{}) != io.EOF {
+		return errors.New("unexpected trailing data")
+	}
+	return nil
+}
+
 func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -128,40 +142,29 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		rdadFailure(w, 503, "RDAD grant unavailable")
 		return
 	}
-	if !strings.EqualFold(user.Login, cfg.Plan.Owner) {
-		rdadFailure(w, 403, "this phase belongs to another owner")
-		return
-	}
 	path := strings.TrimPrefix(r.URL.Path, "/api/rdad/")
-	if !(path == "state" || path == "start" || path == "retry") {
+	method := http.MethodPost
+	switch path {
+	case "state", "overview":
+		method = http.MethodGet
+	case "decide", "start", "retry", "revise", "reverify":
+	default:
 		rdadFailure(w, 404, "unknown RDAD operation")
 		return
 	}
-	method := http.MethodPost
-	if path == "state" {
-		method = http.MethodGet
+	isOwner := strings.EqualFold(cfg.Plan.Owner, user.Login)
+	if !isOwner && (path != "state" && path != "overview" && path != "decide") {
+		rdadFailure(w, 403, "phase owner required")
+		return
 	}
 	if r.Method != method {
 		w.Header().Set("Allow", method)
 		rdadFailure(w, 405, "method not allowed")
 		return
 	}
-	var body struct {
-		Key string `json:"key"`
-		WP  string `json:"wp,omitempty"`
-	}
-	if method == http.MethodPost {
-		if !rdadSameOrigin(r) {
-			rdadFailure(w, 403, "origin does not match")
-			return
-		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&body); err != nil || dec.Decode(&struct{}{}) != io.EOF || body.Key == "" ||
-			len(body.Key) > 128 || (path == "retry") != (body.WP != "") {
-			rdadFailure(w, 400, "provide an operation key and a work package for retries")
-			return
-		}
+	if method == http.MethodPost && !rdadSameOrigin(r) {
+		rdadFailure(w, 403, "origin does not match")
+		return
 	}
 	c, err := s.rdadController(cfg)
 	if err != nil {
@@ -170,12 +173,41 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	}
 	var state *rdad.State
 	switch path {
+	case "overview":
+		var overview rdadOverview
+		overview, err = rdadOverviewFor(r.Context(), c, cfg.Plan, user.Login)
+		if err == nil {
+			_ = json.NewEncoder(w).Encode(overview)
+			return
+		}
 	case "state":
-		state, err = c.Snapshot()
-	case "start":
-		state, err = c.Start(s.rdadContext, body.Key)
-	case "retry":
-		state, err = c.Retry(s.rdadContext, body.Key, body.WP)
+		state, err = c.View(r.Context(), user.Login)
+	case "decide":
+		var answer rdad.Answer
+		if err := rdadJSON(r, w, &answer); err != nil {
+			rdadFailure(w, 400, "invalid gate decision")
+			return
+		}
+		state, err = c.DecideBefore(s.rdadContext, user.Login, answer, user.ExpiresAt)
+	default:
+		var body struct {
+			Key string `json:"key"`
+			WP  string `json:"wp,omitempty"`
+		}
+		if err := rdadJSON(r, w, &body); err != nil || body.Key == "" || len(body.Key) > 128 || (path != "start") != (body.WP != "") {
+			rdadFailure(w, 400, "provide an operation key and the work package for a revision")
+			return
+		}
+		switch path {
+		case "start":
+			state, err = c.Start(s.rdadContext, body.Key)
+		case "retry":
+			state, err = c.Retry(s.rdadContext, body.Key, body.WP)
+		case "revise":
+			state, err = c.Revise(s.rdadContext, body.Key, body.WP)
+		case "reverify":
+			state, err = c.Reverify(s.rdadContext, body.Key, body.WP)
+		}
 	}
 	rdadStateResponse(w, state, err)
 }

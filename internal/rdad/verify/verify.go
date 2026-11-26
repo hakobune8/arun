@@ -55,7 +55,13 @@ type ConditionResult struct {
 	Status         string `json:"status"`
 	Reason         string `json:"reason,omitempty"`
 }
+type Output struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
 type Manifest struct {
+	Outputs []Output `json:"outputs,omitempty"`
 	Request
 	Verifier        string            `json:"verifier"`
 	ObservedAt      time.Time         `json:"observed_at"`
@@ -137,6 +143,16 @@ func Run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in
 // RunWithLimit applies a smaller store budget, e.g. after a Goal reservation.
 // Infrastructure failures never return a publishable Pass.
 func RunWithLimit(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, limit int64) (Result, error) {
+	return run(ctx, repoDir, evidenceDir, approved, in, limit, "")
+}
+
+// RunWithOutputs additionally verifies a protected build's receipt for this
+// exact candidate. The HTTP client and Native worker cannot choose the source.
+func RunWithOutputs(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, outputsDir string) (Result, error) {
+	return run(ctx, repoDir, evidenceDir, approved, in, DefaultLimit, outputsDir)
+}
+
+func run(ctx context.Context, repoDir, evidenceDir string, approved Contract, in Request, limit int64, outputsDir string) (Result, error) {
 	block := func(err error) (Result, error) { return Result{Status: Blocked, Reason: err.Error()}, err }
 	if !identifier.MatchString(in.ExecutionID) || !identifier.MatchString(in.AttemptID) || !gitID.MatchString(in.Commit) {
 		return block(errors.New("invalid execution, attempt or full commit ID"))
@@ -207,6 +223,17 @@ func RunWithLimit(ctx context.Context, repoDir, evidenceDir string, approved Con
 			m.Status, m.Reason = row.Status, row.Reason
 		}
 		m.Conditions = append(m.Conditions, row)
+	}
+	if m.Status == Pass && outputsDir != "" {
+		outputs, more, e := readOutputs(outputsDir, in.Commit, contractHash, c, remaining)
+		if e != nil {
+			m.Status, m.Reason = Blocked, e.Error()
+		} else {
+			m.Outputs = outputs
+			for id, bytes := range more {
+				blobs[id] = bytes
+			}
+		}
 	}
 	if ctx.Err() != nil {
 		m.Status, m.Reason = Blocked, "verification context ended"

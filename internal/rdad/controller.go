@@ -77,6 +77,10 @@ func (c *Controller) Start(ctx context.Context, key string) (*State, error) {
 	return c.operate(ctx, "start", key, "")
 }
 
+func (c *Controller) Revise(ctx context.Context, key, wp string) (*State, error) {
+	return c.operate(ctx, "revise", key, wp)
+}
+
 func (c *Controller) Retry(ctx context.Context, key, wp string) (*State, error) {
 	return c.operate(ctx, "retry", key, wp)
 }
@@ -96,7 +100,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 	if action != "pump" && !identifier.MatchString(key) {
 		return nil, fmt.Errorf("%w: invalid operation key", ErrInvalid)
 	}
-	if action == "retry" && !identifier.MatchString(wpID) {
+	if (action == "retry" || action == "revise") && !identifier.MatchString(wpID) {
 		return nil, fmt.Errorf("%w: invalid package", ErrInvalid)
 	}
 	lock, err := lockWriter(filepath.Join(c.dir, "writer.lock"))
@@ -110,7 +114,14 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 	} else if err != nil {
 		return nil, err
 	}
-	changed := false
+	p, err := c.currentGrant()
+	if err != nil {
+		return nil, err
+	}
+	changed, err := c.materialize(st, p, time.Now().UTC())
+	if err != nil {
+		return nil, err
+	}
 	if action != "pump" {
 		spec, _ := fingerprint([]string{c.planSHA, action, wpID})
 		if existing, ok := st.Operations[key]; ok {
@@ -119,19 +130,31 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 			}
 		} else {
 			handle := st.Goal + "/" + st.Phase
-			if action == "retry" {
+			if action == "retry" || action == "revise" {
 				work := st.Work[wpID]
 				if work == nil {
 					return nil, fmt.Errorf("%w: unknown WP", ErrInvalid)
 				}
-				if work.State != "failed" {
+				if action == "retry" && work.State != "failed" {
 					return nil, fmt.Errorf("%w: retry requires a failed verification window", ErrConflict)
+				}
+				if action == "revise" {
+					if work.State != "awaiting_acceptance" && work.State != "accepted" && work.State != "changes_requested" && work.State != "verified" {
+						return nil, fmt.Errorf("%w: revision requires a verified candidate", ErrConflict)
+					}
+					if why := c.authority("revise", "build", "verify"); why != "" {
+						return nil, fmt.Errorf("%w: %s", ErrForbidden, why)
+					}
 				}
 				specWP := c.spec(wpID)
 				if len(work.Attempts) >= len(specWP.Attempts) {
 					return nil, fmt.Errorf("%w: no further approved revision", ErrConflict)
 				}
 				handle = c.attemptID(wpID, len(work.Attempts)+1)
+				if action == "revise" {
+					supersede(st, work)
+				}
+				work.NextOperation = action
 				work.State = "pending"
 				work.Reason = ""
 			}
@@ -179,10 +202,13 @@ func (c *Controller) authority(operations ...string) string {
 	return ""
 }
 
-func (c *Controller) preflight(wp Package, n int) string {
+func (c *Controller) preflight(wp Package, work *Work, n int, operation string) string {
 	ops := []string{"build", "verify"}
 	if n > 0 {
-		ops = append(ops, "retry")
+		if operation == "" {
+			operation = "retry"
+		}
+		ops = append(ops, operation)
 	}
 	if why := c.authority(ops...); why != "" {
 		return why
@@ -190,8 +216,8 @@ func (c *Controller) preflight(wp Package, n int) string {
 	if !c.supported() {
 		return "isolated Native worker unavailable on " + c.hostOS
 	}
-	if wp.Contract.TargetOS != c.hostOS {
-		return "no worker for required OS " + wp.Contract.TargetOS
+	if targetOS := currentContract(wp, work).TargetOS; targetOS != c.hostOS {
+		return "no worker for required OS " + targetOS
 	}
 	for _, cap := range wp.Capabilities {
 		switch cap {
@@ -220,10 +246,10 @@ func (c *Controller) available(st *State) int64 {
 	return left
 }
 
-func dependenciesPassed(wp Package, st *State) bool {
+func (c *Controller) dependenciesPassed(wp Package, st *State) bool {
 	for _, id := range wp.DependsOn {
 		s := st.Work[id].State
-		if s != "awaiting_acceptance" && s != "accepted" {
+		if s != "accepted" && (HumanGateRequired(c.plan, id) || (s != "verified" && s != "awaiting_acceptance")) {
 			return false
 		}
 	}
@@ -244,14 +270,15 @@ func (c *Controller) dependencyEvidence(ctx context.Context, wp Package, st *Sta
 		seen[id] = true
 		source := st.Work[id]
 		approved := c.spec(id)
-		if approved == nil || source == nil || (source.State != "awaiting_acceptance" && source.State != "accepted") ||
+		if approved == nil || source == nil || (source.State != "accepted" && (HumanGateRequired(c.plan, id) || (source.State != "verified" && source.State != "awaiting_acceptance"))) ||
 			len(source.Attempts) == 0 || c.CheckEvidence == nil {
 			return "required verification evidence unavailable for " + id
 		}
 		a := source.Attempts[len(source.Attempts)-1]
-		req := verify.Request{Commit: a.CandidateSHA, ExecutionID: a.ID, AttemptID: a.ID, Retry: a.Number > 1}
-		if a.Verification == nil || a.Verification.Status != "Pass" || !completeReceipt(approved.Contract, req, *a.Verification) ||
-			c.CheckEvidence(ctx, approved.Contract, req, a.Verification.ManifestSHA256) != nil {
+		contract := currentContract(*approved, source)
+		obs, req := currentObservation(&a)
+		if obs == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || obs.Status != "Pass" || !completeReceipt(contract, req, *obs) ||
+			c.CheckEvidence(ctx, contract, req, obs.ManifestSHA256) != nil {
 			return "required verification evidence unavailable for " + id
 		}
 		pending = append(pending, approved.DependsOn...)
@@ -282,7 +309,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 		if selected == nil {
 			for i := range c.plan.Packages {
 				candidate := &c.plan.Packages[i]
-				if st.Work[candidate.ID].State == "pending" && dependenciesPassed(*candidate, st) {
+				if st.Work[candidate.ID].State == "pending" && c.dependenciesPassed(*candidate, st) {
 					selected = candidate
 					break
 				}
@@ -299,7 +326,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 		w := st.Work[selected.ID]
 		if w.State == "pending" {
 			n := len(w.Attempts)
-			why := c.preflight(*selected, n)
+			why := c.preflight(*selected, w, n, w.NextOperation)
 			if why == "" {
 				why = c.dependencyEvidence(ctx, *selected, st)
 			}
@@ -311,11 +338,12 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 				dirty = true
 				continue
 			}
-			a := Attempt{ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, State: "building", BaseSHA: selected.BaseSHA, Reserved: selected.Attempts[n].Units}
+			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, State: "building", BaseSHA: selected.BaseSHA, Reserved: selected.Attempts[n].Units}
 			if n > 0 {
 				a.BaseSHA = w.Attempts[n-1].CandidateSHA
 			}
 			w.Attempts = append(w.Attempts, a)
+			w.NextOperation = ""
 			w.State = "building"
 			w.Reason = ""
 			st.event("controller", w.ID, "reserve_and_dispatch", a.ID)
@@ -335,7 +363,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool) (*State, er
 
 func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work) error {
 	a := &w.Attempts[len(w.Attempts)-1]
-	if why := c.preflight(wp, a.Number-1); why != "" {
+	if why := c.preflight(wp, w, a.Number-1, a.Operation); why != "" {
 		a.State = "blocked"
 		block(st, w, why)
 		return c.save(st)
@@ -367,7 +395,8 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 		return c.save(st)
 	}
 	req := verify.Request{Commit: a.CandidateSHA, ExecutionID: a.ID, AttemptID: a.ID, Retry: a.Number > 1}
-	result, err := c.verify(ctx, wp.Contract, req)
+	contract := currentContract(wp, w)
+	result, err := c.verify(ctx, contract, req)
 	a.Verification = &result
 	if err != nil {
 		block(st, w, "verification evidence unavailable")
@@ -376,12 +405,23 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	} else {
 		switch result.Status {
 		case "Pass", "Fail":
-			if !completeReceipt(wp.Contract, req, result) {
+			if !completeReceipt(contract, req, result) {
 				block(st, w, "verification receipt does not match the candidate or contract")
 			} else if result.Status == "Pass" {
 				w.State = "awaiting_acceptance"
 				w.Reason = ""
 				st.event("verifier", w.ID, "verified", result.ManifestSHA256)
+				if HumanGateRequired(c.plan, w.ID) {
+					target, _, e := acceptanceTarget(contract, w)
+					if e != nil {
+						return e
+					}
+					if _, e = c.issueGate(st, w, target); e != nil {
+						return e
+					}
+				} else {
+					w.State = "verified"
+				}
 			} else {
 				w.State = "failed"
 				w.Reason = result.Reason

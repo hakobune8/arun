@@ -11,24 +11,27 @@ import (
 // Plan is installed by the owner, outside the candidate repository. Operations on
 // the HTTP interface can only name work and revisions covered by this grant.
 type Plan struct {
-	Goal       string    `json:"goal"`
-	Phase      string    `json:"phase"`
-	Version    string    `json:"version"`
-	Owner      string    `json:"owner"`
-	Expires    time.Time `json:"expires"`
-	Revoked    bool      `json:"revoked,omitempty"`
-	Operations []string  `json:"operations"`
-	Budget     int64     `json:"budget"`
-	Packages   []Package `json:"packages"`
+	Goal       string       `json:"goal"`
+	Phase      string       `json:"phase"`
+	Version    string       `json:"version"`
+	Owner      string       `json:"owner"`
+	Expires    time.Time    `json:"expires"`
+	Revoked    bool         `json:"revoked,omitempty"`
+	Operations []string     `json:"operations"`
+	Budget     int64        `json:"budget"`
+	Delegates  []Delegation `json:"delegates,omitempty"`
+	Packages   []Package    `json:"packages"`
 }
 
 type Package struct {
-	ID           string          `json:"id"`
-	BaseSHA      string          `json:"baseSHA"`
-	DependsOn    []string        `json:"dependsOn,omitempty"`
-	Capabilities []string        `json:"capabilities,omitempty"`
-	Contract     verify.Contract `json:"contract"`
-	Attempts     []Revision      `json:"attempts"`
+	ID               string            `json:"id"`
+	BaseSHA          string            `json:"baseSHA"`
+	HumanGate        *bool             `json:"humanGate,omitempty"`
+	DependsOn        []string          `json:"dependsOn,omitempty"`
+	Capabilities     []string          `json:"capabilities,omitempty"`
+	RecheckContracts []verify.Contract `json:"recheckContracts,omitempty"`
+	Contract         verify.Contract   `json:"contract"`
+	Attempts         []Revision        `json:"attempts"`
 }
 
 type Revision struct {
@@ -37,31 +40,41 @@ type Revision struct {
 }
 
 type Attempt struct {
-	ID           string         `json:"id"`
-	Number       int            `json:"number"`
-	Generation   int            `json:"generation"`
-	State        string         `json:"state"`
-	BaseSHA      string         `json:"baseSHA"`
-	CandidateSHA string         `json:"candidateSHA,omitempty"`
-	Reserved     int64          `json:"reserved"`
-	Spent        *int64         `json:"spent,omitempty"`
-	Verification *verify.Result `json:"verification,omitempty"`
+	ID           string          `json:"id"`
+	Number       int             `json:"number"`
+	Generation   int             `json:"generation"`
+	State        string          `json:"state"`
+	Operation    string          `json:"operation,omitempty"`
+	Rechecks     []verify.Result `json:"rechecks,omitempty"`
+	BaseSHA      string          `json:"baseSHA"`
+	CandidateSHA string          `json:"candidateSHA,omitempty"`
+	Reserved     int64           `json:"reserved"`
+	Spent        *int64          `json:"spent,omitempty"`
+	Verification *verify.Result  `json:"verification,omitempty"`
 }
 
 type Work struct {
-	ID       string    `json:"id"`
-	State    string    `json:"state"`
-	Reason   string    `json:"reason,omitempty"`
-	Attempts []Attempt `json:"attempts"`
+	// ContractIndex survives candidate changes. Zero denotes the original contract.
+	ContractIndex *int      `json:"contractIndex,omitempty"`
+	ID            string    `json:"id"`
+	State         string    `json:"state"`
+	Reason        string    `json:"reason,omitempty"`
+	Attempts      []Attempt `json:"attempts"`
+	RequestID     string    `json:"requestId,omitempty"`
+	NextOperation string    `json:"nextOperation,omitempty"`
 }
 
 type Event struct {
-	Sequence int       `json:"sequence"`
-	At       time.Time `json:"at"`
-	WP       string    `json:"wp,omitempty"`
-	Actor    string    `json:"actor"`
-	Action   string    `json:"action"`
-	Reason   string    `json:"reason,omitempty"`
+	Sequence     int       `json:"sequence"`
+	At           time.Time `json:"at"`
+	WP           string    `json:"wp,omitempty"`
+	Actor        string    `json:"actor"`
+	Action       string    `json:"action"`
+	Reason       string    `json:"reason,omitempty"`
+	RequestID    string    `json:"requestId,omitempty"`
+	TargetSHA256 string    `json:"targetSHA256,omitempty"`
+	Decision     string    `json:"decision,omitempty"`
+	Outcome      string    `json:"outcome,omitempty"`
 }
 
 type Operation struct {
@@ -70,12 +83,15 @@ type Operation struct {
 }
 
 type State struct {
-	Schema      int                  `json:"schema"`
-	PlanSHA256  string               `json:"planSHA256"`
-	Goal        string               `json:"goal"`
-	Phase       string               `json:"phase"`
-	PlanVersion string               `json:"planVersion"`
-	Work        map[string]*Work     `json:"work"`
-	Operations  map[string]Operation `json:"operations"`
-	Events      []Event              `json:"events"`
+	needsWrite  bool                    // an older record was upgraded in memory
+	Schema      int                     `json:"schema"`
+	PlanSHA256  string                  `json:"planSHA256"`
+	Goal        string                  `json:"goal"`
+	Phase       string                  `json:"phase"`
+	PlanVersion string                  `json:"planVersion"`
+	Work        map[string]*Work        `json:"work"`
+	Operations  map[string]Operation    `json:"operations"`
+	Events      []Event                 `json:"events"`
+	Requests    map[string]*GateRequest `json:"requests,omitempty"`
+	GatePlan    []GateForecast          `json:"gatePlan,omitempty"`
 }

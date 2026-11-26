@@ -37,6 +37,7 @@ func fingerprint(value any) (string, error) {
 func planHash(p Plan) (string, error) {
 	// A revoked grant still identifies the original plan and its existing records.
 	p.Revoked = false
+	p.Delegates = nil // allowing or revoking a decision-maker does not change execution inputs
 	return fingerprint(p)
 }
 
@@ -55,6 +56,11 @@ func validatePlan(p Plan) error {
 		known[wp.ID] = true
 		if _, err := verify.ContractDigest(wp.Contract); err != nil {
 			return fmt.Errorf("%w: package %s contract: %v", ErrInvalid, wp.ID, err)
+		}
+		for _, contract := range wp.RecheckContracts {
+			if _, err := verify.ContractDigest(contract); err != nil {
+				return fmt.Errorf("%w: package %s recheck contract: %v", ErrInvalid, wp.ID, err)
+			}
 		}
 		for _, rev := range wp.Attempts {
 			if rev.Units < 0 {
@@ -116,6 +122,9 @@ func (c *Controller) snapshot() (*State, error) {
 		if (work.State == "building" || work.State == "verifying") && len(work.Attempts) == 0 {
 			return nil, fmt.Errorf("missing current attempt for %s", wp.ID)
 		}
+		if err := restoreContractPosition(&st, wp, work); err != nil {
+			return nil, err
+		}
 		for i, a := range work.Attempts {
 			if a.Number != i+1 || a.Reserved != wp.Attempts[i].Units || a.Reserved < 0 ||
 				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(wp.ID, i+1) {
@@ -158,7 +167,7 @@ func (c *Controller) newState() *State {
 	st := &State{Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
 		PlanVersion: c.plan.Version, Work: map[string]*Work{}, Operations: map[string]Operation{}}
 	for _, wp := range c.plan.Packages {
-		st.Work[wp.ID] = &Work{ID: wp.ID, State: "pending", Attempts: []Attempt{}}
+		st.Work[wp.ID] = &Work{ContractIndex: new(int), ID: wp.ID, State: "pending", Attempts: []Attempt{}}
 	}
 	return st
 }

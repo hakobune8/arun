@@ -18,9 +18,10 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
-	Repository string    `json:"repository"`
-	Directory  string    `json:"directory"`
-	Plan       rdad.Plan `json:"plan"`
+	OutputsDirectory string    `json:"outputsDirectory,omitempty"`
+	Repository       string    `json:"repository"`
+	Directory        string    `json:"directory"`
+	Plan             rdad.Plan `json:"plan"`
 }
 
 func rdadWithin(path, parent string) bool {
@@ -78,6 +79,21 @@ func readRDADConfig(path string) (rdadConfig, error) {
 	if rdadWithin(config.Directory, config.Repository) || rdadWithin(config.Repository, config.Directory) ||
 		rdadWithin(path, config.Repository) || rdadWithin(path, config.Directory) {
 		return config, errors.New("keep the grant, candidate repository and storage separate")
+	}
+	if config.OutputsDirectory != "" {
+		config.OutputsDirectory, err = rdadRealPath(config.OutputsDirectory)
+		if err != nil {
+			return config, err
+		}
+		st, err := os.Stat(config.OutputsDirectory)
+		if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+			return config, errors.New("build outputs require a private directory")
+		}
+		for _, other := range []string{config.Directory, config.Repository, path} {
+			if rdadWithin(config.OutputsDirectory, other) || rdadWithin(other, config.OutputsDirectory) {
+				return config, errors.New("build publisher must be separate from the installation and candidate")
+			}
+		}
 	}
 	return config, nil
 }

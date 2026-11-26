@@ -161,6 +161,18 @@ func (s store) previous(key string) (Result, bool, error) {
 			return r, false, errors.New("stored artifact digest mismatch")
 		}
 	}
+	for _, output := range m.Outputs {
+		if !safePath(output.Path) || !digest.MatchString(output.SHA256) {
+			return r, false, errors.New("invalid build output")
+		}
+		b, err := readRegular(filepath.Join(s.dir, "blobs", output.SHA256), maxBlob)
+		if err != nil {
+			return r, false, err
+		}
+		if hash(b) != output.SHA256 {
+			return r, false, errors.New("stored build output digest mismatch")
+		}
+	}
 	return Result{Status: m.Status, Reason: m.Reason, ManifestSHA256: id, Manifest: m}, true, nil
 }
 

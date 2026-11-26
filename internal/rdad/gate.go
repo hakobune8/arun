@@ -1,0 +1,398 @@
+package rdad
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/hakobune8/arun/internal/rdad/verify"
+)
+
+var ErrForbidden = errors.New("RDAD gate permission denied")
+
+type Delegation struct {
+	Actor      string    `json:"actor"`
+	WP         string    `json:"wp"`
+	Operations []string  `json:"operations"`
+	Expires    time.Time `json:"expires"`
+	Revoked    bool      `json:"revoked,omitempty"`
+}
+type Artifact struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+type GateTarget struct {
+	ContractVersion string     `json:"contractVersion"`
+	ContractSHA256  string     `json:"contractSHA256"`
+	CandidateSHA    string     `json:"candidateSHA"`
+	Artifacts       []Artifact `json:"artifacts"`
+	ManifestSHA256  string     `json:"manifestSHA256"`
+}
+type Answer struct {
+	RequestID string     `json:"requestId"`
+	Target    GateTarget `json:"target"`
+	Action    string     `json:"action"`
+	Reason    string     `json:"reason"`
+}
+type Decision struct {
+	Action string    `json:"action"`
+	Actor  string    `json:"actor"`
+	Reason string    `json:"reason"`
+	At     time.Time `json:"at"`
+}
+type GateRequest struct {
+	ID               string     `json:"id"`
+	WP               string     `json:"wp"`
+	Target           GateTarget `json:"target"`
+	State            string     `json:"state"`
+	Expires          time.Time  `json:"expires"`
+	Owner            string     `json:"owner"`
+	AllowedDecisions []string   `json:"allowedDecisions"`
+	Decision         *Decision  `json:"decision,omitempty"`
+}
+type GateForecast struct {
+	WP             string    `json:"wp"`
+	Condition      string    `json:"condition"`
+	Owner          string    `json:"owner"`
+	Delegates      []string  `json:"delegates"`
+	Expires        time.Time `json:"expires"`
+	Operations     []string  `json:"operations"`
+	RemainingUnits int64     `json:"remainingUnits"`
+	Active         bool      `json:"active"`
+	RequestID      string    `json:"requestId,omitempty"`
+}
+
+// HumanGateRequired returns the explicitly requested policy, with one default
+// gate per terminal work package when loading a plan predating this field.
+func HumanGateRequired(p Plan, id string) bool {
+	found := false
+	required := true
+	for _, wp := range p.Packages {
+		if wp.ID == id {
+			found = true
+			if wp.HumanGate != nil {
+				return *wp.HumanGate
+			}
+		}
+		if slices.Contains(wp.DependsOn, id) {
+			required = false
+		}
+	}
+	return found && required
+}
+
+func gateActions() []string { return []string{"approve", "return", "reject"} }
+
+func (c *Controller) currentGrant() (Plan, error) {
+	if c.CurrentPlan == nil {
+		return c.plan, nil
+	}
+	p, err := c.CurrentPlan()
+	if err != nil {
+		return Plan{}, err
+	}
+	sha, err := planHash(p)
+	if err != nil || sha != c.planSHA {
+		return Plan{}, fmt.Errorf("%w: current grant changed", ErrConflict)
+	}
+	return p, nil
+}
+
+func actorAllowed(p Plan, actor, wp, op string, now time.Time) bool {
+	if actor == "" {
+		return false
+	}
+	if strings.EqualFold(actor, p.Owner) {
+		return true
+	}
+	if p.Revoked || !now.Before(p.Expires) {
+		return false
+	}
+	for _, d := range p.Delegates {
+		if strings.EqualFold(actor, d.Actor) && d.WP == wp && !d.Revoked && now.Before(d.Expires) &&
+			(slices.Contains(d.Operations, op) || (op == "view" && slices.Contains(d.Operations, "decide"))) {
+			return true
+		}
+	}
+	return false
+}
+
+// targetKey treats artifacts as a set while preserving both the path and its
+// content identity. The canonical copy never mutates the browser's input.
+func targetKey(t GateTarget) (string, error) {
+	if t.ContractVersion == "" || !sha256Text.MatchString(t.ContractSHA256) || !sha256Text.MatchString(t.ManifestSHA256) ||
+		!gitSHA.MatchString(t.CandidateSHA) || len(t.Artifacts) == 0 || len(t.Artifacts) > 256 {
+		return "", ErrInvalid
+	}
+	t.Artifacts = slices.Clone(t.Artifacts)
+	sort.Slice(t.Artifacts, func(i, j int) bool { return t.Artifacts[i].Path < t.Artifacts[j].Path })
+	for i, a := range t.Artifacts {
+		if a.Path == "" || len(a.Path) > 1024 || !sha256Text.MatchString(a.SHA256) || (i > 0 && a.Path == t.Artifacts[i-1].Path) {
+			return "", ErrInvalid
+		}
+	}
+	return fingerprint(t)
+}
+
+func currentObservation(a *Attempt) (*verify.Result, verify.Request) {
+	if n := len(a.Rechecks); n > 0 {
+		return &a.Rechecks[n-1], a.Rechecks[n-1].Manifest.Request
+	}
+	return a.Verification, verify.Request{Commit: a.CandidateSHA, ExecutionID: a.ID, AttemptID: a.ID, Retry: a.Number > 1}
+}
+
+// contractAt chooses only from contracts already bound into the owner's plan.
+func contractAt(wp Package, rechecks int) verify.Contract {
+	if rechecks == 0 || len(wp.RecheckContracts) == 0 {
+		return wp.Contract
+	}
+	return wp.RecheckContracts[min(rechecks, len(wp.RecheckContracts))-1]
+}
+
+const staleContractReason = "new verification under the current approved contract is required"
+
+func currentContract(wp Package, w *Work) verify.Contract {
+	return contractAt(wp, *w.ContractIndex)
+}
+
+// Records preceding the WP-level cursor counted observations within each
+// attempt. Recover the furthest authorized contract actually reached, even
+// when a later build began under the earlier implementation's fallback.
+func restoreContractPosition(st *State, wp Package, w *Work) error {
+	if w.ContractIndex != nil {
+		if *w.ContractIndex < 0 || *w.ContractIndex > len(wp.RecheckContracts) {
+			return errors.New("invalid persisted revision contract position")
+		}
+		return nil
+	}
+	index := 0
+	for _, a := range w.Attempts {
+		index = max(index, min(len(wp.RecheckContracts), len(a.Rechecks)))
+	}
+	w.ContractIndex = &index
+	st.needsWrite = true
+	if index == 0 || (w.State != "awaiting_acceptance" && w.State != "verified" && w.State != "accepted") {
+		return nil
+	}
+	if _, _, err := acceptanceTarget(currentContract(wp, w), w); err != nil {
+		// Keep previous decisions and observations in their original form.
+		// Supersede only a live request and require a fresh current-contract proof.
+		supersede(st, w)
+		block(st, w, staleContractReason)
+	}
+	return nil
+}
+
+func acceptanceTarget(contract verify.Contract, w *Work) (GateTarget, verify.Request, error) {
+	if len(w.Attempts) == 0 {
+		return GateTarget{}, verify.Request{}, ErrConflict
+	}
+	a := &w.Attempts[len(w.Attempts)-1]
+	res, req := currentObservation(a)
+	if res == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || res.Status != "Pass" || !completeReceipt(contract, req, *res) {
+		return GateTarget{}, req, ErrConflict
+	}
+	m := res.Manifest
+	t := GateTarget{ContractVersion: m.ContractVersion, ContractSHA256: m.ContractSHA256, CandidateSHA: m.Commit, ManifestSHA256: res.ManifestSHA256}
+	byPath := make(map[string]string)
+	for _, r := range m.Conditions {
+		byPath[r.Path] = r.ArtifactSHA256
+	}
+	for _, output := range m.Outputs {
+		if prior, ok := byPath[output.Path]; ok && prior != output.SHA256 {
+			return GateTarget{}, req, ErrConflict
+		}
+		byPath[output.Path] = output.SHA256
+	}
+	for path, sha := range byPath {
+		t.Artifacts = append(t.Artifacts, Artifact{path, sha})
+	}
+	sort.Slice(t.Artifacts, func(i, j int) bool { return t.Artifacts[i].Path < t.Artifacts[j].Path })
+	_, err := targetKey(t)
+	return t, req, err
+}
+
+func gateEvent(st *State, r *GateRequest, actor, action, outcome, reason string) {
+	st.event(actor, r.WP, action, reason)
+	e := &st.Events[len(st.Events)-1]
+	e.RequestID = r.ID
+	e.TargetSHA256, _ = targetKey(r.Target)
+	e.Outcome = outcome
+}
+
+func supersede(st *State, w *Work) {
+	if old := st.Requests[w.RequestID]; old != nil && old.State == "pending" {
+		old.State = "superseded"
+		gateEvent(st, old, "controller", "gate_superseded", "superseded", "candidate replaced")
+	}
+	w.RequestID = ""
+}
+
+// issueGate consumes only a target derived from a trusted verification result.
+func (c *Controller) issueGate(st *State, w *Work, t GateTarget) (bool, error) {
+	key, err := targetKey(t)
+	if err != nil {
+		return false, err
+	}
+	if prior := st.Requests[w.RequestID]; prior != nil {
+		old, _ := targetKey(prior.Target)
+		if old == key {
+			return false, nil
+		}
+		supersede(st, w)
+	}
+	if st.Requests == nil {
+		st.Requests = make(map[string]*GateRequest)
+	}
+	nonce, _ := fingerprint([]any{st.PlanSHA256, w.ID, key, len(st.Events) + 1})
+	r := &GateRequest{ID: "gate-" + nonce[:32], WP: w.ID, Target: t, State: "pending", Expires: c.plan.Expires, Owner: c.plan.Owner, AllowedDecisions: gateActions()}
+	st.Requests[r.ID] = r
+	w.RequestID = r.ID
+	gateEvent(st, r, "controller", "gate_requested", "pending", "independent verification passed")
+	return true, nil
+}
+
+// materialize upgrades previously verified WP-01 records once, within the same
+// exclusive writer transaction as any new approval request or status change.
+func (c *Controller) materialize(st *State, p Plan, now time.Time) (bool, error) {
+	changed := st.needsWrite
+	for _, wp := range c.plan.Packages {
+		w := st.Work[wp.ID]
+		if w.State != "awaiting_acceptance" {
+			continue
+		}
+		if !HumanGateRequired(c.plan, wp.ID) {
+			w.State = "verified"
+			changed = true
+			continue
+		}
+		r := st.Requests[w.RequestID]
+		if r == nil {
+			if p.Revoked || !now.Before(p.Expires) {
+				if w.Reason != "approval authority ended" {
+					w.Reason = "approval authority ended"
+					changed = true
+				}
+				continue
+			}
+			target, _, err := acceptanceTarget(currentContract(wp, w), w)
+			if err != nil {
+				return false, err
+			}
+			created, err := c.issueGate(st, w, target)
+			if err != nil {
+				return false, err
+			}
+			changed = changed || created
+			r = st.Requests[w.RequestID]
+		}
+		if r.State == "pending" && (p.Revoked || !now.Before(r.Expires)) {
+			if p.Revoked {
+				r.State = "revoked"
+			} else {
+				r.State = "expired"
+			}
+			gateEvent(st, r, "controller", "gate_closed", r.State, "approval authority ended")
+			changed = true
+		}
+	}
+	return changed, nil
+}
+
+func (c *Controller) projected(st *State, p Plan, actor string, now time.Time) (*State, error) {
+	visible := map[string]*Work{}
+	requests := map[string]*GateRequest{}
+	events := []Event{}
+	forecasts := []GateForecast{}
+	for _, wp := range p.Packages {
+		if !actorAllowed(p, actor, wp.ID, "view", now) {
+			continue
+		}
+		visible[wp.ID] = st.Work[wp.ID]
+		if !HumanGateRequired(p, wp.ID) {
+			continue
+		}
+		forecast := GateForecast{WP: wp.ID, Owner: p.Owner, Condition: "independent verification passes for the current candidate",
+			Expires: p.Expires, Operations: slices.Clone(p.Operations), RemainingUnits: c.available(st), Active: !p.Revoked && now.Before(p.Expires) && slices.Contains(p.Operations, "decide"),
+			RequestID: st.Work[wp.ID].RequestID, Delegates: []string{}}
+		for _, d := range p.Delegates {
+			if d.WP == wp.ID && actorAllowed(p, d.Actor, wp.ID, "decide", now) && !slices.Contains(forecast.Delegates, d.Actor) {
+				forecast.Delegates = append(forecast.Delegates, d.Actor)
+			}
+		}
+		forecasts = append(forecasts, forecast)
+	}
+	if len(visible) == 0 {
+		return nil, ErrForbidden
+	}
+	for k, r := range st.Requests {
+		if visible[r.WP] != nil {
+			record := *r
+			if r.State != "pending" || p.Revoked || !now.Before(r.Expires) ||
+				!now.Before(p.Expires) || !slices.Contains(p.Operations, "decide") || !actorAllowed(p, actor, r.WP, "decide", now) {
+				record.AllowedDecisions = []string{}
+			}
+			requests[k] = &record
+		}
+	}
+	for _, e := range st.Events {
+		if visible[e.WP] != nil || strings.EqualFold(actor, p.Owner) {
+			events = append(events, e)
+		}
+	}
+	copy := *st
+	copy.Work = visible
+	copy.Requests = requests
+	copy.Events = events
+	copy.GatePlan = forecasts
+	if !strings.EqualFold(actor, p.Owner) {
+		copy.Operations = map[string]Operation{}
+	}
+	return &copy, nil
+}
+
+func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	p, err := c.currentGrant()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	// Reject anonymous/unauthorized reads before migrating any legacy records.
+	if !slices.ContainsFunc(p.Packages, func(wp Package) bool { return actorAllowed(p, actor, wp.ID, "view", now) }) {
+		return nil, ErrForbidden
+	}
+	lock, err := lockWriter(filepath.Join(c.dir, "writer.lock"))
+	if err != nil {
+		if errors.Is(err, ErrBusy) {
+			st, e := c.snapshot()
+			if e != nil {
+				return nil, e
+			}
+			return c.projected(st, p, actor, now)
+		}
+		return nil, err
+	}
+	defer lock.Close()
+	st, err := c.snapshot()
+	if err != nil {
+		return nil, err
+	}
+	changed, err := c.materialize(st, p, now)
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		if err = c.save(st); err != nil {
+			return nil, err
+		}
+	}
+	return c.projected(st, p, actor, now)
+}

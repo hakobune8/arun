@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import RdadPage from './RdadPage'
 import type { ButtonHTMLAttributes, Dispatch, FormEvent, ReactNode, SetStateAction } from 'react'
 import {
   Activity,
@@ -31,6 +32,7 @@ type Json = Record<string, any>
 type UILanguage = 'en' | 'ja'
 
 type Session = {
+  rdadEnabled?: boolean
   authRequired?: boolean
   authenticated?: boolean
   user?: { login?: string; avatarUrl?: string }
@@ -158,7 +160,7 @@ function renderTemplateText(template: string, values: Record<string, string>) {
   return rendered
 }
 
-type PageName = 'orchestrates' | 'schedules' | 'storage' | 'agents' | 'audit'
+type PageName = 'orchestrates' | 'schedules' | 'storage' | 'agents' | 'audit' | 'rdad'
 type OrchPanel = 'new' | 'list' | 'detail'
 type DetailTab = 'overview' | 'runs' | 'memory' | 'guidelines' | 'search' | 'github'
 
@@ -833,7 +835,7 @@ function App() {
 
   return (
     <I18nContext.Provider value={{ language, t }}>
-    <div className="min-h-dvh pb-20 md:pb-0">
+    <div className={cx('min-h-dvh pb-20', session.rdadEnabled ? 'lg:pb-0' : 'md:pb-0')}>
       <header className="sticky top-0 z-20 border-b border-line bg-void/85 px-4 py-3 backdrop-blur md:px-6">
         <div className="mx-auto flex max-w-7xl items-center gap-4">
           <button className="flex min-w-0 items-center gap-3" onClick={() => navTo('orchestrates')} type="button">
@@ -845,12 +847,13 @@ function App() {
               <div className="text-[11px] text-soft">v1.6.0 workspace</div>
             </div>
           </button>
-          <nav className="hidden gap-1 md:flex">
+          <nav className={cx('hidden gap-1', session.rdadEnabled ? 'lg:flex' : 'md:flex')}>
             <NavButton active={page === 'orchestrates'} icon={<ClipboardList className="size-4" />} onClick={() => navTo('orchestrates')}>Orchestrate</NavButton>
             <NavButton active={page === 'schedules'} icon={<CalendarClock className="size-4" />} onClick={() => navTo('schedules')}>Schedules</NavButton>
             <NavButton active={page === 'storage'} icon={<Database className="size-4" />} onClick={() => navTo('storage')}>Storage</NavButton>
             <NavButton active={page === 'agents'} icon={<Bot className="size-4" />} onClick={() => navTo('agents')}>Agents</NavButton>
             <NavButton active={page === 'audit'} icon={<History className="size-4" />} onClick={() => navTo('audit')}>Audit</NavButton>
+            {session.rdadEnabled && <NavButton active={page === 'rdad'} icon={<ShieldCheck className="size-4" />} onClick={() => navTo('rdad')}>RDAD</NavButton>}
           </nav>
           <div className="ml-auto flex min-w-0 items-center gap-3 text-sm text-soft">
             <LanguageSelect language={language} setLanguage={setLanguage} compact />
@@ -919,14 +922,16 @@ function App() {
         {page === 'storage' ? <StoragePage storage={storage} status={storageStatus} setStatus={setStorageStatus} reload={() => void loadStorage()} /> : null}
         {page === 'agents' ? <AgentsPage agents={agents} reload={() => void loadAgents()} /> : null}
         {page === 'audit' ? <AuditPage audit={audit} reload={() => void loadAudit()} /> : null}
+        {page === 'rdad' && session.rdadEnabled ? <RdadPage language={language} /> : null}
       </main>
 
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-line bg-void/95 px-2 py-2 backdrop-blur md:hidden">
+      <nav className={cx('fixed inset-x-0 bottom-0 z-30 grid border-t border-line bg-void/95 px-2 py-2 backdrop-blur', session.rdadEnabled ? 'grid-cols-6 lg:hidden' : 'grid-cols-5 md:hidden')}>
         <BottomNav active={page === 'orchestrates'} icon={<ClipboardList className="size-5" />} onClick={() => navTo('orchestrates')}>Run</BottomNav>
         <BottomNav active={page === 'schedules'} icon={<CalendarClock className="size-5" />} onClick={() => navTo('schedules')}>Sched</BottomNav>
         <BottomNav active={page === 'storage'} icon={<Database className="size-5" />} onClick={() => navTo('storage')}>Storage</BottomNav>
         <BottomNav active={page === 'agents'} icon={<Bot className="size-5" />} onClick={() => navTo('agents')}>Agents</BottomNav>
         <BottomNav active={page === 'audit'} icon={<History className="size-5" />} onClick={() => navTo('audit')}>Audit</BottomNav>
+        {session.rdadEnabled && <BottomNav active={page === 'rdad'} icon={<ShieldCheck className="size-5" />} onClick={() => navTo('rdad')}>RDAD</BottomNav>}
       </nav>
     </div>
     </I18nContext.Provider>

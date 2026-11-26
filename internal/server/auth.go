@@ -54,6 +54,7 @@ type authUser struct {
 }
 
 type sessionResponse struct {
+	RDADEnabled   bool      `json:"rdadEnabled,omitempty"`
 	AuthRequired  bool      `json:"authRequired"`
 	Authenticated bool      `json:"authenticated"`
 	User          *authUser `json:"user,omitempty"`
@@ -199,6 +200,7 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	user, _ := s.userFromRequest(r)
 	_ = json.NewEncoder(w).Encode(sessionResponse{
+		RDADEnabled:   s.rdadPath != "",
 		AuthRequired:  s.auth.enabled(),
 		Authenticated: user != nil,
 		User:          publicAuthUser(user),
