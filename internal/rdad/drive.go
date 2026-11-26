@@ -113,6 +113,28 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 		}
 	}
 	for _, spec := range c.plan.Packages {
+		// A pre-authorized proposal revision may wait in the inbox while the
+		// independent verifier runs. Open its slot only after an actual failure
+		// or a human return. A bounded-iteration hold is never eligible here.
+		w := st.Work[spec.ID]
+		n := nextRevision(w)
+		if c.Proposals != nil && n < len(spec.Attempts) && len(spec.Attempts[n].ProposalPaths) != 0 {
+			op := ""
+			switch w.State {
+			case "failed":
+				op = "retry"
+			case "changes_requested":
+				op = "revise"
+			}
+			if op != "" && c.authority(op, "build", "verify") == "" {
+				id, _ := fingerprint([]any{c.planSHA, spec.ID, op, n})
+				_, err := c.operate(ctx, op, "auto-proposal-"+id, spec.ID)
+				if errors.Is(err, ErrBusy) || errors.Is(err, ErrConflict) {
+					return nil
+				}
+				return err
+			}
+		}
 		wake, e := c.evidenceReady(st, spec.ID)
 		if e != nil {
 			return e
