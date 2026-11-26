@@ -70,6 +70,9 @@ var scenarioVariableNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,62
 
 // Server serves the ARUN web UI and API endpoints.
 type Server struct {
+	rdadPath        string
+	rdadCancel      context.CancelFunc
+	rdadContext     context.Context
 	port            int
 	server          *http.Server
 	search          *search.Service
@@ -99,6 +102,7 @@ func NewServer(port int) *Server {
 
 	mux := http.NewServeMux()
 	s := &Server{
+		rdadPath:    strings.TrimSpace(os.Getenv("ARUN_RDAD_CONFIG")),
 		port:        port,
 		search:      svc,
 		agentReg:    agent.DefaultRegistry(),
@@ -111,6 +115,10 @@ func NewServer(port int) *Server {
 		canceledRun: map[string]bool{},
 	}
 
+	if s.rdadPath != "" {
+		s.rdadContext, s.rdadCancel = context.WithCancel(context.Background())
+		mux.HandleFunc("/api/rdad/", s.handleRDAD)
+	}
 	mux.HandleFunc("/api/auth/session", s.handleAuthSession)
 	mux.HandleFunc("/api/auth/device/start", s.handleAuthDeviceStart)
 	mux.HandleFunc("/api/auth/device/poll", s.handleAuthDevicePoll)
@@ -149,7 +157,7 @@ func NewServer(port int) *Server {
 	}
 
 	s.server = &http.Server{
-		Addr:              fmt.Sprintf(":%d", port),
+		Addr:              rdadAddress(port, s.rdadPath),
 		Handler:           corsMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -159,6 +167,12 @@ func NewServer(port int) *Server {
 
 // Start starts the HTTP server and blocks until Shutdown is called.
 func (s *Server) Start() error {
+	if s.rdadPath != "" {
+		defer s.rdadCancel()
+		if err := s.recoverRDAD(s.rdadContext); err != nil {
+			return fmt.Errorf("open RDAD phase: %w", err)
+		}
+	}
 	slog.Info("ARUN Web UI starting", "port", s.port)
 	if err := s.reconcileInterruptedOrchestrations("server startup"); err != nil {
 		slog.Warn("reconcile interrupted orchestrations failed", "error", err)
@@ -169,6 +183,9 @@ func (s *Server) Start() error {
 
 // Shutdown gracefully shuts down the HTTP server.
 func (s *Server) Shutdown(ctx context.Context) error {
+	if s.rdadCancel != nil {
+		s.rdadCancel()
+	}
 	s.stopScheduler()
 	return s.server.Shutdown(ctx)
 }

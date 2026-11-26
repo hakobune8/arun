@@ -1,0 +1,176 @@
+package native
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var ErrIsolation = errors.New("native worker isolation unavailable")
+
+func scopeContains(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func (a Adapter) Build(ctx context.Context, req Request) (string, error) {
+	if !platformAvailable() {
+		return "", ErrIsolation
+	}
+	if req.ExecutionID == "" || len(req.ExecutionID) > 256 || req.Attempt < 1 {
+		return "", errors.New("invalid native request identity")
+	}
+	if err := ValidateInput(req.BaseSHA, req.Edits); err != nil {
+		return "", err
+	}
+	if !filepath.IsAbs(a.StoreDir) || !filepath.IsAbs(a.SourceRepo) {
+		return "", errors.New("absolute private store and source directories required")
+	}
+	// The store and source are trusted server configuration; neither comes from the worker.
+	if scopeContains(a.SourceRepo, a.StoreDir) || scopeContains(a.StoreDir, a.SourceRepo) {
+		return "", errors.New("candidate store must be separate from source")
+	}
+	if err := os.MkdirAll(a.StoreDir, 0700); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(a.StoreDir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return "", errors.New("native store must be a private directory")
+	}
+	store, err := filepath.EvalSymlinks(a.StoreDir)
+	if err != nil {
+		return "", err
+	}
+	source, err := filepath.EvalSymlinks(a.SourceRepo)
+	if err != nil {
+		return "", err
+	}
+	if scopeContains(source, store) || scopeContains(store, source) {
+		return "", errors.New("resolved store overlaps source")
+	}
+	a.StoreDir, a.SourceRepo = store, source
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	if _, err := os.Stat(filepath.Join(a.GitDir(), "HEAD")); os.IsNotExist(err) {
+		if _, err := gitOutput(gitCommand(ctx, nil, "init", "--bare", "--template=", "--initial-branch=main", a.GitDir()), nil); err != nil {
+			return "", err
+		}
+	} else if err != nil {
+		return "", err
+	}
+	input, _ := json.Marshal(req)
+	binding := sha256.Sum256(input)
+	msg := "ARUN Native " + hex.EncodeToString(binding[:])
+	id := sha256.Sum256([]byte(req.ExecutionID))
+	ref := "refs/rdad/executions/" + hex.EncodeToString(id[:])
+	if prior, ok, err := a.existing(ctx, ref, msg); ok || err != nil {
+		return prior, err
+	}
+	if err := a.ensureBase(ctx, req.BaseSHA); err != nil {
+		return "", err
+	}
+	stage, err := os.MkdirTemp(a.StoreDir, "transaction-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(stage)
+	// Everything under scratch belongs to one ephemeral worker. Never place control
+	// files, the source repository, or the broker's index inside this subtree.
+	scratch, err := os.MkdirTemp("", "arun-rdad-worker-")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(scratch)
+	scratch, err = filepath.EvalSymlinks(scratch)
+	if err != nil {
+		return "", err
+	}
+	if scopeContains(store, scratch) || scopeContains(source, scratch) {
+		return "", errors.New("worker scratch overlaps protected data")
+	}
+	tree := filepath.Join(scratch, "files")
+	if err := os.Mkdir(tree, 0700); err != nil {
+		return "", err
+	}
+	modes, err := a.project(ctx, tree, req.BaseSHA, req.Edits)
+	if err != nil {
+		return "", err
+	}
+	canary := filepath.Join(stage, "worker-boundary")
+	if err := os.WriteFile(canary, []byte("protected\n"), 0600); err != nil {
+		return "", err
+	}
+	if err := runWorker(ctx, scratch, tree, canary, req.Edits); err != nil {
+		return "", err
+	}
+	index := filepath.Join(stage, "index")
+	if _, err := a.git(ctx, index, nil, "read-tree", req.BaseSHA); err != nil {
+		return "", err
+	}
+	for i, edit := range req.Edits {
+		data, err := readOutput(tree, edit)
+		if err != nil {
+			return "", err
+		}
+		oid, err := a.git(ctx, "", bytes.NewReader(data), "hash-object", "-w", "--stdin")
+		if err != nil {
+			return "", err
+		}
+		if _, err := a.git(ctx, index, nil, "update-index", "--add", "--cacheinfo", modes[i], strings.TrimSpace(string(oid)), edit.Path); err != nil {
+			return "", err
+		}
+	}
+	newTree, err := a.git(ctx, index, nil, "write-tree")
+	if err != nil {
+		return "", err
+	}
+	oldTree, err := a.git(ctx, "", nil, "rev-parse", req.BaseSHA+"^{tree}")
+	if err != nil {
+		return "", err
+	}
+	if bytes.Equal(newTree, oldTree) {
+		return "", errors.New("candidate has no changes")
+	}
+	commit, err := a.git(ctx, "", nil, "commit-tree", strings.TrimSpace(string(newTree)), "-p", req.BaseSHA, "-m", msg)
+	if err != nil {
+		return "", err
+	}
+	sha := strings.TrimSpace(string(commit))
+	if !fullSHA.MatchString(sha) {
+		return "", errors.New("invalid candidate object id")
+	}
+	if _, err := a.git(ctx, "", nil, "update-ref", ref, sha, strings.Repeat("0", 40)); err != nil {
+		if prior, ok, readErr := a.existing(ctx, ref, msg); ok || readErr != nil {
+			return prior, readErr
+		}
+		return "", err
+	}
+	return sha, nil
+}
+
+func (a Adapter) existing(ctx context.Context, ref, msg string) (string, bool, error) {
+	out, err := a.git(ctx, "", nil, "rev-parse", "--verify", ref)
+	if err != nil {
+		return "", false, nil
+	}
+	sha := strings.TrimSpace(string(out))
+	body, err := a.git(ctx, "", nil, "show", "--no-patch", "--format=%B", sha)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(string(body)) != msg {
+		return "", true, fmt.Errorf("execution ID already bound to another request")
+	}
+	return sha, true, nil
+}
