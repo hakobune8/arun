@@ -19,7 +19,7 @@ type BrowserLease struct {
 	ContractSHA256 string `json:"contractSHA256,omitempty"`
 }
 
-func needsBrowser(wp Package) bool {
+func (wp *Package) needsBrowser() bool {
 	for _, cap := range wp.Capabilities {
 		if strings.HasPrefix(cap, "browser:") || strings.HasPrefix(cap, "gui:") || cap == "gui" || cap == "GUI" {
 			return true
@@ -43,11 +43,12 @@ func activeBrowserPhaseWork(st *State) int {
 
 // The controller's writer lock serializes checking and reserving the seat.
 // Checking every generation also fences pre-upgrade work still in flight.
-func (c *Controller) browserConflict(st *State, wp Package, own *Attempt, role, operation string) string {
-	if !needsBrowser(wp) {
+func (c *Controller) browserConflict(st *State, wp *Package, own *Attempt, role, operation string) string {
+	if !wp.needsBrowser() {
 		return ""
 	}
-	for _, other := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		other := &c.plan.Packages[i]
 		for i := range st.Work[other.ID].Attempts {
 			a := &st.Work[other.ID].Attempts[i]
 			l := a.BrowserLease
@@ -60,8 +61,8 @@ func (c *Controller) browserConflict(st *State, wp Package, own *Attempt, role, 
 	return ""
 }
 
-func acquireBrowser(st *State, wp Package, a *Attempt, role, operation string) {
-	if needsBrowser(wp) && a.BrowserLease == nil {
+func acquireBrowser(st *State, wp *Package, a *Attempt, role, operation string) {
+	if wp.needsBrowser() && a.BrowserLease == nil {
 		a.BrowserLease = &BrowserLease{Role: role, Operation: operation}
 		st.event("controller", wp.ID, "browser_seat_acquired", operation)
 	}
@@ -76,12 +77,12 @@ func releaseBrowser(st *State, wp string, a *Attempt, role, operation string) {
 
 // A missing or interrupted verifier response cannot free a browser used on
 // another host. A retry of the same verification can reconcile the receipt.
-func (c *Controller) verifyWithSeat(ctx context.Context, tx *writerTxn, st *State, wp Package, w *Work, a *Attempt, contract verify.Contract, req verify.Request) (*Work, *Attempt, verify.Result, error, error) {
+func (c *Controller) verifyWithSeat(ctx context.Context, tx *writerTxn, st *State, wp *Package, w *Work, a *Attempt, contract verify.Contract, req verify.Request) (*Work, *Attempt, verify.Result, error, error) {
 	var result verify.Result
 	if why := c.browserConflict(st, wp, a, "verifier", req.AttemptID); why != "" {
 		return w, a, result, nil, fmt.Errorf("%w: %s", ErrConflict, why)
 	}
-	if needsBrowser(wp) && a.BrowserLease == nil {
+	if wp.needsBrowser() && a.BrowserLease == nil {
 		digest, err := verify.ContractDigest(contract)
 		if err != nil {
 			return w, a, result, nil, err
@@ -96,7 +97,7 @@ func (c *Controller) verifyWithSeat(ctx context.Context, tx *writerTxn, st *Stat
 	w, a, err := c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) {
 		result, checkErr = c.verify(child, contract, req)
 	})
-	if err == nil && a.BrowserLease != nil && checkErr == nil && completeReceipt(contract, req, result) {
+	if err == nil && a.BrowserLease != nil && checkErr == nil && completeReceipt(contract, req, &result) {
 		releaseBrowser(st, wp.ID, a, "verifier", req.AttemptID)
 	}
 	return w, a, result, checkErr, err
@@ -109,7 +110,8 @@ func (c *Controller) reconcileBrowserReceipts(ctx context.Context, st *State) bo
 		return false
 	}
 	dirty := false
-	for _, wp := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		wp := &c.plan.Packages[i]
 		w := st.Work[wp.ID]
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
@@ -125,7 +127,7 @@ func (c *Controller) reconcileBrowserReceipts(ctx context.Context, st *State) bo
 					continue
 				}
 				result, err := c.ReadVerification(ctx, contract, req)
-				if err == nil && completeReceipt(contract, req, result) {
+				if err == nil && completeReceipt(contract, req, &result) {
 					releaseBrowser(st, wp.ID, a, "verifier", l.Operation)
 					dirty = true
 				}

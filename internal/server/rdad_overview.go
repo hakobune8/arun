@@ -37,7 +37,7 @@ type rdadOverview struct {
 	Gates       []rdadPlannedGate `json:"gates"`
 }
 
-func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p rdad.Plan, actor string) (rdadOverview, error) {
+func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p *rdad.Plan, actor string) (rdadOverview, error) {
 	out := rdadOverview{Actor: actor, Owner: p.Owner, Role: "owner", PlanVersion: p.Version, Expires: p.Expires, Revoked: p.Revoked,
 		Operations: []string{}, Gates: []rdadPlannedGate{}, Budget: rdadBudget{Total: p.Budget, Remaining: p.Budget}}
 	isOwner := strings.EqualFold(actor, p.Owner)
@@ -75,7 +75,8 @@ func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p rdad.Plan, actor
 	if err != nil && !errors.Is(err, rdad.ErrNotStarted) {
 		return out, err
 	}
-	for _, pkg := range p.Packages {
+	for i := range p.Packages {
+		pkg := &p.Packages[i]
 		if !rdad.HumanGateRequired(p, pkg.ID) || (!isOwner && !permitted[pkg.ID]) {
 			continue
 		}
@@ -105,7 +106,8 @@ func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p rdad.Plan, actor
 	}
 	if state != nil {
 		for _, w := range state.Work {
-			for _, a := range w.Attempts {
+			for i := range w.Attempts {
+				a := &w.Attempts[i]
 				if a.Spent == nil {
 					out.Budget.Reserved += a.Reserved
 				} else {

@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
@@ -33,14 +35,14 @@ func TestRDADSignedBrowserComparison(t *testing.T) {
 	hash := func(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 	write := func(path string, b []byte) {
 		t.Helper()
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, b, 0600); err != nil {
+		if err := os.WriteFile(path, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	dir := t.TempDir()
+	dir := rdadtest.PrivateTempDir(t)
 	grant := filepath.Join(dir, "grant.json")
 	write(grant, []byte("{}"))
 	sidecar := grant + ".comparisons"
@@ -88,7 +90,7 @@ func TestRDADSignedBrowserComparison(t *testing.T) {
 	indexRow := put(encode(comparisonRecord{WP: wp, Stage: "candidate", browserObservation: row, Evidence: []string{witness}}))
 	planSHA := hash([]byte("plan"))
 	write(filepath.Join(sidecar, "index.json"), encode(object{"planSHA256": planSHA, "work": object{wp: object{"candidate": indexRow}}}))
-	jobID, err := verifylink.JobID(verifylink.Job{Version: verifylink.Version, Request: req, Contract: contract})
+	jobID, err := verifylink.JobID(&verifylink.Job{Version: verifylink.Version, Request: req, Contract: contract})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,13 +108,13 @@ func TestRDADSignedBrowserComparison(t *testing.T) {
 	write(signedPath, signed)
 	work := &rdad.Work{ID: wp, Attempts: []rdad.Attempt{{ID: req.ExecutionID, Number: 1, Terminated: true, CandidateSHA: row.Commit, Verification: &result}}}
 	state := rdad.State{PlanSHA256: planSHA, Work: map[string]*rdad.Work{wp: work}}
-	read := func() comparisonPair { return browserComparisons(grant, cfg, &state)[wp] }
+	read := func() comparisonPair { return browserComparisons(grant, &cfg, &state)[wp] }
 	if got := read(); got.Initial != nil || !reflect.DeepEqual(got.Candidate, &row) {
 		t.Fatalf("valid signed candidate: got %+v", got.Candidate)
 	}
 	t.Run("actor without package", func(t *testing.T) {
 		hidden := rdad.State{PlanSHA256: planSHA}
-		if _, ok := browserComparisons(grant, cfg, &hidden)[wp]; ok {
+		if _, ok := browserComparisons(grant, &cfg, &hidden)[wp]; ok {
 			t.Fatal("hidden work was disclosed")
 		}
 	})

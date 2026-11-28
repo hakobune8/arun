@@ -11,18 +11,21 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 const testID = "exec-0123456789abcdef0123456789abcdef"
 
 func gitTest(t *testing.T, dir string, args ...string) string {
 	t.Helper()
+	// #nosec G204 -- The Git commands and temporary repository paths are supplied by the test.
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.name=Test", "-c", "user.email=test@arun.invalid", "-c", "commit.gpgsign=false"}, args...)...)
 	data, err := cmd.CombinedOutput()
 	if err != nil {
@@ -31,15 +34,31 @@ func gitTest(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(data))
 }
 
+// Build a native executable so the bridge exercises its ordinary process and
+// file-protection checks on the host running the test.
+func operatorFixture(t *testing.T, dir, name string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	path := filepath.Join(dir, name)
+	cmd := exec.Command("go", "build", "-o", path, "./testdata/operator")
+	cmd.Env = append(os.Environ(), "GOTMPDIR="+dir)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("building %s: %v: %s", name, err, out)
+	}
+	return path
+}
+
 func setupReceiver(t *testing.T) (Receiver, rdad.Dispatch, Output) {
 	t.Helper()
-	tmp := t.TempDir()
+	tmp := rdadtest.PrivateTempDir(t)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	worker := "fixture"
 	r := Receiver{Exchange: filepath.Join(tmp, "exchange"), GitDir: filepath.Join(tmp, "private.git"), SourceRepo: filepath.Join(tmp, "source"), Worker: worker, CLISHA256: strings.Repeat("a", 64), CLIVersion: "test-version", Authorize: func(context.Context, rdad.Dispatch) error { return nil }}
 	for _, d := range []string{r.Exchange, filepath.Join(r.Exchange, "jobs"), filepath.Join(r.Exchange, "results"), r.SourceRepo} {
-		if err := os.Mkdir(d, 0700); err != nil {
+		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -51,7 +70,7 @@ func setupReceiver(t *testing.T) (Receiver, rdad.Dispatch, Output) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), data, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	usage := Usage{Input: 5, Output: 2, Cached: 3}
@@ -125,7 +144,7 @@ func TestRecordedResponseRecoversPublicationWithoutCallingWorker(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(jobPath, append(raw, ' '), 0600); err != nil {
+	if err = os.WriteFile(jobPath, append(raw, ' '), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = r.Receive(context.Background(), testID, deliver); err == nil || count != 1 {
@@ -150,7 +169,7 @@ func TestRejectsForeignOrUnmeasuredOutput(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			o := good
 			change(&o)
-			if r.validate(j, good.JobSHA256, o) == nil {
+			if r.validate(&j, good.JobSHA256, &o) == nil {
 				t.Fatal("invalid result was accepted")
 			}
 		})

@@ -11,14 +11,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hakobune8/arun/internal/rdad/native"
 	"io"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 // Forwarder belongs to the credential-holding relay, not the builder. A
@@ -36,12 +39,22 @@ type Forwarder struct {
 	ProfileSHA256 string
 }
 
+func protectedExecutable(path string, st os.FileInfo) bool {
+	if !st.Mode().IsRegular() || !protectedfs.WriteProtected(path, st) {
+		return false
+	}
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(path), ".exe")
+	}
+	return st.Mode().Perm()&0o111 != 0
+}
+
 func tool(ctx context.Context, path string, body []byte) (*exec.Cmd, error) {
 	if !filepath.IsAbs(path) {
 		return nil, errors.New("operator tool path must be absolute")
 	}
 	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Mode().Perm()&0111 == 0 {
+	if err != nil || !protectedExecutable(path, st) {
 		return nil, errors.New("operator tool must be a protected executable")
 	}
 	c := exec.CommandContext(ctx, path)
@@ -49,7 +62,7 @@ func tool(ctx context.Context, path string, body []byte) (*exec.Cmd, error) {
 	return c, nil
 }
 
-func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) error) error {
+func (f *Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) error) error {
 	job, sha, root, err := f.Receiver.meteredJob(f.Execution)
 	if err != nil {
 		return err
@@ -57,14 +70,14 @@ func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) err
 	if f.Receiver.Authorize == nil {
 		return errors.New("missing dispatch authority")
 	}
-	if err = f.Receiver.Authorize(ctx, job); err != nil {
+	if err := f.Receiver.Authorize(ctx, job); err != nil {
 		return err
 	}
 	body, err := cappedRequest(raw, f.MaxOutput)
 	if err != nil {
 		return err
 	}
-	if _, err = validateBody(body, job, sha, 1); err != nil {
+	if _, err = validateBody(body, &job, sha, 1); err != nil {
 		return err
 	}
 	var model string
@@ -80,7 +93,7 @@ func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) err
 	if err != nil || profile != f.ProfileSHA256 {
 		return errors.New("request differs from the operator-approved CLI profile")
 	}
-	count, err := f.count(ctx, root, body, job)
+	count, err := f.count(ctx, root, body, &job)
 	if err != nil {
 		return err
 	}
@@ -105,10 +118,16 @@ func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) err
 	if err != nil {
 		return err
 	}
-	if err = sender.Start(); err != nil {
+	if err := sender.Start(); err != nil {
 		return err
 	}
-	defer func() { events.Close(); sender.Process.Kill(); sender.Wait() }()
+	// A terminal event is sufficient for this one response. On any return
+	// path the transport may have already exited or may still be writing.
+	defer func() {
+		_ = events.Close()
+		_ = sender.Process.Kill()
+		_ = sender.Wait()
+	}()
 	scan := bufio.NewScanner(events)
 	scan.Buffer(make([]byte, 16384), maxRecord)
 	var trace struct{ GatewayRequestID string }
@@ -122,22 +141,22 @@ func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) err
 			return errors.New("invalid upstream event")
 		}
 		if event.Type == "response.completed" {
-			if err = f.Receiver.RecordProvider(f.Execution, reservation.RequestSHA256, trace.GatewayRequestID, line); err != nil {
+			if err := f.Receiver.RecordProvider(f.Execution, reservation.RequestSHA256, trace.GatewayRequestID, line); err != nil {
 				return err
 			}
 			return emit(line)
 		}
-		if err = emit(line); err != nil {
+		if err := emit(line); err != nil {
 			return err
 		}
 	}
-	if err = scan.Err(); err != nil {
+	if err := scan.Err(); err != nil {
 		return err
 	}
 	return errors.New("upstream call ended without confirmed usage")
 }
 
-func (f Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (f Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) { //nolint:gocritic // Snapshot the finance binding per HTTP request.
 	if r.Method != "POST" || r.URL.Path != "/v1/responses" {
 		http.NotFound(w, r)
 		return
@@ -162,6 +181,7 @@ func (f Forwarder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	})
 	if err != nil && !begun {
 		http.Error(w, "upstream accounting unavailable", http.StatusBadGateway)
+		return
 	}
 }
 
@@ -178,9 +198,9 @@ func ProfileSHA256(raw []byte, maxOutput int64) (string, error) {
 	return requestProfile(body)
 }
 
-func cappedRequest(raw []byte, cap int64) ([]byte, error) {
+func cappedRequest(raw []byte, maxOutput int64) ([]byte, error) {
 	var data map[string]json.RawMessage
-	if cap <= 0 || len(raw) > maxRecord || json.Unmarshal(raw, &data) != nil || data == nil {
+	if maxOutput <= 0 || len(raw) > maxRecord || json.Unmarshal(raw, &data) != nil || data == nil {
 		return nil, errors.New("invalid provider request or output limit")
 	}
 	if v, ok := data["max_output_tokens"]; ok {
@@ -188,11 +208,11 @@ func cappedRequest(raw []byte, cap int64) ([]byte, error) {
 		if json.Unmarshal(v, &asked) != nil || asked <= 0 {
 			return nil, errors.New("invalid CLI output limit")
 		}
-		if asked < cap {
-			cap = asked
+		if asked < maxOutput {
+			maxOutput = asked
 		}
 	}
-	data["max_output_tokens"], _ = json.Marshal(cap)
+	data["max_output_tokens"], _ = json.Marshal(maxOutput)
 	body, err := json.Marshal(data)
 	if err != nil {
 		return nil, err
@@ -227,7 +247,11 @@ func formatRequest(body []byte, template bool) ([]byte, error) {
 	n := 0
 	for _, msg := range msgs {
 		var role, kind string
-		json.Unmarshal(msg["type"], &kind)
+		if raw, ok := msg["type"]; ok {
+			if err := json.Unmarshal(raw, &kind); err != nil {
+				return nil, errors.New("invalid CLI item type")
+			}
+		}
 		if id, ok := msg["id"]; ok && (kind == "message" || kind == "additional_tools") {
 			var value string
 			if json.Unmarshal(id, &value) != nil || !volatileItemID.MatchString(value) {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -58,7 +59,7 @@ func passVerify(_ context.Context, approved verify.Contract, in verify.Request) 
 	return fixtureReceipt(approved, in, true), nil
 }
 
-func fixtureController(t *testing.T, dir string, p Plan, build BuildFunc, check VerifyFunc) *Controller {
+func fixtureController(t *testing.T, dir string, p *Plan, build BuildFunc, check VerifyFunc) *Controller {
 	t.Helper()
 	c, err := Open(dir, p, build, check)
 	if err != nil {
@@ -72,7 +73,7 @@ func fixtureController(t *testing.T, dir string, p Plan, build BuildFunc, check 
 
 func TestFailedWindowRetryAndDependentExecuteOnce(t *testing.T) {
 	p := testPlan()
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	builds := 0
 	build := func(ctx context.Context, r native.Request) (string, error) {
 		builds++
@@ -87,7 +88,7 @@ func TestFailedWindowRetryAndDependentExecuteOnce(t *testing.T) {
 		return fixtureReceipt(approved, req, verifications > 1), nil
 	}
 	ctx := context.Background()
-	c := fixtureController(t, dir, p, build, check)
+	c := fixtureController(t, dir, &p, build, check)
 	st, err := c.Start(ctx, "start-request")
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +99,7 @@ func TestFailedWindowRetryAndDependentExecuteOnce(t *testing.T) {
 	if _, err = c.Retry(ctx, "start-request", "first"); !errors.Is(err, ErrConflict) {
 		t.Fatalf("key reused for different spec: %v", err)
 	}
-	reopened := fixtureController(t, dir, p, build, check)
+	reopened := fixtureController(t, dir, &p, build, check)
 	st, err = reopened.Retry(ctx, "retry-request", "first")
 	if err != nil {
 		t.Fatal(err)
@@ -137,7 +138,7 @@ func TestGrantCapabilitiesBudgetAndInvalidReceiptFailClosed(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := testPlan()
 			tc.change(&p)
-			c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, func(context.Context, native.Request) (string, error) { t.Fatal("dispatched"); return "", nil }, passVerify)
+			c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, func(context.Context, native.Request) (string, error) { t.Fatal("dispatched"); return "", nil }, passVerify)
 			c.supported = func() bool { return tc.isolated }
 			st, err := c.Start(context.Background(), "start")
 			if err != nil {
@@ -165,7 +166,7 @@ func TestGrantCapabilitiesBudgetAndInvalidReceiptFailClosed(t *testing.T) {
 				}
 				return out, nil
 			}
-			c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, check)
+			c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, check)
 			st, err := c.Start(context.Background(), "start")
 			if err != nil || st.Work["first"].State != "blocked" || st.Work["second"].State != "pending" {
 				t.Fatalf("false authority: %v %v", st, err)
@@ -175,12 +176,12 @@ func TestGrantCapabilitiesBudgetAndInvalidReceiptFailClosed(t *testing.T) {
 }
 
 func TestResumeUsesSameIntentAndDurableReservation(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	p := testPlan()
 	ctx := context.Background()
 	handles := map[string]bool{}
 	var stop = errors.New("simulated interruption after durable adapter accept")
-	dead := fixtureController(t, dir, p, func(_ context.Context, r native.Request) (string, error) {
+	dead := fixtureController(t, dir, &p, func(_ context.Context, r native.Request) (string, error) {
 		handles[r.ExecutionID] = true
 		panic(stop)
 	}, passVerify)
@@ -197,7 +198,7 @@ func TestResumeUsesSameIntentAndDurableReservation(t *testing.T) {
 		t.Fatalf("lost durable reservation: %v %v", st, err)
 	}
 	var recoveries int
-	reopened := fixtureController(t, dir, p, func(ctx context.Context, req native.Request) (string, error) {
+	reopened := fixtureController(t, dir, &p, func(ctx context.Context, req native.Request) (string, error) {
 		if handles[req.ExecutionID] {
 			recoveries++
 		}
@@ -212,16 +213,16 @@ func TestResumeUsesSameIntentAndDurableReservation(t *testing.T) {
 
 func TestWriterExclusionUnknownSpendAndGrantRecheck(t *testing.T) {
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	p := testPlan()
 	entered := make(chan struct{})
 	finish := make(chan struct{})
-	one := fixtureController(t, dir, p, func(_ context.Context, r native.Request) (string, error) {
+	one := fixtureController(t, dir, &p, func(_ context.Context, r native.Request) (string, error) {
 		close(entered)
 		<-finish
 		return "", errors.New("lost worker response")
 	}, passVerify)
-	two := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	two := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	done := make(chan error, 1)
 	go func() { _, err := one.Start(ctx, "one"); done <- err }()
 	<-entered
@@ -237,7 +238,7 @@ func TestWriterExclusionUnknownSpendAndGrantRecheck(t *testing.T) {
 		t.Fatalf("unknown reservation released: %v %v", st, err)
 	}
 	revoked := false
-	other := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, func(ctx context.Context, c verify.Contract, r verify.Request) (verify.Result, error) {
+	other := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, func(ctx context.Context, c verify.Contract, r verify.Request) (verify.Result, error) {
 		revoked = true
 		return passVerify(ctx, c, r)
 	})
@@ -255,15 +256,15 @@ func TestRestartRechecksProtectedDependencyEvidenceBeforeDispatch(t *testing.T) 
 	for _, mode := range []string{"intact", "missing", "no-checker"} {
 		t.Run(mode, func(t *testing.T) {
 			p := testPlan()
-			dir := filepath.Join(t.TempDir(), "phase")
-			evidencePath := filepath.Join(t.TempDir(), "manifest")
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
+			evidencePath := filepath.Join(rdadtest.PrivateTempDir(t), "manifest")
 			ctx, pause := context.WithCancel(context.Background())
 			defer pause()
 			calls := 0
 			build := func(ctx context.Context, r native.Request) (string, error) { calls++; return fixtureBuild(ctx, r) }
-			first := fixtureController(t, dir, p, build, func(_ context.Context, approved verify.Contract, r verify.Request) (verify.Result, error) {
+			first := fixtureController(t, dir, &p, build, func(_ context.Context, approved verify.Contract, r verify.Request) (verify.Result, error) {
 				result := fixtureReceipt(approved, r, true)
-				if err := os.WriteFile(evidencePath, []byte(result.ManifestSHA256), 0600); err != nil {
+				if err := os.WriteFile(evidencePath, []byte(result.ManifestSHA256), 0o600); err != nil {
 					t.Fatal(err)
 				}
 				pause() // retain the first observation and stop before dispatching its successor
@@ -279,7 +280,7 @@ func TestRestartRechecksProtectedDependencyEvidenceBeforeDispatch(t *testing.T) 
 					t.Fatal(err)
 				}
 			}
-			again := fixtureController(t, dir, p, build, passVerify)
+			again := fixtureController(t, dir, &p, build, passVerify)
 			if mode == "no-checker" {
 				again.CheckEvidence = nil
 			} else {
@@ -326,8 +327,8 @@ func TestInvalidNativeRevisionRejectedBeforeOpeningStore(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			p := testPlan()
 			mutate(&p.Packages[0])
-			dir := filepath.Join(t.TempDir(), "phase")
-			_, err := Open(dir, p, fixtureBuild, passVerify)
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
+			_, err := Open(dir, &p, fixtureBuild, passVerify)
 			if !errors.Is(err, ErrInvalid) {
 				t.Fatalf("invalid revision: %v", err)
 			}

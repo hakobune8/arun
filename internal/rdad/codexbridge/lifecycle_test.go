@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestRegisteredProcessBindsIdentityAndAwaitsActualUsage(t *testing.T) {
@@ -19,20 +20,20 @@ func TestRegisteredProcessBindsIdentityAndAwaitsActualUsage(t *testing.T) {
 	j.Capabilities = []string{"worker:" + r.Worker, "binary:" + r.CLISHA256}
 	j.Meter = "files"
 	raw, _ := json.Marshal(j)
-	state := t.TempDir()
-	exec := filepath.Join(state, "observer")
-	answer := filepath.Join(state, "result")
-	program := []byte("#!/bin/sh\ncat >/dev/null\ncat \"$1\"\n")
-	if err := os.WriteFile(exec, program, 0700); err != nil {
+	state := rdadtest.PrivateTempDir(t)
+	executable := operatorFixture(t, state, "observer")
+	program, err := os.ReadFile(executable)
+	if err != nil {
 		t.Fatal(err)
 	}
-	tool := LifecycleTool{Executable: exec, SHA256: digest(program), Args: []string{answer}}
-	probe := func() (rdad.WorkerObservation, error) { return tool.Observe(ctx, r.Exchange, j, raw, false) }
+	answer := filepath.Join(state, "result")
+	tool := LifecycleTool{Executable: executable, SHA256: digest(program), Args: []string{answer}}
+	probe := func() (rdad.WorkerObservation, error) { return tool.Observe(ctx, r.Exchange, &j, raw, false) }
 	if obs, err := probe(); err != nil || obs.Terminal {
 		t.Fatal("pre-claim became a fault", obs, err)
 	}
 	dir := filepath.Join(r.Exchange, "broker", testID)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := publish(filepath.Join(dir, "job.sha256"), []byte(digest(raw))); err != nil {
@@ -48,7 +49,7 @@ func TestRegisteredProcessBindsIdentityAndAwaitsActualUsage(t *testing.T) {
 		Binding: processBinding{"real-pod", 42, "289", r.CLISHA256}, ObservedAt: time.Now(), EvidenceSHA256: digest([]byte("inspection"))}
 	respond := func() {
 		b, _ := json.Marshal(observed)
-		if err := os.WriteFile(answer, b, 0600); err != nil {
+		if err := os.WriteFile(answer, b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -93,7 +94,7 @@ func TestRegisteredProcessBindsIdentityAndAwaitsActualUsage(t *testing.T) {
 	if obs, err := probe(); err != nil || obs.Units == nil || *obs.Units != 0 {
 		t.Fatal(obs, err)
 	}
-	if err := os.Remove(exec); err != nil {
+	if err := os.Remove(executable); err != nil {
 		t.Fatal(err)
 	}
 	if obs, err := probe(); err != nil || !obs.Terminal || obs.Units == nil {
@@ -109,7 +110,7 @@ func TestLostWorkerRefusesLateSuccessfulNativeOutput(t *testing.T) {
 	j.Meter = "files"
 	j.Capabilities = []string{"worker:" + r.Worker, "binary:" + r.CLISHA256}
 	raw, _ := json.Marshal(j)
-	if err := os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), raw, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r.Fence = func(_ context.Context, _ rdad.Dispatch, fn func() error) error { return fn() }

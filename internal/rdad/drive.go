@@ -43,7 +43,7 @@ func (c *Controller) evidenceReady(st *State, wpID string) (*evidenceWake, error
 	if !awaitingReceipt(result) || req.ExecutionID != a.ID || req.Commit != a.CandidateSHA {
 		return nil, nil
 	}
-	contract := currentContract(*wp, w)
+	contract := currentContract(wp, w)
 	binding, err := verify.ContractDigest(contract)
 	if err != nil {
 		return nil, err
@@ -82,7 +82,8 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 		}
 		return err
 	}
-	for _, spec := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		spec := &c.plan.Packages[i]
 		w := st.Work[spec.ID]
 		switch w.State {
 		case "pending", "awaiting_proposal", "building", "verifying", "reconciling", "cancel_requested":
@@ -113,7 +114,8 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, spec := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		spec := &c.plan.Packages[i]
 		// A pre-authorized proposal revision may wait in the inbox while the
 		// independent verifier runs. Open its slot only after an actual failure
 		// or a human return. A bounded-iteration hold is never eligible here.

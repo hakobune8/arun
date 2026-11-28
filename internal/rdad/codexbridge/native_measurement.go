@@ -10,7 +10,7 @@ import (
 
 // CheckNativeMeasurement reopens the original observation before settling
 // a remote Native attempt, including when the controller has restarted.
-func CheckNativeMeasurement(exchange string, job rdad.Dispatch, jobSHA, observationSHA string) error {
+func CheckNativeMeasurement(exchange string, job *rdad.Dispatch, jobSHA, observationSHA string) error {
 	id := job.Request.ExecutionID
 	if !executionID.MatchString(id) || !validDigest(observationSHA) {
 		return errors.New("invalid Native measurement reference")
@@ -27,7 +27,7 @@ func CheckNativeMeasurement(exchange string, job rdad.Dispatch, jobSHA, observat
 	}
 	var saved savedOutput
 	if digest(raw) != observationSHA || json.Unmarshal(raw, &saved) != nil || saved.ReceivedAt.IsZero() {
-		return errors.New("Native observation changed")
+		return errors.New("native observation changed")
 	}
-	return validateNative(job, jobSHA, saved.Output)
+	return validateNative(job, jobSHA, &saved.Output)
 }

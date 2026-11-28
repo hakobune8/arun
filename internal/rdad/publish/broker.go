@@ -151,7 +151,7 @@ func bare(ctx context.Context, dir, publicationRef string) error {
 	})
 }
 
-func (b Broker) destination(ctx context.Context, g Grant) (string, string, error) {
+func (b Broker) destination(ctx context.Context, g Grant) (destination, remoteID string, err error) {
 	if err := g.Validate(); err != nil {
 		return "", "", err
 	}

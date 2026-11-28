@@ -28,7 +28,7 @@ var ErrCleanupChanged = errors.New("evidence cleanup plan changed")
 // Cleanup considers only uncommitted, reproducible staging files. All content-
 // addressed blobs, manifests, and attempt pointers (including failed and
 // incomplete windows) are retained. Apply requires the preceding dry-run digest.
-func Cleanup(dir string, plan string) (CleanupResult, error) {
+func Cleanup(dir, plan string) (CleanupResult, error) {
 	out := CleanupResult{Temporary: []TemporaryObject{}}
 	if err := privateDir(dir); err != nil {
 		return out, err
@@ -77,7 +77,7 @@ func Cleanup(dir string, plan string) (CleanupResult, error) {
 	if plan != out.Plan {
 		return out, ErrCleanupChanged
 	}
-	before, err := freeSpace(dir)
+	before, err := AvailableBytes(dir)
 	if err != nil {
 		return out, err
 	}
@@ -87,7 +87,7 @@ func Cleanup(dir string, plan string) (CleanupResult, error) {
 		}
 		out.Removed += t.Bytes
 	}
-	after, err := freeSpace(dir)
+	after, err := AvailableBytes(dir)
 	out.FreeChange = after - before
 	return out, err
 }

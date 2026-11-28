@@ -8,12 +8,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/hakobune8/arun/internal/rdad"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hakobune8/arun/internal/rdad"
 )
 
 func TestOperatorRecoversOriginalCLIObservation(t *testing.T) { testOriginalCLIObservation(t, false) }
@@ -35,7 +36,7 @@ func testOriginalCLIObservation(t *testing.T, stopped bool) {
 	}
 	job.Capabilities = append(job.Capabilities, UpstreamMeter)
 	rawJob := encode(job)
-	if err := os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), rawJob, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), rawJob, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	out.JobSHA256 = digest(rawJob)
@@ -80,9 +81,9 @@ func testOriginalCLIObservation(t *testing.T, stopped bool) {
 	cli["turnCompleted"] = map[string]int{"input_tokens": 5, "output_tokens": 2, "cached_input_tokens": 3}
 	cli["exit"] = 0
 	packet := func() []byte { return encode(map[string]any{"request": request, "trace": trace, "cli": cli}) }
-	recover := func() error { b := packet(); return r.RecoverObservation(ctx, testID, digest(b), b) }
+	recoverObservation := func() error { b := packet(); return r.RecoverObservation(ctx, testID, digest(b), b) }
 	cli["finalMessageSHA256"] = digest([]byte("unrelated"))
-	if err := recover(); err == nil {
+	if err := recoverObservation(); err == nil {
 		t.Fatal("accepted different final message")
 	}
 	cli["finalMessageSHA256"] = digest([]byte(final))
@@ -105,12 +106,12 @@ func testOriginalCLIObservation(t *testing.T, stopped bool) {
 		}
 		r.Authorize = func(context.Context, rdad.Dispatch) error { return rdad.ErrConflict }
 		r.Fence = func(context.Context, rdad.Dispatch, func() error) error { return rdad.ErrConflict }
-		if err := recover(); err != nil {
+		if err := recoverObservation(); err != nil {
 			t.Fatal(err)
 		}
 		// No candidate callback or lease resurrection is necessary for accounting.
 		read := func() rdad.WorkerObservation {
-			obs, err := (LifecycleTool{}).Observe(ctx, r.Exchange, job, rawJob, false)
+			obs, err := (LifecycleTool{}).Observe(ctx, r.Exchange, &job, rawJob, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,7 +128,7 @@ func testOriginalCLIObservation(t *testing.T, stopped bool) {
 			t.Fatal(err)
 		}
 		for j := 0; j < 2; j++ {
-			if err := recover(); err != nil {
+			if err := recoverObservation(); err != nil {
 				t.Fatal(err)
 			}
 			obs := read()
@@ -147,12 +148,12 @@ func testOriginalCLIObservation(t *testing.T, stopped bool) {
 		return
 	}
 	for i := 0; i < 2; i++ {
-		if err := recover(); err != nil {
+		if err := recoverObservation(); err != nil {
 			t.Fatal(err)
 		}
 	}
 	cli["cliOutputSHA256"] = strings.Repeat("c", 64)
-	if err := recover(); err == nil {
+	if err := recoverObservation(); err == nil {
 		t.Fatal("overwrote the original CLI observation")
 	}
 	if _, err := r.Receive(ctx, testID, func(context.Context, []byte) ([]byte, error) { t.Fatal("redelivery"); return nil, nil }); err == nil {

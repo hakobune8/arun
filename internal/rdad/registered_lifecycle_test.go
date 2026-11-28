@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 type registeredLifecycleAdapter struct {
@@ -16,7 +18,7 @@ type registeredLifecycleAdapter struct {
 }
 
 func (*registeredLifecycleAdapter) RequiresTerminalBeforeReassign() bool { return true }
-func (a *registeredLifecycleAdapter) Observe(_ context.Context, _ string, v Attempt) (WorkerObservation, error) {
+func (a *registeredLifecycleAdapter) Observe(_ context.Context, _ string, v Attempt) (WorkerObservation, error) { //nolint:gocritic // Match the WorkerAdapter observation callback.
 	o := WorkerObservation{ExecutionID: v.ID, Generation: v.Generation}
 	if v.Generation == 1 && a.ended != "" {
 		o.WorkerEnd = a.ended
@@ -36,10 +38,10 @@ func TestRegisteredLossReassignsOnlySettledGeneration(t *testing.T) {
 	for i := range p.Packages {
 		p.Packages[i].Capabilities = []string{"engine:codex"}
 	}
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	adapter := &registeredLifecycleAdapter{}
 	reopen := func() *Controller {
-		c := fixtureController(t, dir, p, fixtureBuild, passVerify)
+		c := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 		adapter.check = c.CheckDispatch
 		c.Adapters = map[string]ExecutionAdapter{"codex": adapter}
 		return c
@@ -97,10 +99,10 @@ func TestCancelCollectsAlreadyCompletedReceiptWithoutPromotingCandidate(t *testi
 	p := lifecyclePlan()
 	p.Packages = p.Packages[:1]
 	p.Packages[0].Capabilities = []string{"engine:codex"}
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	adapter := &registeredLifecycleAdapter{}
 	reopen := func() *Controller {
-		c := fixtureController(t, dir, p, fixtureBuild, passVerify)
+		c := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 		adapter.check = c.CheckDispatch
 		c.Adapters = map[string]ExecutionAdapter{"codex": adapter}
 		return c

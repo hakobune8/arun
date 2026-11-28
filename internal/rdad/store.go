@@ -34,21 +34,23 @@ func fingerprint(value any) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func planHash(p Plan) (string, error) {
+func planHash(plan *Plan) (string, error) {
+	p := *plan
 	// A revoked grant still identifies the original plan and its existing records.
 	p.Revoked = false
 	p.Delegates = nil // allowing or revoking a decision-maker does not change execution inputs
 	return fingerprint(p)
 }
 
-func validatePlan(p Plan) error {
+func validatePlan(p *Plan) error {
 	if !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Phase) ||
 		!identifier.MatchString(p.Version) || p.Owner == "" || p.Expires.IsZero() || p.Budget < 0 ||
 		len(p.Packages) == 0 || len(p.Packages) > 256 {
 		return fmt.Errorf("%w: goal, phase, owner, version, expiry, budget or packages", ErrInvalid)
 	}
 	known := make(map[string]bool, len(p.Packages))
-	for _, wp := range p.Packages {
+	for i := range p.Packages {
+		wp := &p.Packages[i]
 		if !identifier.MatchString(wp.ID) || known[wp.ID] ||
 			len(wp.Attempts) == 0 || len(wp.Attempts) > 32 {
 			return fmt.Errorf("%w: package %q has invalid identity, base or revisions", ErrInvalid, wp.ID)
@@ -79,7 +81,8 @@ func validatePlan(p Plan) error {
 	reached := make(map[string]bool, len(known))
 	for len(reached) < len(known) {
 		before := len(reached)
-		for _, wp := range p.Packages {
+		for i := range p.Packages {
+			wp := &p.Packages[i]
 			ready := true
 			for _, dep := range wp.DependsOn {
 				if !known[dep] {
@@ -109,7 +112,7 @@ func (c *Controller) snapshot() (*State, error) {
 		return nil, err
 	}
 	var st State
-	if err = json.Unmarshal(data, &st); err != nil {
+	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, err
 	}
 	if st.Schema != 1 || st.BrowserLeaseVersion < 0 || st.BrowserLeaseVersion > 1 || st.PlanSHA256 != c.planSHA {
@@ -119,7 +122,8 @@ func (c *Controller) snapshot() (*State, error) {
 		st.PlanVersion != c.plan.Version || len(st.Work) != len(c.plan.Packages) {
 		return nil, errors.New("inconsistent RDAD phase record")
 	}
-	for _, wp := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		wp := &c.plan.Packages[i]
 		work := st.Work[wp.ID]
 		if work == nil || work.ID != wp.ID {
 			return nil, fmt.Errorf("inconsistent RDAD package %s", wp.ID)
@@ -139,14 +143,15 @@ func (c *Controller) snapshot() (*State, error) {
 		if err := restoreContractPosition(&st, wp, work); err != nil {
 			return nil, err
 		}
-		for i, a := range work.Attempts {
+		for i := range work.Attempts {
+			a := &work.Attempts[i]
 			if a.Revision == 0 && a.CandidateSHA != "" && a.Spent != nil && !a.Terminated {
 				// Before explicit leases, only a returned synchronous build could
 				// save both the candidate and its fixed-price settlement.
 				work.Attempts[i].Terminated = true
 				st.needsWrite = true
 			}
-			if st.BrowserLeaseVersion == 0 && needsBrowser(wp) && work.Attempts[i].BrowserLease == nil {
+			if st.BrowserLeaseVersion == 0 && wp.needsBrowser() && work.Attempts[i].BrowserLease == nil {
 				// Adopt legacy GUI work before offering the seat to a new generation.
 				if !work.Attempts[i].Terminated {
 					work.Attempts[i].BrowserLease = &BrowserLease{Role: "builder", Operation: a.ID}
@@ -161,15 +166,15 @@ func (c *Controller) snapshot() (*State, error) {
 				}
 			}
 			if l := work.Attempts[i].BrowserLease; l != nil {
-				validBuilder := needsBrowser(wp) && !work.Attempts[i].Terminated && l.Role == "builder" && l.Operation == a.ID
-				validVerifier := needsBrowser(wp) && work.Attempts[i].Terminated && l.Role == "verifier" && identifier.MatchString(l.Operation) && sha256Text.MatchString(l.ContractSHA256)
+				validBuilder := wp.needsBrowser() && !work.Attempts[i].Terminated && l.Role == "builder" && l.Operation == a.ID
+				validVerifier := wp.needsBrowser() && work.Attempts[i].Terminated && l.Role == "verifier" && identifier.MatchString(l.Operation) && sha256Text.MatchString(l.ContractSHA256)
 				if !validBuilder && !validVerifier {
 					return nil, fmt.Errorf("invalid browser lease for %s", wp.ID)
 				}
-			} else if needsBrowser(wp) && !work.Attempts[i].Terminated {
+			} else if wp.needsBrowser() && !work.Attempts[i].Terminated {
 				return nil, fmt.Errorf("missing browser lease for %s", wp.ID)
 			}
-			ri := revisionIndex(a)
+			ri := a.revisionIndex()
 			if ri < 0 || ri >= len(wp.Attempts) || a.Generation != i+1 || a.Number != i+1 || a.Reserved != wp.Attempts[ri].Units || a.Reserved < 0 ||
 				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(wp.ID, i+1) {
 				return nil, fmt.Errorf("inconsistent RDAD ledger for %s", wp.ID)
@@ -192,7 +197,7 @@ func (c *Controller) save(st *State) error {
 	if err := os.Remove(pending); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	f, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	f, err := os.OpenFile(pending, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
@@ -207,7 +212,7 @@ func (c *Controller) save(st *State) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if err = os.Rename(f.Name(), filepath.Join(c.dir, "phase.json")); err != nil {
+	if err := os.Rename(f.Name(), filepath.Join(c.dir, "phase.json")); err != nil {
 		return err
 	}
 	return syncDirectory(c.dir)
@@ -216,7 +221,8 @@ func (c *Controller) save(st *State) error {
 func (c *Controller) newState() *State {
 	st := &State{BrowserLeaseVersion: 1, Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
 		PlanVersion: c.plan.Version, Work: map[string]*Work{}, Operations: map[string]Operation{}}
-	for _, wp := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		wp := &c.plan.Packages[i]
 		st.Work[wp.ID] = &Work{ContractIndex: new(int), ID: wp.ID, State: "pending", Attempts: []Attempt{}}
 	}
 	return st

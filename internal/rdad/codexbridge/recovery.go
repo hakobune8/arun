@@ -16,18 +16,19 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 // Identical deliveries may race the operator's recovery. Preserve the winning
 // timestamp, which is included in the terminal receipt's measurement digest.
-func saveObservation(path string, output Output) error {
-	err := recordJSON(path, savedOutput{time.Now().UTC(), output})
+func saveObservation(path string, output *Output) error {
+	err := recordJSON(path, savedOutput{time.Now().UTC(), *output})
 	if err == nil {
 		return nil
 	}
 	var previous savedOutput
-	if loadJSON(path, &previous) == nil && !previous.ReceivedAt.IsZero() && reflect.DeepEqual(previous.Output, output) {
-		return syncDir(filepath.Dir(path))
+	if loadJSON(path, &previous) == nil && !previous.ReceivedAt.IsZero() && reflect.DeepEqual(previous.Output, *output) {
+		return protectedfs.SyncParent(path)
 	}
 	return err
 }
@@ -36,7 +37,7 @@ func saveObservation(path string, output Output) error {
 // original invocation lost its callback. No worker or upstream is invoked.
 // For legacy receipts without a terminal digest, the operator must review the
 // archived transport trace independently before pinning this packet.
-func (r Receiver) RecoverObservation(ctx context.Context, id, review string, packet []byte) error {
+func (r *Receiver) RecoverObservation(ctx context.Context, id, review string, packet []byte) error {
 	var evidence struct {
 		Request, Trace []byte
 		CLI            json.RawMessage
@@ -52,14 +53,14 @@ func (r Receiver) RecoverObservation(ctx context.Context, id, review string, pac
 		return errors.New("recovery requires the assigned Codex worker and operator grant")
 	}
 	authorizationErr := r.Authorize(ctx, job)
-	if authorizationErr != nil && (!r.canRetainCost(job) || !errors.Is(authorizationErr, rdad.ErrConflict) && !errors.Is(authorizationErr, rdad.ErrForbidden)) {
+	if authorizationErr != nil && (!r.canRetainCost(&job) || !errors.Is(authorizationErr, rdad.ErrConflict) && !errors.Is(authorizationErr, rdad.ErrForbidden)) {
 		return authorizationErr
 	}
 	dir, reservation, err := r.upstreamState(id)
 	if err != nil {
 		return err
 	}
-	bound, err := validateBody(evidence.Request, job, sha, reservation.Input)
+	bound, err := validateBody(evidence.Request, &job, sha, reservation.Input)
 	if err != nil || bound != reservation {
 		return errors.New("recovery request differs from the original send reservation")
 	}
@@ -106,7 +107,7 @@ func (r Receiver) RecoverObservation(ctx context.Context, id, review string, pac
 	if cli.Turn.Input == nil || cli.Turn.Output == nil || cli.Turn.Cached == nil || (Usage{*cli.Turn.Input, *cli.Turn.Output, *cli.Turn.Cached}) != cli.Usage {
 		return errors.New("missing or inconsistent CLI terminal usage")
 	}
-	if err := r.validate(job, sha, cli.Output); err != nil {
+	if err := r.validate(&job, sha, &cli.Output); err != nil {
 		return err
 	}
 	if err := checkFinalMessage(terminal, cli.FinalMessageSHA256, cli.Edits); err != nil {
@@ -116,9 +117,9 @@ func (r Receiver) RecoverObservation(ctx context.Context, id, review string, pac
 		return err
 	}
 	if authorizationErr != nil {
-		return saveObservation(filepath.Join(root, "cost-observation.json"), cli.Output)
+		return saveObservation(filepath.Join(root, "cost-observation.json"), &cli.Output)
 	}
-	return r.retainOutput(ctx, job, root, cli.Output)
+	return r.retainOutput(ctx, &job, root, &cli.Output)
 }
 
 func checkFinalMessage(event []byte, finalSHA string, edits []native.Edit) error {

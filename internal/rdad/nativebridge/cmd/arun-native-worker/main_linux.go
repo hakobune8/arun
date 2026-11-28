@@ -24,11 +24,11 @@ import (
 
 func checkBoundary() error {
 	if os.Geteuid() == 0 {
-		return errors.New("Native worker requires an unprivileged user")
+		return errors.New("native worker requires an unprivileged user")
 	}
 	var st syscall.Statfs_t
 	if err := syscall.Statfs("/", &st); err != nil || st.Flags&1 == 0 {
-		return errors.New("Native worker requires a read-only root")
+		return errors.New("native worker requires a read-only root")
 	}
 	if _, err := os.Stat("/var/run/secrets/kubernetes.io/serviceaccount"); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("service account identity visible")
@@ -39,7 +39,7 @@ func checkBoundary() error {
 	}
 	for _, v := range []string{"CapEff:\t0000000000000000", "CapPrm:\t0000000000000000", "NoNewPrivs:\t1", "Seccomp:\t2"} {
 		if !strings.Contains(string(proc), "\n"+v+"\n") {
-			return errors.New("Native worker isolation unavailable")
+			return errors.New("native worker isolation unavailable")
 		}
 	}
 	// A networkless namespace or a filter denying creation of IP sockets is required.
@@ -58,7 +58,7 @@ func checkBoundary() error {
 		}
 		for _, i := range ifaces {
 			if i.Flags&net.FlagLoopback == 0 {
-				return errors.New("Native worker network is unrestricted")
+				return errors.New("native worker network is unrestricted")
 			}
 		}
 	}
@@ -90,14 +90,14 @@ func run() error {
 	}
 	var job rdad.Dispatch
 	if json.Unmarshal(raw, &job) != nil || job.Protocol != 1 || job.Engine != "native" || job.TargetOS != "linux" || job.Request.ExecutionID == "" || job.Request.Attempt < 1 || job.Generation < 1 || !time.Now().Before(job.Expires) || !slices.Contains(job.Capabilities, "worker:"+*worker) || !slices.Contains(job.Capabilities, "binary:"+binary) {
-		return errors.New("Native job does not match assignment")
+		return errors.New("native job does not match assignment")
 	}
 	root, err := os.MkdirTemp("", "arun-native-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(root)
-	if err = os.Setenv("ARUN_HOME", filepath.Join(root, "state")); err != nil {
+	if err := os.Setenv("ARUN_HOME", filepath.Join(root, "state")); err != nil {
 		return err
 	}
 	edits, err := native.ApplyRegistered(root, job.Request)

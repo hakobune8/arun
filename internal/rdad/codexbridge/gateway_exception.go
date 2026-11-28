@@ -4,6 +4,7 @@
 package codexbridge
 
 import (
+	"bytes"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -33,7 +34,7 @@ type gatewayException struct {
 	}
 }
 
-var simpleDecimal = regexp.MustCompile(`^[0-9]{1,15}(\.[0-9]{1,32})?$`)
+var simpleDecimal = regexp.MustCompile(`^\d{1,15}(\.\d{1,32})?$`)
 
 // Key filters are supplied by the operator; the export does not include a
 // request identifier. Require a single USD row for the requested UTC day.
@@ -84,9 +85,9 @@ func dayCost(csvText, day string) (*big.Rat, error) {
 	return found, nil
 }
 
-func (e gatewayException) check(dir string, s SendReservation, p ProviderReceipt) error {
+func (e *gatewayException) check(dir string, s *SendReservation, p *ProviderReceipt) error {
 	b, g := e.Binding, e.Gateway
-	if e.Protocol != "staips-responses-websocket-v1" || e.Reservation != s ||
+	if e.Protocol != "staips-responses-websocket-v1" || e.Reservation != *s ||
 		!validDigest(e.CLIOutputSHA256) || b.ExecutionID != s.Execution {
 		return errors.New("exception belongs to a different operation")
 	}
@@ -135,13 +136,13 @@ func (e gatewayException) check(dir string, s SendReservation, p ProviderReceipt
 		return errors.New("requires exclusively a measured 0/0 gateway observation")
 	}
 	saved, err := readRecord(want)
-	if err != nil || string(saved) != string(raw) {
+	if err != nil || !bytes.Equal(saved, raw) {
 		return errors.New("original gateway observation differs")
 	}
 	return e.checkBilling(s, p)
 }
 
-func (e gatewayException) checkBilling(s SendReservation, p ProviderReceipt) error {
+func (e *gatewayException) checkBilling(s *SendReservation, p *ProviderReceipt) error {
 	var ev struct {
 		Type     string
 		Response struct {
@@ -166,7 +167,7 @@ func (e gatewayException) checkBilling(s SendReservation, p ProviderReceipt) err
 	d := u.Details
 	b := e.Billing
 	observed, err := providerCompletion(s.RequestSHA256, p.GatewayRequestID, e.Terminal)
-	if err != nil || observed != p || r.Model != s.Model || r.Completed <= 0 ||
+	if err != nil || observed != *p || r.Model != s.Model || r.Completed <= 0 ||
 		time.Unix(r.Completed, 0).UTC().Format(time.DateOnly) != b.Day {
 		return errors.New("terminal response differs from the provider receipt or billing day")
 	}
@@ -201,7 +202,7 @@ func (e gatewayException) checkBilling(s SendReservation, p ProviderReceipt) err
 
 // RecordGatewayException binds the operator-reviewed bytes to an active
 // dispatch. Replays can only install the identical receipt.
-func (r Receiver) RecordGatewayException(ctx context.Context, id, reviewSHA string, raw []byte) error {
+func (r *Receiver) RecordGatewayException(ctx context.Context, id, reviewSHA string, raw []byte) error {
 	if len(raw) > maxRecord || !validDigest(reviewSHA) || digest(raw) != reviewSHA {
 		return errors.New("unreviewed exception packet")
 	}
@@ -212,7 +213,7 @@ func (r Receiver) RecordGatewayException(ctx context.Context, id, reviewSHA stri
 	if r.Authorize == nil {
 		return errors.New("missing dispatch authority")
 	}
-	if err = r.Authorize(ctx, job); err != nil {
+	if err := r.Authorize(ctx, job); err != nil {
 		return err
 	}
 	dir, s, err := r.upstreamState(id)
@@ -220,21 +221,21 @@ func (r Receiver) RecordGatewayException(ctx context.Context, id, reviewSHA stri
 		return err
 	}
 	var p ProviderReceipt
-	if err = loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
+	if err := loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
 		return err
 	}
 	var e gatewayException
-	if err = json.Unmarshal(raw, &e); err != nil {
+	if err := json.Unmarshal(raw, &e); err != nil {
 		return err
 	}
-	if err = e.check(dir, s, p); err != nil {
+	if err := e.check(dir, &s, &p); err != nil {
 		return err
 	}
 	// Keep the zero counters available to finance and ordinary gateway readback.
 	return publish(filepath.Join(dir, "technical-exception.json"), raw)
 }
 
-func checkGatewayMeasurement(dir string, s SendReservation, p ProviderReceipt, cli Output) error {
+func checkGatewayMeasurement(dir string, s *SendReservation, p *ProviderReceipt, cli *Output) error {
 	var g GatewayReceipt
 	err := loadJSON(filepath.Join(dir, "gateway.json"), &g)
 	if err == nil {

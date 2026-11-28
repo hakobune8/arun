@@ -13,10 +13,10 @@ func TestBehaviorContractRequiresProtectedReport(t *testing.T) {
 	repo, dir, c, r := fixture(t)
 	ctx := context.Background()
 	out := t.TempDir()
-	if err := os.Chmod(out, 0700); err != nil {
+	if err := os.Chmod(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(out, "blobs"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(out, "blobs"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	k := Condition{ID: "legacy-read", Path: "checks/legacy.json", VerifierSHA256: hash([]byte("pinned program"))}
@@ -29,10 +29,10 @@ func TestBehaviorContractRequiresProtectedReport(t *testing.T) {
 		raw, _ := json.Marshal(report)
 		o := Output{k.Path, hash(raw)}
 		b, _ := json.Marshal(buildReceipt{Commit: r.Commit, ContractSHA256: id, Outputs: []Output{o}})
-		if err := os.WriteFile(filepath.Join(out, "blobs", o.SHA256), raw, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(out, "blobs", o.SHA256), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(out, r.Commit+".json"), b, 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(out, r.Commit+".json"), b, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		res, err := RunWithOutputs(ctx, repo, dir, c, r, out)
@@ -71,7 +71,7 @@ func TestRetainedEvidenceAndDryRun(t *testing.T) {
 		t.Fatal("shared artifact was not deduplicated")
 	}
 	tmp := filepath.Join(dir, "blobs", ".pending-reproducible")
-	if err := os.WriteFile(tmp, []byte("scratch"), 0600); err != nil {
+	if err := os.WriteFile(tmp, []byte("scratch"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	plan, err := Cleanup(dir, "")

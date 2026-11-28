@@ -22,18 +22,19 @@ type boundedBuffer struct {
 
 func (b *boundedBuffer) Write(p []byte) (int, error) {
 	if len(p) > b.max-b.data.Len() {
-		return 0, errors.New("Git output exceeded bound")
+		return 0, errors.New("git output exceeded bound")
 	}
 	return b.data.Write(p)
 }
-func (s gitSource) git(ctx context.Context, max int, args ...string) ([]byte, error) {
+func (s gitSource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
 	base := []string{"--no-pager", "--literal-pathspecs", "-C", s.repo}
+	// #nosec G204 -- callers supply fixed Git operations, validated object IDs and literal paths after "--".
 	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
 	cmd.Env = []string{"LANG=C", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
 	if root := os.Getenv("SystemRoot"); root != "" {
 		cmd.Env = append(cmd.Env, "SystemRoot="+root)
 	}
-	output := &boundedBuffer{max: max}
+	output := &boundedBuffer{max: limit}
 	cmd.Stdout = output
 	if err := cmd.Run(); err != nil {
 		return nil, err
@@ -74,7 +75,7 @@ func (s gitSource) prepare(ctx context.Context, commit string) (string, error) {
 	return tool, nil
 }
 
-func (s gitSource) artifact(ctx context.Context, commit, path string, remaining int) ([]byte, string, string) {
+func (s gitSource) artifact(ctx context.Context, commit, path string, remaining int) (data []byte, status, reason string) {
 	entry, err := s.git(ctx, 2048, "ls-tree", "-z", "--full-tree", commit, "--", path)
 	if err != nil {
 		return nil, Blocked, "candidate tree unavailable"
@@ -110,7 +111,7 @@ func (s gitSource) artifact(ctx context.Context, commit, path string, remaining 
 	if n > maxBlob || n > int64(remaining) {
 		return nil, Blocked, "artifact exceeds verifier input limit"
 	}
-	data, err := s.git(ctx, int(n), "cat-file", "blob", meta[2])
+	data, err = s.git(ctx, int(n), "cat-file", "blob", meta[2])
 	if err != nil || len(data) != int(n) {
 		return nil, Blocked, "could not read exact artifact object"
 	}

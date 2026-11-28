@@ -27,7 +27,7 @@ func installDispatchFixture(t *testing.T) (rdadConfig, string, codexRegistration
 	cfg, path := recoveryConfig(t)
 	cfg.CodexDirectory = filepath.Join(filepath.Dir(path), "worker")
 	for _, dir := range []string{cfg.CodexDirectory, filepath.Join(cfg.CodexDirectory, "jobs"), filepath.Join(cfg.CodexDirectory, "results")} {
-		if err := os.Mkdir(dir, 0700); err != nil {
+		if err := os.Mkdir(dir, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -105,6 +105,7 @@ func TestRDADDispatchBindsCodexResult(t *testing.T) {
 	// result. A real model is unnecessary to exercise ARUN's side of the exchange.
 	git := func(args ...string) string {
 		t.Helper()
+		// #nosec G204 -- the test supplies Git arguments for its temporary fixture repository.
 		cmd := exec.Command("git", append([]string{"-C", cfg.Repository, "-c", "commit.gpgsign=false", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"}, args...)...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -112,7 +113,7 @@ func TestRDADDispatchBindsCodexResult(t *testing.T) {
 		}
 		return strings.TrimSpace(string(out))
 	}
-	if err = os.WriteFile(filepath.Join(cfg.Repository, "result.txt"), []byte(recoveryContent), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(cfg.Repository, "result.txt"), []byte(recoveryContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", "result.txt")
@@ -132,7 +133,7 @@ func TestRDADDispatchBindsCodexResult(t *testing.T) {
 		t.Fatal("wrong base lineage accepted")
 	}
 	git("reset", "--soft", job.Request.BaseSHA)
-	if err = os.WriteFile(filepath.Join(cfg.Repository, "other"), []byte("unapproved"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(cfg.Repository, "other"), []byte("unapproved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("add", "other")
@@ -232,7 +233,7 @@ func TestRDADDispatchExpiredGrant(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = startRDAD(context.Background(), cfg, c, cfg.StartKey); !errors.Is(err, rdad.ErrForbidden) {
+	if _, err = startRDAD(context.Background(), &cfg, c, cfg.StartKey); !errors.Is(err, rdad.ErrForbidden) {
 		t.Fatalf("expired phase: %v", err)
 	}
 	if _, err = c.Snapshot(); !errors.Is(err, rdad.ErrNotStarted) {

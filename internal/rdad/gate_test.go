@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -21,7 +22,8 @@ func gateFixture(t *testing.T) (*Controller, Plan) {
 	p := testPlan()
 	p.Packages = p.Packages[:1]
 	p.Operations = append(p.Operations, "decide", "revise", "reverify", "cancel_gate")
-	return fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify), p
+	c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
+	return c, p
 }
 func gateAnswer(st *State, wp, action string) Answer {
 	r := st.Requests[st.Work[wp].RequestID]
@@ -29,7 +31,8 @@ func gateAnswer(st *State, wp, action string) Answer {
 }
 func gateCount(st *State, action string) int {
 	n := 0
-	for _, e := range st.Events {
+	for i := range st.Events {
+		e := &st.Events[i]
 		if e.Action == action {
 			n++
 		}
@@ -103,7 +106,7 @@ func TestEveryTargetComponentAndProtectedOutputs(t *testing.T) {
 		result.ManifestSHA256, _ = fingerprint(result.Manifest)
 		return result, nil
 	}
-	c = fixtureController(t, c.dir, p, fixtureBuild, check)
+	c = fixtureController(t, c.dir, &p, fixtureBuild, check)
 	st, err := c.Start(ctx, "s")
 	if err != nil {
 		t.Fatal(err)
@@ -114,23 +117,23 @@ func TestEveryTargetComponentAndProtectedOutputs(t *testing.T) {
 	}
 	for _, component := range []string{"contractVersion", "contractSHA", "commit", "artifact", "manifest", "duplicate"} {
 		t.Run(component, func(t *testing.T) {
-			copy := a
-			copy.Target.Artifacts = slices.Clone(a.Target.Artifacts)
+			changed := a
+			changed.Target.Artifacts = slices.Clone(a.Target.Artifacts)
 			switch component {
 			case "contractVersion":
-				copy.Target.ContractVersion = "other"
+				changed.Target.ContractVersion = "other"
 			case "contractSHA":
-				copy.Target.ContractSHA256 = strings.Repeat("f", 64)
+				changed.Target.ContractSHA256 = strings.Repeat("f", 64)
 			case "commit":
-				copy.Target.CandidateSHA = strings.Repeat("e", 40)
+				changed.Target.CandidateSHA = strings.Repeat("e", 40)
 			case "artifact":
-				copy.Target.Artifacts[0].SHA256 = strings.Repeat("e", 64)
+				changed.Target.Artifacts[0].SHA256 = strings.Repeat("e", 64)
 			case "manifest":
-				copy.Target.ManifestSHA256 = strings.Repeat("1", 64)
+				changed.Target.ManifestSHA256 = strings.Repeat("1", 64)
 			case "duplicate":
-				copy.Target.Artifacts = append(copy.Target.Artifacts, copy.Target.Artifacts[0])
+				changed.Target.Artifacts = append(changed.Target.Artifacts, changed.Target.Artifacts[0])
 			}
-			if _, err = c.Decide(ctx, "owner", copy); !errors.Is(err, ErrConflict) {
+			if _, err = c.Decide(ctx, "owner", changed); !errors.Is(err, ErrConflict) {
 				t.Fatalf("different target accepted: %v", err)
 			}
 		})
@@ -168,7 +171,7 @@ func TestOnlyDesignatedGatesAndDecisionOutcomes(t *testing.T) {
 			p.Packages[0].HumanGate = &enabled
 		}
 		p.Operations = append(p.Operations, "decide")
-		c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+		c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
 		st, err := c.Start(context.Background(), "s")
 		if err != nil {
 			t.Fatal(err)
@@ -283,7 +286,7 @@ func TestGrantExpiryDelegatedScopeCancellationAndConcurrentAnswers(t *testing.T)
 	}
 	c3, plan3 := gateFixture(t)
 	plan3.Expires = time.Now().Add(150 * time.Millisecond)
-	c3 = fixtureController(t, c3.dir, plan3, fixtureBuild, passVerify)
+	c3 = fixtureController(t, c3.dir, &plan3, fixtureBuild, passVerify)
 	st, err = c3.Start(ctx, "s")
 	if err != nil {
 		t.Fatal(err)
@@ -306,14 +309,15 @@ func TestOldAwaitingRecordsAndMissingEvidence(t *testing.T) {
 	st.Requests = nil
 	st.Work["first"].RequestID = ""
 	kept := []Event{}
-	for _, e := range st.Events {
+	for i := range st.Events {
+		e := &st.Events[i]
 		if e.Action != "gate_requested" {
-			kept = append(kept, e)
+			kept = append(kept, *e)
 		}
 	}
 	st.Events = kept
 	b, _ := json.Marshal(st)
-	if err = os.WriteFile(filepath.Join(c.dir, "phase.json"), b, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(c.dir, "phase.json"), b, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
@@ -346,7 +350,7 @@ func TestReverifyCanRecoverMissingOutputReceiptButNotUnknownBuild(t *testing.T) 
 	if err != nil || st.Work["first"].State != "awaiting_acceptance" {
 		t.Fatalf("could not recover independent check: %v", err)
 	}
-	c2 := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, func(context.Context, native.Request) (string, error) { return "", os.ErrNotExist }, passVerify)
+	c2 := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, func(context.Context, native.Request) (string, error) { return "", os.ErrNotExist }, passVerify)
 	if _, err = c2.Start(ctx, "s"); err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +363,7 @@ func TestDelegateSeesOnlyExplicitlyAssignedWork(t *testing.T) {
 	p := testPlan()
 	p.Operations = append(p.Operations, "decide")
 	p.Delegates = []Delegation{{WP: "second", Actor: "reader", Operations: []string{"view"}, Expires: p.Expires}}
-	c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+	c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
 	if _, err := c.Start(context.Background(), "start"); err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +372,8 @@ func TestDelegateSeesOnlyExplicitlyAssignedWork(t *testing.T) {
 		len(view.Requests[view.Work["second"].RequestID].AllowedDecisions) != 0 {
 		t.Fatalf("overbroad delegate view: %+v %v", view, err)
 	}
-	for _, e := range view.Events {
+	for i := range view.Events {
+		e := &view.Events[i]
 		if e.WP != "second" {
 			t.Fatal("another WP's audit escaped scope")
 		}
@@ -384,7 +389,7 @@ func TestContractAdvancesAcrossNewAttemptsAndRestarts(t *testing.T) {
 			final := strict
 			final.Version = "strict-c3"
 			p.Packages[0].RecheckContracts = []verify.Contract{strict, final}
-			dir := filepath.Join(t.TempDir(), "phase")
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 			ctx := context.Background()
 			var contracts []string
 			check := func(_ context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
@@ -392,7 +397,7 @@ func TestContractAdvancesAcrossNewAttemptsAndRestarts(t *testing.T) {
 				fail := mode == "failed" && len(contracts) == 2
 				return fixtureReceipt(contract, req, !fail), nil
 			}
-			first := fixtureController(t, dir, p, fixtureBuild, check)
+			first := fixtureController(t, dir, &p, fixtureBuild, check)
 			st, err := first.Start(ctx, "start")
 			if err != nil {
 				t.Fatal(err)
@@ -413,7 +418,7 @@ func TestContractAdvancesAcrossNewAttemptsAndRestarts(t *testing.T) {
 			} else if st.Work["first"].State != "failed" {
 				t.Fatal("expected failure under C2")
 			}
-			second := fixtureController(t, dir, p, fixtureBuild, check)
+			second := fixtureController(t, dir, &p, fixtureBuild, check)
 			if mode == "failed" {
 				st, err = second.Retry(ctx, "new-build", "first")
 			} else {
@@ -442,7 +447,7 @@ func TestContractAdvancesAcrossNewAttemptsAndRestarts(t *testing.T) {
 			if st.Work["first"].Attempts[0].Verification.Manifest.ContractVersion != p.Packages[0].Contract.Version {
 				t.Fatal("initial C1 observation was overwritten")
 			}
-			third := fixtureController(t, dir, p, fixtureBuild, check)
+			third := fixtureController(t, dir, &p, fixtureBuild, check)
 			st, err = third.Reverify(ctx, "use-c3", "first")
 			if err != nil {
 				t.Fatal(err)
@@ -462,8 +467,8 @@ func TestLegacyAttemptScopedContractsCannotReviveOlderAcceptance(t *testing.T) {
 	c3 := c2
 	c3.Version = "c3"
 	p.Packages[0].RecheckContracts = []verify.Contract{c2, c3}
-	dir := filepath.Join(t.TempDir(), "phase")
-	c := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
+	c := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	if _, err := c.Start(ctx, "start"); err != nil {
 		t.Fatal(err)
 	}
@@ -496,10 +501,10 @@ func TestLegacyAttemptScopedContractsCannotReviveOlderAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(dir, "phase.json"), data, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(dir, "phase.json"), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	restored := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	restored := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	st, err = restored.View(ctx, p.Owner)
 	if err != nil {
 		t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestNormalUpstreamHoldsUntilGatewayReadback(t *testing.T) {
@@ -26,7 +27,7 @@ func TestNormalUpstreamHoldsUntilGatewayReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), j, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), j, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	cli.JobSHA256 = digest(j)
@@ -38,27 +39,11 @@ func TestNormalUpstreamHoldsUntilGatewayReadback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	makeTool := func(name, body string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte("#!/usr/bin/env python3\n"+body), 0700); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
-	count := makeTool("count", "import hashlib,json,sys,pathlib\nwith pathlib.Path(__file__).with_name('counted').open('x') as f: f.write('1')\nb=sys.stdin.buffer.read()\nprint(json.dumps({'requestSHA256':hashlib.sha256(b).hexdigest(),'inputTokens':5}))\n")
-	transport := makeTool("send", `import sys,json,pathlib
-body=json.loads(sys.stdin.buffer.read())
-assert body['max_output_tokens']==4
-with pathlib.Path(__file__).with_name('sent').open('x') as f: f.write('1')
-print(json.dumps({'gatewayRequestID':'gateway-id'}))
-print(json.dumps({'type':'response.completed','response':{'status':'completed','id':'resp_real_fixture','usage':{'input_tokens':5,'output_tokens':2,'total_tokens':7,'input_tokens_details':{'cached_tokens':3}}}}))
-`)
-	finance := makeTool("finance", `import json,sys,pathlib
-s=json.load(sys.stdin)
-with pathlib.Path(__file__).with_name('financed').open('x') as f: f.write('1')
-print(json.dumps({'operation':'fixture-reserve','requestSHA256':s['requestSHA256'],'executionID':s['execution'],'attempt':s['attempt'],'generation':s['generation'],'phase':s['phase'],'priceVersion':'test-price','maxTokens':s['reserved'],'maxJPY':5}))
-`)
+	dir := rdadtest.PrivateTempDir(t)
+	count := operatorFixture(t, dir, "count")
+	transport := operatorFixture(t, dir, "send")
+	finance := operatorFixture(t, dir, "finance")
+
 	var data map[string]json.RawMessage
 	if err = json.Unmarshal(raw, &data); err != nil {
 		t.Fatal(err)
@@ -142,26 +127,26 @@ print(json.dumps({'operation':'fixture-reserve','requestSHA256':s['requestSHA256
 
 func TestLegacyLoopbackGrantCannotForward(t *testing.T) {
 	r, _, _ := setupReceiver(t)
-	r.Receive(context.Background(), testID, func(context.Context, []byte) ([]byte, error) {
-		_, e := r.ClaimSend(context.Background(), testID, []byte("{}"), 1)
-		if e == nil || !strings.Contains(e.Error(), "upstream route") {
-			t.Fatalf("upstream route accepted without capability: %v", e)
+	held := errors.New("held")
+	_, err := r.Receive(context.Background(), testID, func(context.Context, []byte) ([]byte, error) {
+		_, err := r.ClaimSend(context.Background(), testID, []byte("{}"), 1)
+		if err == nil || !strings.Contains(err.Error(), "upstream route") {
+			t.Fatalf("upstream route accepted without capability: %v", err)
 		}
-		return nil, errors.New("held")
+		return nil, held
 	})
+	if !errors.Is(err, held) {
+		t.Fatalf("delivery did not reach the route check: %v", err)
+	}
 }
 
 func TestUncertainCountNeverRepeated(t *testing.T) {
-	root := t.TempDir()
+	root := rdadtest.PrivateTempDir(t)
 	marker := filepath.Join(root, "invoked")
-	tool := filepath.Join(root, "counter")
-	prog := "#!/usr/bin/env python3\nimport pathlib,sys\nwith pathlib.Path(__file__).with_name('invoked').open('a') as f: f.write('1')\nsys.exit(1)\n"
-	if err := os.WriteFile(tool, []byte(prog), 0700); err != nil {
-		t.Fatal(err)
-	}
+	tool := operatorFixture(t, root, "counter")
 	f := Forwarder{Counter: tool}
 	for _, raw := range []string{"original", "original", "altered"} {
-		if _, err := f.count(context.Background(), root, []byte(raw), rdad.Dispatch{}); err == nil {
+		if _, err := f.count(context.Background(), root, []byte(raw), &rdad.Dispatch{}); err == nil {
 			t.Fatal("unknown count accepted")
 		}
 	}
@@ -174,7 +159,7 @@ func TestUncertainCountNeverRepeated(t *testing.T) {
 func TestFinanceAdmissionMustBindPositiveCurrencyAndCanonicalOperation(t *testing.T) {
 	s := SendReservation{Execution: testID, Attempt: 1, Generation: 1, Phase: "Pilot", RequestSHA256: strings.Repeat("a", 64), Input: 5, MaxOutput: 2, Reserved: 10}
 	valid := FinanceReceipt{Operation: "finance-operation", ExecutionID: testID, Attempt: 1, Generation: 1, Phase: s.Phase, RequestSHA256: s.RequestSHA256, PriceVersion: "published-rate", MaxTokens: 7, MaxJPY: 1}
-	if !valid.matches(s) {
+	if !valid.matches(&s) {
 		t.Fatal("valid admission rejected")
 	}
 	for name, mutation := range map[string]func(*FinanceReceipt){
@@ -186,7 +171,7 @@ func TestFinanceAdmissionMustBindPositiveCurrencyAndCanonicalOperation(t *testin
 		t.Run(name, func(t *testing.T) {
 			f := valid
 			mutation(&f)
-			if f.matches(s) {
+			if f.matches(&s) {
 				t.Fatal("invalid finance admission accepted")
 			}
 		})

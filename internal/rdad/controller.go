@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -47,7 +48,7 @@ type Dispatch struct {
 }
 
 // packageEngine preserves the local Native default used by existing plans.
-func packageEngine(wp Package) (string, error) {
+func packageEngine(wp *Package) (string, error) {
 	engine := ""
 	for _, capability := range wp.Capabilities {
 		if !strings.HasPrefix(capability, "engine:") {
@@ -67,7 +68,7 @@ func packageEngine(wp Package) (string, error) {
 
 // namedWorker selects an external worker only when the package names its identity.
 // Unpinned Native packages retain their local execution and recovery protocol.
-func namedWorker(wp Package, engine string) bool {
+func namedWorker(wp *Package, engine string) bool {
 	if engine != "native" {
 		return true
 	}
@@ -111,8 +112,8 @@ type Controller struct {
 
 // Open pins a private copy of the approved plan. Creation of a phase and
 // reservations is deferred until the owner invokes Start.
-func Open(dir string, plan Plan, build BuildFunc, verifyFn VerifyFunc) (*Controller, error) {
-	if !filepath.IsAbs(dir) || build == nil || verifyFn == nil {
+func Open(dir string, plan *Plan, build BuildFunc, verifyFn VerifyFunc) (*Controller, error) {
+	if plan == nil || !filepath.IsAbs(dir) || build == nil || verifyFn == nil {
 		return nil, fmt.Errorf("%w: missing absolute store path or trusted adapters", ErrInvalid)
 	}
 	if err := validatePlan(plan); err != nil {
@@ -123,21 +124,21 @@ func Open(dir string, plan Plan, build BuildFunc, verifyFn VerifyFunc) (*Control
 		return nil, err
 	}
 	var pinned Plan
-	if err = json.Unmarshal(encoded, &pinned); err != nil {
+	if err := json.Unmarshal(encoded, &pinned); err != nil {
 		return nil, err
 	}
-	sha, err := planHash(pinned)
+	sha, err := planHash(&pinned)
 	if err != nil {
 		return nil, err
 	}
-	if err = os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return nil, err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+	if !info.IsDir() || !protectedfs.Private(dir, info) {
 		return nil, fmt.Errorf("%w: RDAD store must be a private directory", ErrInvalid)
 	}
 	return &Controller{dir: dir, plan: pinned, planSHA: sha, build: build, verify: verifyFn, hostOS: runtime.GOOS, supported: sync.OnceValue(native.Supported)}, nil
@@ -197,7 +198,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 		if c.authority() != "" {
 			return c.observeOnlyLocked(ctx, st)
 		}
-		if err = c.reconcilePublicationsLocked(ctx, st, tx.f); err != nil {
+		if err := c.reconcilePublicationsLocked(ctx, st, tx.f); err != nil {
 			return nil, err
 		}
 	}
@@ -205,7 +206,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 	if err != nil {
 		return nil, err
 	}
-	changed, err := c.materialize(st, p, time.Now().UTC())
+	changed, err := c.materialize(st, &p, time.Now().UTC())
 	if err != nil {
 		return nil, err
 	}
@@ -269,7 +270,7 @@ func (c *Controller) authority(operations ...string) string {
 		if err != nil {
 			return "current grant unavailable"
 		}
-		sha, err := planHash(observed)
+		sha, err := planHash(&observed)
 		if err != nil || sha != c.planSHA {
 			return "approved plan has changed"
 		}
@@ -289,7 +290,7 @@ func (c *Controller) authority(operations ...string) string {
 	return ""
 }
 
-func (c *Controller) preflight(wp Package, work *Work, n int, operation string) string {
+func (c *Controller) preflight(wp *Package, work *Work, n int, operation string) string {
 	ops := []string{"build", "verify"}
 	if n > 0 {
 		if operation == "" {
@@ -324,7 +325,7 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 		if adapter == nil {
 			return "execution adapter unavailable: " + engine
 		}
-		if err := adapter.Check(wp, currentContract(wp, work)); err != nil {
+		if err := adapter.Check(*wp, currentContract(wp, work)); err != nil {
 			return err.Error()
 		}
 		return c.authority(ops...)
@@ -332,7 +333,7 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 	if !c.supported() {
 		return "isolated Native worker unavailable on " + c.hostOS
 	}
-	if targetOS != c.hostOS && !(independent && slices.Contains(wp.Capabilities, "build-os:"+c.hostOS)) {
+	if targetOS != c.hostOS && (!independent || !slices.Contains(wp.Capabilities, "build-os:"+c.hostOS)) {
 		return "no worker for required OS " + targetOS
 	}
 	for _, cap := range wp.Capabilities {
@@ -351,10 +352,10 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 
 func (c *Controller) available(st *State) int64 { return c.ledger(st).Remaining }
 
-func (c *Controller) dependenciesPassed(wp Package, st *State) bool {
+func (c *Controller) dependenciesPassed(wp *Package, st *State) bool {
 	for _, id := range wp.DependsOn {
 		s := st.Work[id].State
-		if s != "accepted" && (HumanGateRequired(c.plan, id) || (s != "verified" && s != "awaiting_acceptance")) {
+		if s != "accepted" && (HumanGateRequired(&c.plan, id) || (s != "verified" && s != "awaiting_acceptance")) {
 			return false
 		}
 	}
@@ -363,7 +364,7 @@ func (c *Controller) dependenciesPassed(wp Package, st *State) bool {
 
 // dependencyEvidence checks each ancestor once, including when the current
 // package was reserved before a crash. Work.State is only a scheduler hint.
-func (c *Controller) dependencyEvidence(ctx context.Context, wp Package, st *State) string {
+func (c *Controller) dependencyEvidence(ctx context.Context, wp *Package, st *State) string {
 	pending := append([]string(nil), wp.DependsOn...)
 	seen := make(map[string]bool)
 	for len(pending) > 0 {
@@ -375,14 +376,14 @@ func (c *Controller) dependencyEvidence(ctx context.Context, wp Package, st *Sta
 		seen[id] = true
 		source := st.Work[id]
 		approved := c.spec(id)
-		if approved == nil || source == nil || (source.State != "accepted" && (HumanGateRequired(c.plan, id) || (source.State != "verified" && source.State != "awaiting_acceptance"))) ||
+		if approved == nil || source == nil || (source.State != "accepted" && (HumanGateRequired(&c.plan, id) || (source.State != "verified" && source.State != "awaiting_acceptance"))) ||
 			len(source.Attempts) == 0 || c.CheckEvidence == nil {
 			return "required verification evidence unavailable for " + id
 		}
 		a := source.Attempts[len(source.Attempts)-1]
-		contract := currentContract(*approved, source)
+		contract := currentContract(approved, source)
 		obs, req := currentObservation(&a)
-		if obs == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || obs.Status != "Pass" || !completeReceipt(contract, req, *obs) ||
+		if obs == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || obs.Status != "Pass" || !completeReceipt(contract, req, obs) ||
 			c.CheckEvidence(ctx, contract, req, obs.ManifestSHA256) != nil {
 			return "required verification evidence unavailable for " + id
 		}
@@ -411,12 +412,19 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 	// Reconsider a proposal only once per pump; stalled submissions must not spin.
 	probed := map[string]bool{}
 	waiting := map[string]bool{}
+	browserPhase := false
+	for i := range c.plan.Packages {
+		if c.plan.Packages[i].needsBrowser() {
+			browserPhase = true
+			break
+		}
+	}
 	for {
 		var selected *Package
 		for i := range c.plan.Packages {
 			wp := &c.plan.Packages[i]
 			w := st.Work[wp.ID]
-			if w.State == "reconciling" && slices.ContainsFunc(c.plan.Packages, needsBrowser) {
+			if w.State == "reconciling" && browserPhase {
 				continue // a browser holder can overlap a different, browser-free worker
 			}
 			if w.State == "cancel_requested" || w.State == "reconciling" {
@@ -427,10 +435,10 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				}
 				return st, nil
 			}
-			if w.State == "building" && c.browserConflict(st, *wp, latest(w), "builder", latest(w).ID) != "" {
+			if w.State == "building" && c.browserConflict(st, wp, latest(w), "builder", latest(w).ID) != "" {
 				continue
 			}
-			if w.State == "verifying" && c.browserConflict(st, *wp, latest(w), "verifier", latest(w).ID) != "" {
+			if w.State == "verifying" && c.browserConflict(st, wp, latest(w), "verifier", latest(w).ID) != "" {
 				continue
 			}
 			if w.State == "building" || w.State == "verifying" && !waiting[wp.ID] {
@@ -442,7 +450,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			for i := range c.plan.Packages {
 				wp := &c.plan.Packages[i]
 				w := st.Work[wp.ID]
-				if w.BlockedKind == "preflight" && c.preflight(*wp, w, len(w.Attempts), w.NextOperation) == "" {
+				if w.BlockedKind == "preflight" && c.preflight(wp, w, len(w.Attempts), w.NextOperation) == "" {
 					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true
 				}
@@ -452,7 +460,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					w.Reason = ""
 					dirty = true
 				}
-				if w.BlockedKind == "browser_seat" && c.browserConflict(st, *wp, nil, "", "") == "" {
+				if w.BlockedKind == "browser_seat" && c.browserConflict(st, wp, nil, "", "") == "" {
 					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true
 				}
@@ -484,7 +492,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					dirty = true
 				}
 				ready := w.State == "pending" || w.State == "awaiting_proposal" && !probed[wp.ID]
-				if ready && c.dependenciesPassed(*wp, st) && (!slices.ContainsFunc(c.plan.Packages, needsBrowser) || activeBrowserPhaseWork(st) < 2) {
+				if ready && c.dependenciesPassed(wp, st) && (!browserPhase || activeBrowserPhaseWork(st) < 2) {
 					selected = wp
 					break
 				}
@@ -502,7 +510,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 		if w.State == "pending" || w.State == "awaiting_proposal" {
 			n := len(w.Attempts)
 			ri := nextRevision(w)
-			why := c.preflight(*selected, w, n, w.NextOperation)
+			why := c.preflight(selected, w, n, w.NextOperation)
 			if why != "" {
 				w.BlockedKind = "preflight"
 			}
@@ -513,7 +521,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				}
 			}
 			if why == "" {
-				why = c.dependencyEvidence(ctx, *selected, st)
+				why = c.dependencyEvidence(ctx, selected, st)
 			}
 			if why == "" && ri >= len(selected.Attempts) {
 				why = "approved revision unavailable"
@@ -525,7 +533,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			proposal := ""
 			if why == "" && len(selected.Attempts[ri].ProposalPaths) > 0 {
 				probed[w.ID] = true
-				digest, err := c.proposed(*selected, ri, base)
+				digest, err := c.proposed(selected, ri, base)
 				if errors.Is(err, ErrProposalPending) {
 					if w.State != "awaiting_proposal" {
 						w.State = "awaiting_proposal"
@@ -542,7 +550,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				}
 			}
 			if why == "" {
-				if why = c.browserConflict(st, *selected, nil, "", ""); why != "" {
+				if why = c.browserConflict(st, selected, nil, "", ""); why != "" {
 					w.BlockedKind = "browser_seat"
 				}
 			}
@@ -560,7 +568,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				continue
 			}
 			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, Revision: ri + 1, State: "building", BaseSHA: base, Reserved: selected.Attempts[ri].Units, ProposalSHA256: proposal}
-			acquireBrowser(st, *selected, &a, "builder", a.ID)
+			acquireBrowser(st, selected, &a, "builder", a.ID)
 			w.Attempts = append(w.Attempts, a)
 			w.NextOperation = ""
 			w.State = "building"
@@ -575,7 +583,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			}
 			dirty = false
 		}
-		if err := c.advance(ctx, st, *selected, w, tx); err != nil {
+		if err := c.advance(ctx, st, selected, w, tx); err != nil {
 			if errors.Is(err, ErrVerifierPending) {
 				waiting[selected.ID] = true
 				continue
@@ -585,21 +593,21 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 	}
 }
 
-func (c *Controller) dispatchSpec(engine string, wp Package, w *Work, a *Attempt, req native.Request) (Dispatch, error) {
+func (c *Controller) dispatchSpec(engine string, wp *Package, w *Work, a *Attempt, req native.Request) (Dispatch, error) {
 	approved := currentContract(wp, w)
 	contractSHA, err := verify.ContractDigest(approved)
 	if err != nil {
 		return Dispatch{}, err
 	}
 	return Dispatch{
-		Protocol: 1, Engine: engine, TargetOS: approved.TargetOS, Meter: wp.Attempts[revisionIndex(*a)].Meter,
+		Protocol: 1, Engine: engine, TargetOS: approved.TargetOS, Meter: wp.Attempts[a.revisionIndex()].Meter,
 		Goal: c.plan.Goal, Phase: c.plan.Phase, WP: wp.ID, PlanSHA256: c.planSHA, ContractSHA256: contractSHA,
 		Generation: a.Generation, Reserved: a.Reserved, Expires: c.plan.Expires, Capabilities: wp.Capabilities, Request: req,
 	}, nil
 }
 
 // WithDispatchFence serializes a registered-worker side effect with cancellation and recovery.
-func (c *Controller) WithDispatchFence(ctx context.Context, job Dispatch, fn func() error) error {
+func (c *Controller) WithDispatchFence(ctx context.Context, job Dispatch, fn func() error) error { //nolint:gocritic // Receivers bind this value-typed dispatch callback.
 	if fn == nil {
 		return ErrInvalid
 	}
@@ -608,14 +616,14 @@ func (c *Controller) WithDispatchFence(ctx context.Context, job Dispatch, fn fun
 		return err
 	}
 	defer lock.Close()
-	if err = c.CheckDispatch(ctx, job); err != nil {
+	if err := c.CheckDispatch(ctx, job); err != nil {
 		return err
 	}
 	return fn()
 }
 
 // CheckDispatch rechecks the queued execution against the current grant and saved reservation.
-func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
+func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error { //nolint:gocritic // Receivers bind this value-typed dispatch callback.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -634,14 +642,14 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 	if a.Terminated || a.ID != job.Request.ExecutionID || a.Generation != job.Generation {
 		return fmt.Errorf("%w: execution lease has changed", ErrConflict)
 	}
-	if needsBrowser(*wp) && (a.BrowserLease == nil || a.BrowserLease.Role != "builder" || a.BrowserLease.Operation != a.ID || c.browserConflict(state, *wp, a, "builder", a.ID) != "") {
+	if wp.needsBrowser() && (a.BrowserLease == nil || a.BrowserLease.Role != "builder" || a.BrowserLease.Operation != a.ID || c.browserConflict(state, wp, a, "builder", a.ID) != "") {
 		return fmt.Errorf("%w: browser seat unavailable for execution", ErrConflict)
 	}
-	engine, err := packageEngine(*wp)
+	engine, err := packageEngine(wp)
 	if err != nil {
 		return err
 	}
-	if engine != job.Engine || !namedWorker(*wp, engine) || c.Adapters[engine] == nil {
+	if engine != job.Engine || !namedWorker(wp, engine) || c.Adapters[engine] == nil {
 		return fmt.Errorf("%w: adapter binding has changed", ErrConflict)
 	}
 	if registered, ok := c.Adapters[engine].(interface{ CheckProcessFence(string) error }); ok {
@@ -649,11 +657,11 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 			return fmt.Errorf("%w: %v", ErrConflict, err)
 		}
 	}
-	edits, err := c.editsFor(*wp, *a)
+	edits, err := c.editsFor(wp, a)
 	if err != nil {
 		return err
 	}
-	expected, err := c.dispatchSpec(engine, *wp, w, a, native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: edits})
+	expected, err := c.dispatchSpec(engine, wp, w, a, native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: edits})
 	if err != nil {
 		return err
 	}
@@ -668,16 +676,16 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 	if want != got {
 		return fmt.Errorf("%w: queued job differs from its approved inputs", ErrConflict)
 	}
-	if why := c.preflight(*wp, w, a.Number-1, a.Operation); why != "" {
+	if why := c.preflight(wp, w, a.Number-1, a.Operation); why != "" {
 		return fmt.Errorf("%w: %s", ErrForbidden, why)
 	}
-	if why := c.dependencyEvidence(ctx, *wp, state); why != "" {
+	if why := c.dependencyEvidence(ctx, wp, state); why != "" {
 		return fmt.Errorf("%w: %s", ErrForbidden, why)
 	}
 	return nil
 }
 
-func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work, tx *writerTxn) error {
+func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Work, tx *writerTxn) error {
 	a := latest(w)
 	engine, selectionErr := packageEngine(wp)
 	var why string
@@ -704,7 +712,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 			block(st, w, why)
 			return c.save(st)
 		}
-		edits, err := c.editsFor(wp, *a)
+		edits, err := c.editsFor(wp, a)
 		if err != nil {
 			block(st, w, "approved proposal could not be restored")
 			return c.save(st)
@@ -740,9 +748,9 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 			a.ReportedSHA = sha
 		}
 		if c.observes(wp.ID) {
-			obs, readErr := c.observeAttempt(context.WithoutCancel(ctx), wp.ID, *a)
+			obs, readErr := c.observeAttempt(context.WithoutCancel(ctx), wp.ID, a)
 			if readErr == nil && obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation && (!valid || obs.CandidateSHA == sha) {
-				if err = c.recordObservation(st, wp.ID, obs); err != nil {
+				if err := c.recordObservation(st, wp.ID, obs); err != nil {
 					return err
 				}
 				return c.save(st)
@@ -775,7 +783,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 			return c.save(st)
 		}
 		var units *int64
-		if wp.Attempts[revisionIndex(*a)].Meter == "" {
+		if wp.Attempts[a.revisionIndex()].Meter == "" {
 			actual := a.Reserved // fixed-price compatibility for the synchronous native adapter
 			if a.Spent != nil {
 				actual = *a.Spent
@@ -783,7 +791,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 			units = &actual
 		}
 		obs := WorkerObservation{ExecutionID: a.ID, Generation: a.Generation, Terminal: true, CandidateSHA: sha, Units: units}
-		if err = c.recordObservation(st, wp.ID, obs); err != nil {
+		if err := c.recordObservation(st, wp.ID, obs); err != nil {
 			return err
 		}
 		return c.save(st)
@@ -817,18 +825,18 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	} else {
 		switch result.Status {
 		case "Pass", "Fail":
-			if !completeReceipt(contract, req, result) {
+			if !completeReceipt(contract, req, &result) {
 				block(st, w, "verification receipt does not match the candidate or contract")
 			} else if result.Status == "Pass" {
 				w.State = "awaiting_acceptance"
 				w.Reason = ""
 				st.event("verifier", w.ID, "verified", result.ManifestSHA256)
-				if HumanGateRequired(c.plan, w.ID) {
+				if HumanGateRequired(&c.plan, w.ID) {
 					target, _, e := acceptanceTarget(contract, w)
 					if e != nil {
 						return e
 					}
-					if _, e = c.issueGate(st, w, target); e != nil {
+					if _, e = c.issueGate(st, w, &target); e != nil {
 						return e
 					}
 				} else {
@@ -852,7 +860,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	return c.save(st)
 }
 
-func completeReceipt(approved verify.Contract, req verify.Request, result verify.Result) bool {
+func completeReceipt(approved verify.Contract, req verify.Request, result *verify.Result) bool {
 	m := result.Manifest
 	contractSHA, err := verify.ContractDigest(approved)
 	manifestSHA, hashErr := fingerprint(m)
@@ -875,13 +883,14 @@ func completeReceipt(approved verify.Contract, req verify.Request, result verify
 			return false
 		}
 		delete(expected, item.ID)
-		if item.Status == "Pass" {
-			if !verify.MatchesPassed(cond, item) {
+		switch item.Status {
+		case "Pass":
+			if !verify.MatchesPassed(cond, &item) {
 				return false
 			}
-		} else if item.Status == "Fail" {
+		case "Fail":
 			failed = true
-		} else {
+		default:
 			return false
 		}
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/publish"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 // stoppedReply returns no broker receipt after the real Git side effect. Only a
@@ -31,7 +32,7 @@ func (b stoppedReply) Push(ctx context.Context, g publish.Grant, remote, sha str
 	if err := b.Broker.Push(ctx, g, remote, sha, lease, guard); err != nil {
 		return err
 	}
-	if err := os.WriteFile(b.marker, []byte("ref moved"), 0600); err != nil {
+	if err := os.WriteFile(b.marker, []byte("ref moved"), 0o600); err != nil {
 		return err
 	}
 	for {
@@ -39,7 +40,7 @@ func (b stoppedReply) Push(ctx context.Context, g publish.Grant, remote, sha str
 	}
 }
 
-func publicationGit(t *testing.T, dir string, input string, args ...string) string {
+func publicationGit(t *testing.T, dir, input string, args ...string) string {
 	t.Helper()
 	exe := "/usr/bin/git"
 	if runtime.GOOS == "darwin" {
@@ -47,7 +48,7 @@ func publicationGit(t *testing.T, dir string, input string, args ...string) stri
 			exe = "/Library/Developer/CommandLineTools/usr/bin/git"
 		}
 	}
-	cmd := exec.Command(exe, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"}, args...)...)
+	cmd := exec.Command(exe, append([]string{"-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"}, args...)...) // #nosec G204 -- fixed Git paths and arguments from synthetic test cases.
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + filepath.Dir(exe) + ":/usr/bin:/bin", "HOME=/dev/null", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=file", "GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=test@invalid", "GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=test@invalid"}
 	cmd.Stdin = strings.NewReader(input)
@@ -68,7 +69,7 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 		if err := json.Unmarshal(planBytes, &p); err != nil {
 			t.Fatal(err)
 		}
-		c := fixtureController(t, filepath.Join(dir, "phase"), p, fixtureBuild, passVerify)
+		c := fixtureController(t, filepath.Join(dir, "phase"), &p, fixtureBuild, passVerify)
 		c.Publisher = stoppedReply{publish.Broker{CandidateGitDir: filepath.Join(dir, "candidate.git"), RemoteRoot: filepath.Join(dir, "remotes")}, filepath.Join(dir, "pushed")}
 		if _, err = c.Publish(context.Background(), "send", "first"); err != nil {
 			t.Fatal(err)
@@ -77,12 +78,12 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 	}
 	for _, third := range []bool{false, true} {
 		t.Run(fmt.Sprintf("concurrent-change-%t", third), func(t *testing.T) {
-			dir := t.TempDir()
+			dir := rdadtest.PrivateTempDir(t)
 			source := filepath.Join(dir, "candidate.git")
 			remotes := filepath.Join(dir, "remotes")
 			dest := filepath.Join(remotes, "fixture.git")
 			for _, path := range []string{source, remotes, dest} {
-				if err := os.Mkdir(path, 0700); err != nil {
+				if err := os.Mkdir(path, 0o700); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -97,10 +98,10 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 			p.Packages[0].Publication = &grant
 			p.Operations = append(p.Operations, "publish", "decide")
 			raw, _ := json.Marshal(p)
-			if err := os.WriteFile(filepath.Join(dir, "plan.json"), raw, 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "plan.json"), raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			c := fixtureController(t, filepath.Join(dir, "phase"), p, func(context.Context, native.Request) (string, error) { return candidate, nil }, passVerify)
+			c := fixtureController(t, filepath.Join(dir, "phase"), &p, func(context.Context, native.Request) (string, error) { return candidate, nil }, passVerify)
 			broker := publish.Broker{CandidateGitDir: source, RemoteRoot: remotes}
 			c.Publisher = broker
 			ctx := context.Background()
@@ -114,7 +115,7 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 			if _, err = c.Decide(ctx, "owner", gateAnswer(st, "first", "approve")); err != nil {
 				t.Fatal(err)
 			}
-			child := exec.Command(os.Args[0], "-test.run=^TestPublicationCrashAfterRealPush$")
+			child := exec.Command(os.Args[0], "-test.run=^TestPublicationCrashAfterRealPush$") // #nosec G204 -- restart this test binary with a fixed test selector.
 			child.Env = append(os.Environ(), "ARUN_TEST_PUBLICATION_CHILD="+dir)
 			log, err := os.Create(filepath.Join(dir, "child.log"))
 			if err != nil {
@@ -127,12 +128,15 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 			}
 			finished := make(chan error, 1)
 			go func() { finished <- child.Wait() }()
-			defer child.Process.Kill()
+			t.Cleanup(func() {
+				if err := child.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+					t.Errorf("stop publication child: %v", err)
+				}
+			})
 			deadline := time.After(15 * time.Second)
-		wait:
 			for {
 				if _, err = os.Stat(filepath.Join(dir, "pushed")); err == nil {
-					break wait
+					break
 				}
 				select {
 				case e := <-finished:
@@ -156,7 +160,7 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 			if third {
 				publicationGit(t, source, "", "push", "--force", dest, outsider+":"+grant.Ref)
 			}
-			restored := fixtureController(t, filepath.Join(dir, "phase"), p, fixtureBuild, passVerify)
+			restored := fixtureController(t, filepath.Join(dir, "phase"), &p, fixtureBuild, passVerify)
 			restored.Publisher = broker
 			st, err = restored.Pump(ctx)
 			if err != nil {
@@ -224,7 +228,7 @@ func TestPublicationConflictReadbackForLegacyLedger(t *testing.T) {
 		{WP: "first", Actor: "reviewer", Operations: []string{"view"}, Expires: p.Expires},
 		{WP: "second", Actor: "other", Operations: []string{"view"}, Expires: p.Expires},
 	}
-	c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+	c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
 	b := &delayedPublication{ref: strings.Repeat("e", 40)}
 	c.Publisher = b
 	ctx := context.Background()
@@ -275,7 +279,7 @@ func TestUnknownPublicationObservedAfterRevocation(t *testing.T) {
 	p.Packages = p.Packages[:1]
 	p.Operations = append(p.Operations, "publish", "decide")
 	p.Packages[0].Publication = &PublicationGrant{Remote: "fixture.git", Ref: "refs/heads/fixture", ExpectedOld: publish.Absent}
-	c := fixtureController(t, filepath.Join(t.TempDir(), "state"), p, fixtureBuild, passVerify)
+	c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "state"), &p, fixtureBuild, passVerify)
 	b := &delayedPublication{ref: publish.Absent}
 	c.Publisher = b
 	ctx := context.Background()
@@ -315,12 +319,12 @@ func TestLocalPublishGrantAndConcurrentRef(t *testing.T) {
 			t.Fatal("non-local remote alias accepted", bad)
 		}
 	}
-	dir := t.TempDir()
+	dir := rdadtest.PrivateTempDir(t)
 	src := filepath.Join(dir, "src.git")
 	root := filepath.Join(dir, "remotes")
 	dest := filepath.Join(root, good.Remote)
 	for _, p := range []string{src, root, dest} {
-		if err := os.Mkdir(p, 0700); err != nil {
+		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

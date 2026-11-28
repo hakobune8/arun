@@ -16,6 +16,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 // The trusted egress transport sees the fixed request bytes and this identity.
@@ -66,8 +67,7 @@ func loadJSON(path string, v any) error {
 	return json.Unmarshal(data, v)
 }
 
-func (r Receiver) meteredJob(id string) (rdad.Dispatch, string, string, error) {
-	var job rdad.Dispatch
+func (r *Receiver) meteredJob(id string) (job rdad.Dispatch, jobSHA, executionDir string, err error) {
 	if !executionID.MatchString(id) {
 		return job, "", "", errors.New("invalid execution")
 	}
@@ -75,12 +75,12 @@ func (r Receiver) meteredJob(id string) (rdad.Dispatch, string, string, error) {
 	if err != nil {
 		return job, "", "", err
 	}
-	if err = json.Unmarshal(raw, &job); err != nil {
+	if err := json.Unmarshal(raw, &job); err != nil {
 		return job, "", "", err
 	}
 	dir := filepath.Join(r.Exchange, "broker", id)
 	for _, path := range []string{r.Exchange, filepath.Dir(dir), dir} {
-		if err = privateDir(path); err != nil {
+		if err := privateDir(path); err != nil {
 			return job, "", "", err
 		}
 	}
@@ -92,7 +92,7 @@ func (r Receiver) meteredJob(id string) (rdad.Dispatch, string, string, error) {
 	return job, sha, dir, nil
 }
 
-func validateBody(body []byte, job rdad.Dispatch, sha string, counted int64) (SendReservation, error) {
+func validateBody(body []byte, job *rdad.Dispatch, sha string, counted int64) (SendReservation, error) {
 	var s SendReservation
 	var wire struct {
 		Model     string `json:"model"`
@@ -138,69 +138,66 @@ func validateBody(body []byte, job rdad.Dispatch, sha string, counted int64) (Se
 // ClaimSend is called by the trusted egress transport immediately before its
 // single upstream send. A prior claim, including an indeterminate one, never
 // grants a second send. counted is the trusted count for these exact bytes.
-func (r Receiver) ClaimSend(ctx context.Context, id string, body []byte, counted int64) (SendReservation, error) {
+func (r *Receiver) ClaimSend(ctx context.Context, id string, body []byte, counted int64) (SendReservation, error) {
 	var empty SendReservation
 	job, sha, dir, err := r.meteredJob(id)
 	if err != nil {
 		return empty, err
 	}
-	s, err := validateBody(body, job, sha, counted)
+	s, err := validateBody(body, &job, sha, counted)
 	if err != nil {
 		return empty, err
 	}
 	if !time.Now().Before(job.Expires) || r.Authorize == nil || r.Finance == nil {
 		return empty, errors.New("send grant unavailable")
 	}
-	if err = r.Authorize(ctx, job); err != nil {
+	if err := r.Authorize(ctx, job); err != nil {
 		return empty, err
 	}
 	state := filepath.Join(dir, "upstream")
-	if err = r.fenced(ctx, job, func() error { return os.Mkdir(state, 0700) }); err != nil {
+	if err = r.fenced(ctx, &job, func() error { return protectedfs.ClaimDirectory(state) }); err != nil {
 		return empty, fmt.Errorf("send already claimed or unavailable: %w", err)
 	}
-	if err = syncDir(dir); err != nil {
-		return empty, err
-	}
-	if err = recordJSON(filepath.Join(state, "reservation.json"), s); err != nil {
+	if err := recordJSON(filepath.Join(state, "reservation.json"), s); err != nil {
 		return empty, err
 	}
 	fin, err := r.Finance(ctx, s)
 	if err != nil {
 		return empty, err
 	}
-	if !fin.matches(s) {
+	if !fin.matches(&s) {
 		return empty, errors.New("finance admission does not bind the selected job, price and reservation")
 	}
-	if err = recordJSON(filepath.Join(state, "finance.json"), fin); err != nil {
+	if err := recordJSON(filepath.Join(state, "finance.json"), fin); err != nil {
 		return empty, err
 	}
-	if err = r.Authorize(ctx, job); err != nil {
+	if err := r.Authorize(ctx, job); err != nil {
 		return empty, err
 	}
 	return s, ctx.Err()
 }
 
-func (r Receiver) upstreamState(id string) (string, SendReservation, error) {
+func (r *Receiver) upstreamState(id string) (string, SendReservation, error) {
 	var s SendReservation
 	job, sha, root, err := r.meteredJob(id)
 	if err != nil {
 		return "", s, err
 	}
 	dir := filepath.Join(root, "upstream")
-	if err = privateDir(dir); err != nil {
+	if err := privateDir(dir); err != nil {
 		return "", s, err
 	}
-	if err = loadJSON(filepath.Join(dir, "reservation.json"), &s); err != nil {
+	if err := loadJSON(filepath.Join(dir, "reservation.json"), &s); err != nil {
 		return "", s, err
 	}
 	if s.JobSHA256 != sha || s.Plan != job.PlanSHA256 || s.Execution != id || s.WP != job.WP || s.Generation != job.Generation || s.Attempt != job.Request.Attempt || s.Reserved != job.Reserved || !validDigest(s.RequestSHA256) {
 		return "", s, errors.New("send reservation differs from normal attempt")
 	}
 	var fin FinanceReceipt
-	if err = loadJSON(filepath.Join(dir, "finance.json"), &fin); err != nil {
+	if err := loadJSON(filepath.Join(dir, "finance.json"), &fin); err != nil {
 		return "", s, err
 	}
-	if s.Phase != job.Phase || !fin.matches(s) {
+	if s.Phase != job.Phase || !fin.matches(&s) {
 		return "", s, errors.New("unbound phase finance admission")
 	}
 	return dir, s, nil
@@ -208,7 +205,7 @@ func (r Receiver) upstreamState(id string) (string, SendReservation, error) {
 
 // RecordProvider consumes the terminal event observed by the trusted sender,
 // together with the request digest it actually sent and the gateway trace ID.
-func (r Receiver) RecordProvider(id, requestSHA, gatewayID string, event []byte) error {
+func (r *Receiver) RecordProvider(id, requestSHA, gatewayID string, event []byte) error {
 	dir, s, err := r.upstreamState(id)
 	if err != nil {
 		return err
@@ -270,13 +267,13 @@ func providerCompletion(requestSHA, gatewayID string, event []byte) (ProviderRec
 
 // RecordGateway retains the gateway's own counters, including explicit zeros.
 // Settlement checks agreement; a mismatched record never releases a reservation.
-func (r Receiver) RecordGateway(id string, g GatewayReceipt) error {
+func (r *Receiver) RecordGateway(id string, g GatewayReceipt) error {
 	dir, _, err := r.upstreamState(id)
 	if err != nil {
 		return err
 	}
 	var p ProviderReceipt
-	if err = loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
+	if err := loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
 		return err
 	}
 	if g.RequestID == "" || p.GatewayRequestID != g.RequestID || g.Input == nil || g.Output == nil || *g.Input < 0 || *g.Output < 0 {
@@ -288,7 +285,7 @@ func (r Receiver) RecordGateway(id string, g GatewayReceipt) error {
 	if err != nil {
 		return err
 	}
-	if err = publish(filepath.Join(dir, "gateway-"+digest(data)+".json"), data); err != nil {
+	if err := publish(filepath.Join(dir, "gateway-"+digest(data)+".json"), data); err != nil {
 		return err
 	}
 	if *g.Input != p.Usage.Input || *g.Output != p.Usage.Output {
@@ -297,16 +294,17 @@ func (r Receiver) RecordGateway(id string, g GatewayReceipt) error {
 	return publish(filepath.Join(dir, "gateway.json"), data)
 }
 
-func (r Receiver) reconciled(id, sha string, cli Output) (Output, error) {
+func (r *Receiver) reconciled(id, sha string, original *Output) (Output, error) {
+	cli := *original
 	dir, s, err := r.upstreamState(id)
 	if err != nil {
 		return cli, err
 	}
 	var p ProviderReceipt
-	if err = loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
+	if err := loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
 		return cli, err
 	}
-	if err = checkGatewayMeasurement(dir, s, p, cli); err != nil {
+	if err := checkGatewayMeasurement(dir, &s, &p, &cli); err != nil {
 		return cli, err
 	}
 	if sha != s.JobSHA256 || p.RequestSHA256 != s.RequestSHA256 || p.Usage.Input != s.Input || p.Usage.Output > s.MaxOutput || p.Usage != cli.Usage || p.GatewayRequestID == "" {

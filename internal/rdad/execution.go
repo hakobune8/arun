@@ -36,7 +36,7 @@ type BudgetLedger struct {
 
 var ErrWorkerAbsent = errors.New("adapter confirmed that the execution did not start")
 
-func revisionIndex(a Attempt) int {
+func (a *Attempt) revisionIndex() int {
 	if a.Revision == 0 {
 		return a.Number - 1
 	}
@@ -46,12 +46,13 @@ func nextRevision(w *Work) int {
 	if len(w.Attempts) == 0 {
 		return 0
 	}
-	return revisionIndex(w.Attempts[len(w.Attempts)-1]) + 1
+	return w.Attempts[len(w.Attempts)-1].revisionIndex() + 1
 }
 func (c *Controller) ledger(st *State) BudgetLedger {
 	val := BudgetLedger{Limit: c.plan.Budget}
 	for _, w := range st.Work {
-		for _, a := range w.Attempts {
+		for i := range w.Attempts {
+			a := &w.Attempts[i]
 			if a.Spent == nil {
 				val.Reserved += a.Reserved
 			} else {
@@ -67,7 +68,8 @@ func unresolvedOtherWorker(st *State, wp string) bool {
 		if id == wp {
 			continue
 		}
-		for _, a := range work.Attempts {
+		for i := range work.Attempts {
+			a := &work.Attempts[i]
 			if a.WorkerEnd != "" && a.Spent == nil || !a.Terminated && (a.State == "indeterminate" || a.State == "superseded" || a.State == "cancel_requested") {
 				return true
 			}
@@ -160,7 +162,7 @@ func (c *Controller) requiresWorkerEnd(wp string) bool {
 	if p == nil {
 		return false
 	}
-	engine, _ := packageEngine(*p)
+	engine, _ := packageEngine(p)
 	adapter, ok := c.Adapters[engine].(interface{ RequiresTerminalBeforeReassign() bool })
 	return ok && adapter.RequiresTerminalBeforeReassign()
 }
@@ -270,11 +272,11 @@ func (c *Controller) Observe(ctx context.Context, key, wp string, obs WorkerObse
 		}
 		return st, nil
 	}
-	if err = c.recordObservation(st, wp, obs); err != nil {
+	if err := c.recordObservation(st, wp, obs); err != nil {
 		return nil, err
 	}
 	st.Operations[key] = Operation{SpecSHA256: spec, Handle: obs.ExecutionID}
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -368,15 +370,15 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 		if c.requiresWorkerEnd(wp) && (!a.Terminated || a.Spent == nil) {
 			return nil, fmt.Errorf("%w: prior registered worker termination and usage must be reconciled", ErrConflict)
 		}
-		ri := revisionIndex(*a)
+		ri := a.revisionIndex()
 		rev := p.Attempts[ri]
-		if why := c.preflight(*p, w, len(w.Attempts), "reassign"); why != "" {
+		if why := c.preflight(p, w, len(w.Attempts), "reassign"); why != "" {
 			return nil, fmt.Errorf("%w: %s", ErrForbidden, why)
 		}
 		if hold := c.publicationHold(st, wp); hold != "" {
 			return nil, fmt.Errorf("%w: %s", ErrConflict, hold)
 		}
-		if why := c.browserConflict(st, *p, nil, "", ""); why != "" {
+		if why := c.browserConflict(st, p, nil, "", ""); why != "" {
 			return nil, fmt.Errorf("%w: %s", ErrConflict, why)
 		}
 		if rev.Units > c.available(st) {
@@ -384,7 +386,7 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 		}
 		n := len(w.Attempts) + 1
 		newAttempt := Attempt{ID: c.attemptID(wp, n), Number: n, Generation: n, Revision: ri + 1, Operation: "reassign", State: "building", BaseSHA: a.BaseSHA, Reserved: rev.Units, ProposalSHA256: a.ProposalSHA256}
-		acquireBrowser(st, *p, &newAttempt, "builder", newAttempt.ID)
+		acquireBrowser(st, p, &newAttempt, "builder", newAttempt.ID)
 		a.State = "superseded"
 		w.Attempts = append(w.Attempts, newAttempt)
 		w.State = "building"
@@ -407,7 +409,7 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 	}
 	st.Operations[key] = Operation{SpecSHA256: spec, Handle: handle}
 	st.event(c.plan.Owner, wp, action, reason)
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, err
 	}
 	return st, nil
@@ -471,7 +473,7 @@ func (c *Controller) checkPublicationFenceLocked(ctx context.Context, st *State,
 		return err
 	}
 	if a != latest(w) || !gitSHA.MatchString(sha) || a.CandidateSHA != sha || !slices.Contains([]string{"accepted", "verified"}, w.State) ||
-		(HumanGateRequired(c.plan, wp) && w.State != "accepted") {
+		(HumanGateRequired(&c.plan, wp) && w.State != "accepted") {
 		return ErrConflict
 	}
 	if hold := c.publicationHold(st, wp); hold != "" {
@@ -487,7 +489,7 @@ func (c *Controller) checkPublicationFenceLocked(ctx context.Context, st *State,
 		return fmt.Errorf("%w: unresolved publication on %s (%s)", ErrConflict, wp, p.Status)
 	}
 	spec := c.spec(wp)
-	contract := currentContract(*spec, w)
+	contract := currentContract(spec, w)
 	target, req, err := acceptanceTarget(contract, w)
 	if err != nil || c.CheckEvidence == nil || c.CheckEvidence(ctx, contract, req, target.ManifestSHA256) != nil {
 		return ErrConflict
@@ -510,7 +512,7 @@ func (c *Controller) WithPublicationFence(ctx context.Context, wp, id string, ge
 	if err != nil {
 		return err
 	}
-	if err = c.checkPublicationFenceLocked(ctx, st, wp, id, gen, sha); err != nil {
+	if err := c.checkPublicationFenceLocked(ctx, st, wp, id, gen, sha); err != nil {
 		return err
 	}
 	return fn()

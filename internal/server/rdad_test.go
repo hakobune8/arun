@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,10 +23,10 @@ import (
 )
 
 func TestRDADGrantControlsHTTPInput(t *testing.T) {
-	root := t.TempDir()
+	root := rdadtest.PrivateTempDir(t)
 	src, storage := filepath.Join(root, "source"), filepath.Join(root, "state")
 	for _, p := range []string{src, storage} {
-		if err := os.Mkdir(p, 0700); err != nil {
+		if err := os.Mkdir(p, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -40,7 +42,7 @@ func TestRDADGrantControlsHTTPInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(grant, data, 0600); err != nil {
+	if err := os.WriteFile(grant, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ARUN_RDAD_CONFIG", grant)

@@ -41,7 +41,7 @@ func run() error {
 	profile := flag.String("profile-sha256", "", "approved CLI request profile SHA-256")
 	counter := flag.String("counter", "", "operator counter executable")
 	transport := flag.String("transport", "", "operator upstream JSONL transport executable")
-	cap := flag.Int64("max-output", 0, "forced output token ceiling")
+	maxOutput := flag.Int64("max-output", 0, "forced output token ceiling")
 	flag.Parse()
 	if *timeout <= 0 || flag.NArg() != 0 {
 		return errors.New("invalid invocation")
@@ -51,7 +51,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		d, err := codexbridge.ProfileSHA256(b, *cap)
+		d, err := codexbridge.ProfileSHA256(b, *maxOutput)
 		if err != nil {
 			return err
 		}
@@ -98,7 +98,7 @@ func run() error {
 		}
 		return r.RecordGateway(*id, g)
 	case "serve":
-		if *engine != "codex" || *port == 0 || *port > 65535 || *cap <= 0 || *counter == "" || *transport == "" || *finance == "" || *model == "" || len(*profile) != 64 {
+		if *engine != "codex" || *port == 0 || *port > 65535 || *maxOutput <= 0 || *counter == "" || *transport == "" || *finance == "" || *model == "" || len(*profile) != 64 {
 			return errors.New("missing loopback relay configuration")
 		}
 		listen, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
@@ -106,7 +106,7 @@ func run() error {
 			return err
 		}
 		defer listen.Close()
-		srv := &http.Server{Handler: codexbridge.Forwarder{Receiver: r, Execution: *id, MaxOutput: *cap, Counter: *counter, Transport: *transport, Finance: *finance, Model: *model, ProfileSHA256: *profile}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: *timeout, WriteTimeout: *timeout, MaxHeaderBytes: 65536}
+		srv := &http.Server{Handler: codexbridge.Forwarder{Receiver: r, Execution: *id, MaxOutput: *maxOutput, Counter: *counter, Transport: *transport, Finance: *finance, Model: *model, ProfileSHA256: *profile}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: *timeout, WriteTimeout: *timeout, MaxHeaderBytes: 65536}
 		stopServer := context.AfterFunc(ctx, func() { srv.Close() })
 		defer stopServer()
 		return srv.ServeTLS(listen, *cert, *tlsKey)

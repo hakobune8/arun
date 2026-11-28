@@ -18,7 +18,7 @@ func TestNativeReceiptBindsWorkerAndOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), raw, 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(r.Exchange, "jobs", testID+".json"), raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	m := Output{Native: &NativeIdentity{Worker: r.Worker, OS: "linux", BinarySHA256: r.CLISHA256}, JobSHA256: digest(raw), ExecutionID: testID, Edits: job.Request.Edits}
@@ -38,7 +38,7 @@ func TestNativeReceiptBindsWorkerAndOutput(t *testing.T) {
 		case "generation envelope":
 			bad.JobSHA256 = digest([]byte("other-generation"))
 		}
-		if r.validate(job, digest(raw), bad) == nil {
+		if r.validate(&job, digest(raw), &bad) == nil {
 			t.Fatalf("accepted mismatch %s", tc)
 		}
 	}
@@ -52,7 +52,7 @@ func TestNativeReceiptBindsWorkerAndOutput(t *testing.T) {
 		t.Fatal("invalid Native candidate or file meter")
 	}
 	check := func() error {
-		return CheckNativeMeasurement(r.Exchange, job, receipt.JobSHA256, receipt.MeasurementSHA256)
+		return CheckNativeMeasurement(r.Exchange, &job, receipt.JobSHA256, receipt.MeasurementSHA256)
 	}
 	if err = check(); err != nil {
 		t.Fatal(err)
@@ -61,7 +61,7 @@ func TestNativeReceiptBindsWorkerAndOutput(t *testing.T) {
 	if err != nil || replay != receipt || calls != 1 {
 		t.Fatal("Native replay did not recover original observation")
 	}
-	if err = os.WriteFile(filepath.Join(r.Exchange, "broker", testID, "observation.json"), []byte("{}"), 0600); err != nil {
+	if err = os.WriteFile(filepath.Join(r.Exchange, "broker", testID, "observation.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if check() == nil {

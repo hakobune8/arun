@@ -69,10 +69,11 @@ type GateForecast struct {
 
 // HumanGateRequired returns the explicitly requested policy, with one default
 // gate per terminal work package when loading a plan predating this field.
-func HumanGateRequired(p Plan, id string) bool {
+func HumanGateRequired(p *Plan, id string) bool {
 	found := false
 	required := true
-	for _, wp := range p.Packages {
+	for i := range p.Packages {
+		wp := &p.Packages[i]
 		if wp.ID == id {
 			found = true
 			if wp.HumanGate != nil {
@@ -96,14 +97,14 @@ func (c *Controller) currentGrant() (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
-	sha, err := planHash(p)
+	sha, err := planHash(&p)
 	if err != nil || sha != c.planSHA {
 		return Plan{}, fmt.Errorf("%w: current grant changed", ErrConflict)
 	}
 	return p, nil
 }
 
-func actorAllowed(p Plan, actor, wp, op string, now time.Time) bool {
+func (p *Plan) actorAllowed(actor, wp, op string, now time.Time) bool {
 	if actor == "" {
 		return false
 	}
@@ -122,9 +123,10 @@ func actorAllowed(p Plan, actor, wp, op string, now time.Time) bool {
 	return false
 }
 
-// targetKey treats artifacts as a set while preserving both the path and its
+// key treats artifacts as a set while preserving both the path and its
 // content identity. The canonical copy never mutates the browser's input.
-func targetKey(t GateTarget) (string, error) {
+func (target *GateTarget) key() (string, error) {
+	t := *target
 	if t.ContractVersion == "" || !sha256Text.MatchString(t.ContractSHA256) || !sha256Text.MatchString(t.ManifestSHA256) ||
 		!gitSHA.MatchString(t.CandidateSHA) || len(t.Artifacts) == 0 || len(t.Artifacts) > 256 {
 		return "", ErrInvalid
@@ -147,7 +149,7 @@ func currentObservation(a *Attempt) (*verify.Result, verify.Request) {
 }
 
 // contractAt chooses only from contracts already bound into the owner's plan.
-func contractAt(wp Package, rechecks int) verify.Contract {
+func contractAt(wp *Package, rechecks int) verify.Contract {
 	if rechecks == 0 || len(wp.RecheckContracts) == 0 {
 		return wp.Contract
 	}
@@ -156,13 +158,13 @@ func contractAt(wp Package, rechecks int) verify.Contract {
 
 const staleContractReason = "new verification under the current approved contract is required"
 
-func currentContract(wp Package, w *Work) verify.Contract {
+func currentContract(wp *Package, w *Work) verify.Contract {
 	return contractAt(wp, *w.ContractIndex)
 }
 
 // CurrentVerification identifies the latest observation under the package's
 // current approved contract, including independent rechecks.
-func CurrentVerification(wp Package, w *Work) (verify.Contract, *verify.Result, verify.Request, bool) {
+func CurrentVerification(wp *Package, w *Work) (verify.Contract, *verify.Result, verify.Request, bool) {
 	if len(w.Attempts) == 0 {
 		return verify.Contract{}, nil, verify.Request{}, false
 	}
@@ -180,7 +182,7 @@ func CurrentVerification(wp Package, w *Work) (verify.Contract, *verify.Result, 
 // Records preceding the WP-level cursor counted observations within each
 // attempt. Recover the furthest authorized contract actually reached, even
 // when a later build began under the earlier implementation's fallback.
-func restoreContractPosition(st *State, wp Package, w *Work) error {
+func restoreContractPosition(st *State, wp *Package, w *Work) error {
 	if w.ContractIndex != nil {
 		if *w.ContractIndex < 0 || *w.ContractIndex > len(wp.RecheckContracts) {
 			return errors.New("invalid persisted revision contract position")
@@ -188,7 +190,8 @@ func restoreContractPosition(st *State, wp Package, w *Work) error {
 		return nil
 	}
 	index := 0
-	for _, a := range w.Attempts {
+	for i := range w.Attempts {
+		a := &w.Attempts[i]
 		index = max(index, min(len(wp.RecheckContracts), len(a.Rechecks)))
 	}
 	w.ContractIndex = &index
@@ -211,7 +214,7 @@ func acceptanceTarget(contract verify.Contract, w *Work) (GateTarget, verify.Req
 	}
 	a := &w.Attempts[len(w.Attempts)-1]
 	res, req := currentObservation(a)
-	if res == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || res.Status != "Pass" || !completeReceipt(contract, req, *res) {
+	if res == nil || req.Commit != a.CandidateSHA || req.ExecutionID != a.ID || res.Status != "Pass" || !completeReceipt(contract, req, res) {
 		return GateTarget{}, req, ErrConflict
 	}
 	m := res.Manifest
@@ -230,7 +233,7 @@ func acceptanceTarget(contract verify.Contract, w *Work) (GateTarget, verify.Req
 		t.Artifacts = append(t.Artifacts, Artifact{path, sha})
 	}
 	sort.Slice(t.Artifacts, func(i, j int) bool { return t.Artifacts[i].Path < t.Artifacts[j].Path })
-	_, err := targetKey(t)
+	_, err := t.key()
 	return t, req, err
 }
 
@@ -238,7 +241,7 @@ func gateEvent(st *State, r *GateRequest, actor, action, outcome, reason string)
 	st.event(actor, r.WP, action, reason)
 	e := &st.Events[len(st.Events)-1]
 	e.RequestID = r.ID
-	e.TargetSHA256, _ = targetKey(r.Target)
+	e.TargetSHA256, _ = r.Target.key()
 	e.Outcome = outcome
 }
 
@@ -251,13 +254,13 @@ func supersede(st *State, w *Work) {
 }
 
 // issueGate consumes only a target derived from a trusted verification result.
-func (c *Controller) issueGate(st *State, w *Work, t GateTarget) (bool, error) {
-	key, err := targetKey(t)
+func (c *Controller) issueGate(st *State, w *Work, t *GateTarget) (bool, error) {
+	key, err := t.key()
 	if err != nil {
 		return false, err
 	}
 	if prior := st.Requests[w.RequestID]; prior != nil {
-		old, _ := targetKey(prior.Target)
+		old, _ := prior.Target.key()
 		if old == key {
 			return false, nil
 		}
@@ -267,7 +270,7 @@ func (c *Controller) issueGate(st *State, w *Work, t GateTarget) (bool, error) {
 		st.Requests = make(map[string]*GateRequest)
 	}
 	nonce, _ := fingerprint([]any{st.PlanSHA256, w.ID, key, len(st.Events) + 1})
-	r := &GateRequest{ID: "gate-" + nonce[:32], WP: w.ID, Target: t, State: "pending", Expires: c.plan.Expires, Owner: c.plan.Owner, AllowedDecisions: gateActions()}
+	r := &GateRequest{ID: "gate-" + nonce[:32], WP: w.ID, Target: *t, State: "pending", Expires: c.plan.Expires, Owner: c.plan.Owner, AllowedDecisions: gateActions()}
 	st.Requests[r.ID] = r
 	w.RequestID = r.ID
 	gateEvent(st, r, "controller", "gate_requested", "pending", "independent verification passed")
@@ -276,14 +279,15 @@ func (c *Controller) issueGate(st *State, w *Work, t GateTarget) (bool, error) {
 
 // materialize upgrades previously verified WP-01 records once, within the same
 // exclusive writer transaction as any new approval request or status change.
-func (c *Controller) materialize(st *State, p Plan, now time.Time) (bool, error) {
+func (c *Controller) materialize(st *State, p *Plan, now time.Time) (bool, error) {
 	changed := st.needsWrite
-	for _, wp := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		wp := &c.plan.Packages[i]
 		w := st.Work[wp.ID]
 		if w.State != "awaiting_acceptance" {
 			continue
 		}
-		if !HumanGateRequired(c.plan, wp.ID) {
+		if !HumanGateRequired(&c.plan, wp.ID) {
 			w.State = "verified"
 			changed = true
 			continue
@@ -301,7 +305,7 @@ func (c *Controller) materialize(st *State, p Plan, now time.Time) (bool, error)
 			if err != nil {
 				return false, err
 			}
-			created, err := c.issueGate(st, w, target)
+			created, err := c.issueGate(st, w, &target)
 			if err != nil {
 				return false, err
 			}
@@ -321,13 +325,14 @@ func (c *Controller) materialize(st *State, p Plan, now time.Time) (bool, error)
 	return changed, nil
 }
 
-func (c *Controller) projected(st *State, p Plan, actor string, now time.Time) (*State, error) {
+func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) (*State, error) {
 	visible := map[string]*Work{}
 	requests := map[string]*GateRequest{}
 	events := []Event{}
 	forecasts := []GateForecast{}
-	for _, wp := range p.Packages {
-		if !actorAllowed(p, actor, wp.ID, "view", now) {
+	for i := range p.Packages {
+		wp := &p.Packages[i]
+		if !p.actorAllowed(actor, wp.ID, "view", now) {
 			continue
 		}
 		work := *st.Work[wp.ID]
@@ -343,7 +348,7 @@ func (c *Controller) projected(st *State, p Plan, actor string, now time.Time) (
 			Expires: p.Expires, Operations: slices.Clone(p.Operations), RemainingUnits: c.available(st), Active: !p.Revoked && now.Before(p.Expires) && slices.Contains(p.Operations, "decide"),
 			RequestID: st.Work[wp.ID].RequestID, Delegates: []string{}}
 		for _, d := range p.Delegates {
-			if d.WP == wp.ID && actorAllowed(p, d.Actor, wp.ID, "decide", now) && !slices.Contains(forecast.Delegates, d.Actor) {
+			if d.WP == wp.ID && p.actorAllowed(d.Actor, wp.ID, "decide", now) && !slices.Contains(forecast.Delegates, d.Actor) {
 				forecast.Delegates = append(forecast.Delegates, d.Actor)
 			}
 		}
@@ -356,26 +361,27 @@ func (c *Controller) projected(st *State, p Plan, actor string, now time.Time) (
 		if visible[r.WP] != nil {
 			record := *r
 			if r.State != "pending" || p.Revoked || !now.Before(r.Expires) ||
-				!now.Before(p.Expires) || !slices.Contains(p.Operations, "decide") || !actorAllowed(p, actor, r.WP, "decide", now) {
+				!now.Before(p.Expires) || !slices.Contains(p.Operations, "decide") || !p.actorAllowed(actor, r.WP, "decide", now) {
 				record.AllowedDecisions = []string{}
 			}
 			requests[k] = &record
 		}
 	}
-	for _, e := range st.Events {
+	for i := range st.Events {
+		e := &st.Events[i]
 		if visible[e.WP] != nil || strings.EqualFold(actor, p.Owner) {
-			events = append(events, e)
+			events = append(events, *e)
 		}
 	}
-	copy := *st
-	copy.Work = visible
-	copy.Requests = requests
-	copy.Events = events
-	copy.GatePlan = forecasts
+	projected := *st
+	projected.Work = visible
+	projected.Requests = requests
+	projected.Events = events
+	projected.GatePlan = forecasts
 	if !strings.EqualFold(actor, p.Owner) {
-		copy.Operations = map[string]Operation{}
+		projected.Operations = map[string]Operation{}
 	}
-	return &copy, nil
+	return &projected, nil
 }
 
 func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
@@ -388,7 +394,14 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 	}
 	now := time.Now().UTC()
 	// Reject anonymous/unauthorized reads before migrating any legacy records.
-	if !slices.ContainsFunc(p.Packages, func(wp Package) bool { return actorAllowed(p, actor, wp.ID, "view", now) }) {
+	canView := false
+	for i := range p.Packages {
+		if p.actorAllowed(actor, p.Packages[i].ID, "view", now) {
+			canView = true
+			break
+		}
+	}
+	if !canView {
 		return nil, ErrForbidden
 	}
 	lock, err := lockWriter(filepath.Join(c.dir, "writer.lock"))
@@ -398,7 +411,7 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 			if e != nil {
 				return nil, e
 			}
-			return c.projected(st, p, actor, now)
+			return c.projected(st, &p, actor, now)
 		}
 		return nil, err
 	}
@@ -407,14 +420,14 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
-	changed, err := c.materialize(st, p, now)
+	changed, err := c.materialize(st, &p, now)
 	if err != nil {
 		return nil, err
 	}
 	if changed {
-		if err = c.save(st); err != nil {
+		if err := c.save(st); err != nil {
 			return nil, err
 		}
 	}
-	return c.projected(st, p, actor, now)
+	return c.projected(st, &p, actor, now)
 }

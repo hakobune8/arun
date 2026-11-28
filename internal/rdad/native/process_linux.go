@@ -26,10 +26,10 @@ func platformAvailable() bool {
 			return false
 		}
 		st, ok := f.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != 0 || f.Mode()&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid|0022) != 0 {
+		if !ok || st.Uid != 0 || f.Mode()&(os.ModeSymlink|os.ModeSetuid|os.ModeSetgid|0o022) != 0 {
 			return false
 		}
-		if name == bubblewrap && (!f.Mode().IsRegular() || f.Mode()&0111 == 0) {
+		if name == bubblewrap && (!f.Mode().IsRegular() || f.Mode()&0o111 == 0) {
 			return false
 		}
 	}

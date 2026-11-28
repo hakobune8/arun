@@ -29,7 +29,7 @@ func validCheck(c Condition) bool {
 	return c.SHA256 == "" && digest.MatchString(c.VerifierSHA256)
 }
 
-func observeCheck(c Condition, outputs []Output, blobs map[string][]byte, commit, contractSHA, target string) (string, string, string) {
+func observeCheck(c Condition, outputs []Output, blobs map[string][]byte, commit, contractSHA, target string) (status, artifactSHA, reason string) {
 	for _, output := range outputs {
 		if output.Path != c.Path {
 			continue
@@ -54,7 +54,7 @@ func observeCheck(c Condition, outputs []Output, blobs map[string][]byte, commit
 
 // MatchesPassed distinguishes a fixed artifact digest from a fixed verifier.
 // In both cases the immutable manifest binds the actual bytes that were observed.
-func MatchesPassed(c Condition, row ConditionResult) bool {
+func MatchesPassed(c Condition, row *ConditionResult) bool {
 	return row.ID == c.ID && row.Path == c.Path && row.Status == Pass && row.ExpectedSHA256 == c.SHA256 &&
 		row.VerifierSHA256 == c.VerifierSHA256 && digest.MatchString(row.ArtifactSHA256) &&
 		(c.VerifierSHA256 != "" || row.ArtifactSHA256 == c.SHA256)

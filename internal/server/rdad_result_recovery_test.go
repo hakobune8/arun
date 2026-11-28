@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -39,9 +41,9 @@ func TestMain(m *testing.M) {
 const recoveryWP = "WP-01"
 const recoveryContent = "worker result\n"
 
-func recoveryConfig(t *testing.T) (rdadConfig, string) {
+func recoveryConfig(t *testing.T) (grant rdadConfig, path string) {
 	t.Helper()
-	root, err := filepath.EvalSymlinks(t.TempDir())
+	root, err := filepath.EvalSymlinks(rdadtest.PrivateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,12 +53,13 @@ func recoveryConfig(t *testing.T) (rdadConfig, string) {
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	repo, store := filepath.Join(root, "repo"), filepath.Join(root, "store")
 	for _, d := range []string{repo, store} {
-		if err := os.Mkdir(d, 0700); err != nil {
+		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	git := func(args ...string) string {
 		t.Helper()
+		// #nosec G204 -- this fixture creates its own repository and supplies fixed Git operations.
 		cmd := exec.Command("git", append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-C", repo}, args...)...)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
@@ -131,7 +134,7 @@ func TestRDADRestartCollectsCompletedWorkerOnce(t *testing.T) {
 	// Complete the real worker operation, then lose its reply before the
 	// controller can verify the commit or settle the outstanding reservation.
 	var candidate string
-	seed, err := rdad.Open(filepath.Join(cfg.Directory, "controller"), cfg.Plan, func(ctx context.Context, req native.Request) (string, error) {
+	seed, err := rdad.Open(filepath.Join(cfg.Directory, "controller"), &cfg.Plan, func(ctx context.Context, req native.Request) (string, error) {
 		candidate, err = adapter.Build(ctx, req)
 		if err != nil {
 			t.Fatalf("worker: %v", err)
@@ -147,7 +150,7 @@ func TestRDADRestartCollectsCompletedWorkerOnce(t *testing.T) {
 	seed.Reconcile = func(_ context.Context, _ string, a rdad.Attempt) (rdad.WorkerObservation, error) {
 		return rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}, nil
 	}
-	before, startErr := startRDAD(ctx, cfg, seed, cfg.StartKey)
+	before, startErr := startRDAD(ctx, &cfg, seed, cfg.StartKey)
 	if before == nil {
 		t.Fatalf("seed: %v", startErr)
 	}
@@ -229,7 +232,7 @@ func waitForRDADWriter(t *testing.T, op func() (*rdad.State, error)) *rdad.State
 	}
 }
 
-func startRecoveryServer(t *testing.T, configPath string) (chan error, func()) {
+func startRecoveryServer(t *testing.T, configPath string) (done chan error, stop func()) {
 	t.Helper()
 	t.Setenv("ARUN_RDAD_CONFIG", configPath)
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")

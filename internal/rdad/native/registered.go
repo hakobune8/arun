@@ -13,7 +13,7 @@ func ApplyRegistered(root string, req Request) ([]Edit, error) {
 		return nil, err
 	}
 	tree := filepath.Join(root, "files")
-	if err := os.Mkdir(tree, 0700); err != nil {
+	if err := os.Mkdir(tree, 0o700); err != nil {
 		return nil, err
 	}
 	var writes []Edit
@@ -21,7 +21,7 @@ func ApplyRegistered(root string, req Request) ([]Edit, error) {
 		if e.Delete {
 			continue
 		}
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(tree, e.Path)), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(tree, e.Path)), 0o700); err != nil {
 			return nil, err
 		}
 		writes = append(writes, e)

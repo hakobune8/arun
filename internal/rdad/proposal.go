@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 // ProposalStore receives bounded edits from the Builder and keeps immutable
@@ -63,13 +64,13 @@ func validateRevision(base string, rev Revision) error {
 	return nil
 }
 
-func (c *Controller) proposed(wp Package, index int, base string) (string, error) {
+func (c *Controller) proposed(wp *Package, index int, base string) (string, error) {
 	rev := wp.Attempts[index]
 	if len(rev.ProposalPaths) == 0 {
 		return "", nil
 	}
 	if c.Proposals == nil {
-		return "", errors.New("Builder inbox unavailable")
+		return "", errors.New("builder inbox unavailable")
 	}
 	name := fmt.Sprintf("%s-r%d.json", wp.ID, index+1)
 	data, err := readProposal(filepath.Join(c.Proposals.Inbox, name))
@@ -88,7 +89,7 @@ func (c *Controller) proposed(wp Package, index int, base string) (string, error
 	if p.Goal != c.plan.Goal || p.Phase != c.plan.Phase || p.PlanVersion != c.plan.Version || p.WP != wp.ID || p.Revision != index+1 || p.BaseSHA != base {
 		return "", errors.New("proposal belongs to a different work item or base")
 	}
-	if err = native.ValidateInput(base, p.Edits); err != nil {
+	if err := native.ValidateInput(base, p.Edits); err != nil {
 		return "", err
 	}
 	if rev.Meter == "files" && int64(len(p.Edits)) > rev.Units {
@@ -137,21 +138,20 @@ func (c *Controller) proposed(wp Package, index int, base string) (string, error
 	if err != nil {
 		return "", err
 	}
-	if err = os.Link(tmp.Name(), dest); err != nil {
-		if b, readErr := readProposal(dest); readErr != nil || !bytes.Equal(b, raw) {
+	if err := protectedfs.Publish(tmp.Name(), dest); err != nil {
+		if !errors.Is(err, os.ErrExist) {
 			return "", err
 		}
+		previous, readErr := readProposal(dest)
+		if readErr != nil || !bytes.Equal(previous, raw) {
+			return "", errors.New("proposal receipt mismatch")
+		}
 	}
-	dir, err := os.Open(c.Proposals.Directory)
-	if err != nil {
-		return "", err
-	}
-	defer dir.Close()
-	return id, dir.Sync()
+	return id, nil
 }
 
-func (c *Controller) editsFor(wp Package, a Attempt) ([]native.Edit, error) {
-	index := revisionIndex(a)
+func (c *Controller) editsFor(wp *Package, a *Attempt) ([]native.Edit, error) {
+	index := a.revisionIndex()
 	if index < 0 || index >= len(wp.Attempts) {
 		return nil, ErrInvalid
 	}

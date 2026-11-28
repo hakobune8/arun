@@ -119,7 +119,7 @@ func TestRDADRegisteredNativeWorker(t *testing.T) {
 		t.Fatal("worker, ledger or attempt differs")
 	}
 	if cfg.IndependentVerifier != nil {
-		exerciseIndependentDeliveries(t, cfg, c, "registered-native")
+		exerciseIndependentDeliveries(t, &cfg, c, "registered-native")
 	}
 	raw, _ := json.Marshal(map[string]any{"execution": got.ID, "attempt": got.Number, "generation": got.Generation, "receipt": rc, "ledger": final.Ledger, "worker": r.Worker, "binary": binary, "workerInvocations": calls})
 	t.Logf("REGISTERED_NATIVE %s", raw)

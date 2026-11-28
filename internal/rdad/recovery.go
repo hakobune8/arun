@@ -43,20 +43,20 @@ func (c *Controller) observes(wp string) bool {
 	if spec == nil {
 		return false
 	}
-	engine, err := packageEngine(*spec)
-	return err != nil || namedWorker(*spec, engine) || c.Reconcile != nil
+	engine, err := packageEngine(spec)
+	return err != nil || namedWorker(spec, engine) || c.Reconcile != nil
 }
 
-func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (WorkerObservation, error) {
-	engine, err := packageEngine(*c.spec(wp))
+func (c *Controller) observeAttempt(ctx context.Context, wp string, a *Attempt) (WorkerObservation, error) {
+	engine, err := packageEngine(c.spec(wp))
 	if err != nil {
 		return WorkerObservation{}, err
 	}
-	if !namedWorker(*c.spec(wp), engine) {
-		return c.Reconcile(ctx, wp, a)
+	if !namedWorker(c.spec(wp), engine) {
+		return c.Reconcile(ctx, wp, *a)
 	}
 	if adapter := c.Adapters[engine]; adapter != nil {
-		return adapter.Observe(ctx, wp, a)
+		return adapter.Observe(ctx, wp, *a)
 	}
 	return WorkerObservation{}, errors.New("recorded execution adapter unavailable")
 }
@@ -64,7 +64,8 @@ func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (
 func (c *Controller) pendingObservations(st *State) bool {
 	for _, w := range st.Work {
 		if c.ReadVerification != nil {
-			for _, a := range w.Attempts {
+			for i := range w.Attempts {
+				a := &w.Attempts[i]
 				if l := a.BrowserLease; l != nil && l.Role == "verifier" {
 					return true
 				}
@@ -74,7 +75,8 @@ func (c *Controller) pendingObservations(st *State) bool {
 			return true
 		}
 		if c.observes(w.ID) {
-			for _, a := range w.Attempts {
+			for i := range w.Attempts {
+				a := &w.Attempts[i]
 				if !a.Terminated || a.Spent == nil {
 					return true
 				}
@@ -94,7 +96,8 @@ func (c *Controller) pendingObservations(st *State) bool {
 func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch bool) (bool, error) {
 	dirty := c.reconcileBrowserReceipts(ctx, st)
 	var problem error
-	for _, wp := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		wp := &c.plan.Packages[i]
 		if !c.observes(wp.ID) {
 			continue
 		}
@@ -112,7 +115,7 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 				continue
 			}
 			driving := current && (w.State == "building" || w.State == "reconciling" || w.BlockedKind == "unknown")
-			obs, err := c.observeAttempt(ctx, wp.ID, *a)
+			obs, err := c.observeAttempt(ctx, wp.ID, a)
 			absent := errors.Is(err, ErrWorkerAbsent)
 			canDispatch := mayDispatch && c.authority("build", "verify") == ""
 			if absent {
@@ -140,7 +143,7 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			// The accepted handle and successful Build response must describe
 			// the same object. A later, cost-only receipt may omit an already
 			// independently confirmed candidate.
-			if a.ReportedSHA != "" && obs.CandidateSHA != a.ReportedSHA && !(obs.CandidateSHA == "" && a.CandidateSHA == a.ReportedSHA) {
+			if a.ReportedSHA != "" && obs.CandidateSHA != a.ReportedSHA && (obs.CandidateSHA != "" || a.CandidateSHA != a.ReportedSHA) {
 				continue
 			}
 			prevState, prevKind, prevAttemptState, events := w.State, w.BlockedKind, a.State, len(st.Events)
@@ -159,7 +162,7 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			if obs.Terminal && c.requiresWorkerEnd(wp.ID) && (w.State == "cancel_requested" || w.State == "canceled" || !current || a.WorkerEnd != "") {
 				obs.CandidateSHA = ""
 			}
-			if err = c.recordObservation(st, wp.ID, obs); err != nil {
+			if err := c.recordObservation(st, wp.ID, obs); err != nil {
 				problem = errors.Join(problem, err)
 				continue
 			}

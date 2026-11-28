@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strconv"
 	"strings"
 )
@@ -24,28 +23,20 @@ type Adapter struct {
 func (a Adapter) GitDir() string { return filepath.Join(a.StoreDir, "candidates.git") }
 
 func gitEnv() []string {
-	return []string{"PATH=/usr/bin:/bin", "HOME=/dev/null", "LC_ALL=C",
-		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0",
+	return []string{"HOME=" + os.DevNull, "LC_ALL=C",
+		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_LITERAL_PATHSPECS=1",
 		"GIT_AUTHOR_NAME=ARUN Native", "GIT_AUTHOR_EMAIL=native@arun.invalid",
 		"GIT_COMMITTER_NAME=ARUN Native", "GIT_COMMITTER_EMAIL=native@arun.invalid",
 		"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
 }
 
-func gitBinary() string {
-	const clt = "/Library/Developer/CommandLineTools/usr/bin/git"
-	if runtime.GOOS == "darwin" {
-		if info, err := os.Stat(clt); err == nil && info.Mode().IsRegular() {
-			return clt
-		}
-	}
-	return "/usr/bin/git"
-}
-
 func gitCommand(ctx context.Context, moreEnv []string, args ...string) *exec.Cmd {
-	fixed := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "gc.auto=0", "-c", "protocol.allow=never"}
+	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "gc.auto=0", "-c", "protocol.allow=never"}
+	// #nosec G204 -- Git comes from a system installation; callers construct bounded Git operations.
 	cmd := exec.CommandContext(ctx, gitBinary(), append(fixed, args...)...)
 	cmd.Env = append(gitEnv(), moreEnv...)
+	cmd.Env = append(cmd.Env, "PATH="+gitSearchPath())
 	return cmd
 }
 
@@ -166,10 +157,10 @@ func (a Adapter) project(ctx context.Context, scratch, sha string, edits []Edit)
 				return nil, err
 			}
 			path := filepath.Join(scratch, name)
-			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 				return nil, err
 			}
-			if err := os.WriteFile(path, data, 0600); err != nil {
+			if err := os.WriteFile(path, data, 0o600); err != nil {
 				return nil, err
 			}
 		}

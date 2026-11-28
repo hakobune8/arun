@@ -42,7 +42,7 @@ func run(keyPath, store, outputs, initPath string) error {
 		if err != nil {
 			return err
 		}
-		f, err := os.OpenFile(initPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		f, err := os.OpenFile(initPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 		if err != nil {
 			return err
 		}
@@ -72,7 +72,7 @@ func run(keyPath, store, outputs, initPath string) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() != ed25519.SeedSize {
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 || info.Size() != ed25519.SeedSize {
 		return errors.New("invalid key file type, mode or size")
 	}
 	var seed [ed25519.SeedSize]byte

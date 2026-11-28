@@ -65,7 +65,7 @@ func ServeJob(ctx context.Context, in io.Reader, out io.Writer, store, outputs s
 	if _, err := verify.ContractDigest(j.Contract); err != nil {
 		return err
 	}
-	id, err := JobID(j)
+	id, err := JobID(&j)
 	if err != nil {
 		return err
 	}
@@ -79,13 +79,13 @@ func ServeJob(ctx context.Context, in io.Reader, out io.Writer, store, outputs s
 		_, err = out.Write(append(response, '\n'))
 		return err
 	}
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	// Redelivery after a controller restart may arrive while the original
 	// verifier still uses the browser. Serialize the same job before checking
 	// its cached receipt or touching its workspace.
-	lock, err := os.OpenFile(filepath.Join(dir, ".worker.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(filepath.Join(dir, ".worker.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
@@ -96,7 +96,7 @@ func ServeJob(ctx context.Context, in io.Reader, out io.Writer, store, outputs s
 	cached := filepath.Join(dir, "result.json")
 	response, err := readReceipt(cached, id, key.Public().(ed25519.PublicKey))
 	if errors.Is(err, os.ErrNotExist) {
-		response, err = produce(ctx, j, id, dir, cached, outputs, key)
+		response, err = produce(ctx, &j, id, dir, cached, outputs, key)
 	}
 	if err != nil {
 		return err
@@ -125,7 +125,7 @@ func readReceipt(path, id string, key ed25519.PublicKey) ([]byte, error) {
 	return b, nil
 }
 
-func produce(ctx context.Context, j Job, id, dir, cached, outputs string, key ed25519.PrivateKey) ([]byte, error) {
+func produce(ctx context.Context, j *Job, id, dir, cached, outputs string, key ed25519.PrivateKey) ([]byte, error) {
 	tmp, err := os.MkdirTemp(dir, ".work-")
 	if err != nil {
 		return nil, err
@@ -136,7 +136,7 @@ func produce(ctx context.Context, j Job, id, dir, cached, outputs string, key ed
 		return nil, err
 	}
 	evidence := filepath.Join(tmp, "evidence")
-	if err := os.Mkdir(evidence, 0700); err != nil {
+	if err := os.Mkdir(evidence, 0o700); err != nil {
 		return nil, err
 	}
 	res, err := verify.RunWithPolicy(ctx, repo, evidence, j.Contract, j.Request, outputs, verify.StoragePolicy{LimitBytes: MaxFrameBytes})
@@ -174,7 +174,7 @@ func produce(ctx context.Context, j Job, id, dir, cached, outputs string, key ed
 		return frame, nil
 	}
 	staged := filepath.Join(tmp, "receipt")
-	if err := os.WriteFile(staged, frame, 0600); err != nil {
+	if err := os.WriteFile(staged, frame, 0o600); err != nil {
 		return nil, err
 	}
 	if err := os.Link(staged, cached); err != nil {

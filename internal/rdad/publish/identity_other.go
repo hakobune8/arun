@@ -2,8 +2,11 @@
 
 package publish
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
 
 func privateID(string) (string, error) {
-	return "", errors.New("local publication fencing unavailable on this host")
+	return "", fmt.Errorf("local publication fencing unavailable on this host: %w", errors.ErrUnsupported)
 }

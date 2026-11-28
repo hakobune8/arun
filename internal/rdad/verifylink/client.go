@@ -53,7 +53,7 @@ func limitedOutput(cmd *exec.Cmd, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err = cmd.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	b, readErr := io.ReadAll(io.LimitReader(out, limit+1))
@@ -66,12 +66,13 @@ func limitedOutput(cmd *exec.Cmd, limit int64) ([]byte, error) {
 	return b, errors.Join(readErr, cmd.Wait())
 }
 
-func (c Client) pack(ctx context.Context, commit string) ([]byte, error) {
+func (c *Client) pack(ctx context.Context, commit string) ([]byte, error) {
 	id, err := hex.DecodeString(commit)
 	if err != nil || (len(id) != 20 && len(id) != 32) || hex.EncodeToString(id) != commit {
 		return nil, errors.New("invalid candidate commit")
 	}
 	git := func(input []byte, limit int64, args ...string) ([]byte, error) {
+		// #nosec G204 -- rev-list takes the validated object ID; pack-objects reads IDs from stdin.
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir", c.GitDir}, args...)...)
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
 		cmd.Stdin = bytes.NewReader(input)
@@ -85,7 +86,7 @@ func (c Client) pack(ctx context.Context, commit string) ([]byte, error) {
 	return git(append([]byte(commit+"\n"), oids...), 12<<20, "pack-objects", "--stdout")
 }
 
-func (c Client) authenticate(j Job, raw []byte) (Payload, error) {
+func (c *Client) authenticate(j *Job, raw []byte) (Payload, error) {
 	var env Envelope
 	var p Payload
 	if err := c.Config.Validate(); err != nil {
@@ -133,7 +134,7 @@ func readEnvelope(dir string) ([]byte, error) {
 	return b, err
 }
 
-func (c Client) location(j Job) (string, error) {
+func (c *Client) location(j *Job) (string, error) {
 	id, err := JobID(j)
 	if err != nil {
 		return "", err
@@ -141,7 +142,7 @@ func (c Client) location(j Job) (string, error) {
 	return filepath.Join(c.Store, c.Config.PublicKey, id), nil
 }
 
-func (c Client) cached(ctx context.Context, j Job, dest string) (verify.Result, error) {
+func (c *Client) cached(ctx context.Context, j *Job, dest string) (verify.Result, error) {
 	var zero verify.Result
 	raw, err := readEnvelope(dest)
 	if err != nil {
@@ -152,15 +153,15 @@ func (c Client) cached(ctx context.Context, j Job, dest string) (verify.Result, 
 		return zero, err
 	}
 	if p.Result.Status == verify.Pass {
-		if err = verify.CheckEvidence(ctx, filepath.Join(dest, "evidence"), j.Contract, j.Request, p.Result.ManifestSHA256); err != nil {
+		if err := verify.CheckEvidence(ctx, filepath.Join(dest, "evidence"), j.Contract, j.Request, p.Result.ManifestSHA256); err != nil {
 			return zero, fmt.Errorf("cached verifier evidence: %w", err)
 		}
 	}
 	return p.Result, nil
 }
 
-func (c Client) Check(ctx context.Context, contract verify.Contract, req verify.Request, digest string) error {
-	j := Job{Version: Version, Contract: contract, Request: req}
+func (c *Client) Check(ctx context.Context, contract verify.Contract, req verify.Request, digest string) error {
+	j := &Job{Version: Version, Contract: contract, Request: req}
 	dir, err := c.location(j)
 	if err != nil {
 		return err
@@ -175,18 +176,18 @@ func (c Client) Check(ctx context.Context, contract verify.Contract, req verify.
 	return nil
 }
 
-func (c Client) Run(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+func (c *Client) Run(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
 	return c.run(ctx, contract, req, false)
 }
 
 // Read retrieves an existing signed receipt, without a Git pack or a new verification.
-func (c Client) Read(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+func (c *Client) Read(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
 	return c.run(ctx, contract, req, true)
 }
 
-func (c Client) run(ctx context.Context, contract verify.Contract, req verify.Request, readOnly bool) (verify.Result, error) {
+func (c *Client) run(ctx context.Context, contract verify.Contract, req verify.Request, readOnly bool) (verify.Result, error) {
 	var zero verify.Result
-	j := Job{Version: Version, Contract: contract, Request: req, ReadOnly: readOnly}
+	j := &Job{Version: Version, Contract: contract, Request: req, ReadOnly: readOnly}
 	if readOnly {
 		j.Version = lookupVersion
 	}
@@ -217,6 +218,7 @@ func (c Client) run(ctx context.Context, contract verify.Contract, req verify.Re
 	if err != nil {
 		return zero, err
 	}
+	// #nosec G204 -- the owner installation specifies the absolute executable and its fixed arguments; the job is sent on stdin.
 	cmd := exec.CommandContext(ctx, c.Config.Executable, c.Config.Args...)
 	cmd.Stdin = bytes.NewReader(append(frame, '\n'))
 	raw, err := limitedOutput(cmd, MaxFrameBytes)
@@ -233,7 +235,7 @@ func (c Client) run(ctx context.Context, contract verify.Contract, req verify.Re
 	if p.Result.Status != verify.Pass && p.Result.Status != verify.Fail {
 		return zero, errors.New("unknown independent verifier status")
 	}
-	if err = c.install(ctx, j, dest, raw, p); err != nil {
+	if err := c.install(ctx, j, dest, raw, &p); err != nil {
 		return zero, err
 	}
 	return c.cached(ctx, j, dest)
@@ -241,17 +243,17 @@ func (c Client) run(ctx context.Context, contract verify.Contract, req verify.Re
 
 // Publish the signature and its evidence in one rename. Serializing installation
 // keeps the shared evidence budget effective when two controllers finish together.
-func (c Client) install(ctx context.Context, j Job, dest string, raw []byte, p Payload) error {
+func (c *Client) install(ctx context.Context, j *Job, dest string, raw []byte, p *Payload) error {
 	parent := filepath.Dir(dest)
-	if err := os.MkdirAll(parent, 0700); err != nil {
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return err
 	}
-	lock, err := os.OpenFile(filepath.Join(c.Store, ".install.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := os.OpenFile(filepath.Join(c.Store, ".install.lock"), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
 	defer lock.Close()
-	if err = lockEvidence(lock); err != nil {
+	if err := lockEvidence(lock); err != nil {
 		return err
 	}
 	if _, err = os.Lstat(dest); err == nil {
@@ -272,7 +274,7 @@ func (c Client) install(ctx context.Context, j Job, dest string, raw []byte, p P
 		paths = append(paths, path)
 	}
 	sort.Strings(paths)
-	free, err := freeBytes(c.Store)
+	free, err := verify.AvailableBytes(c.Store)
 	if err != nil {
 		return err
 	}
@@ -283,7 +285,7 @@ func (c Client) install(ctx context.Context, j Job, dest string, raw []byte, p P
 	if limit == 0 {
 		limit = verify.DefaultLimit
 	}
-	if err = filepath.WalkDir(c.Store, func(path string, e fs.DirEntry, walkErr error) error {
+	if err := filepath.WalkDir(c.Store, func(path string, e fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -307,19 +309,19 @@ func (c Client) install(ctx context.Context, j Job, dest string, raw []byte, p P
 	}
 	defer os.RemoveAll(tmp)
 	root := filepath.Join(tmp, "evidence")
-	if err = os.Mkdir(root, 0700); err != nil {
+	if err := os.Mkdir(root, 0o700); err != nil {
 		return err
 	}
 	for _, path := range paths {
 		target := filepath.Join(root, filepath.FromSlash(path))
-		if err = os.MkdirAll(filepath.Dir(target), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if err = os.WriteFile(target, p.Files[path], 0600); err != nil {
+		if err := os.WriteFile(target, p.Files[path], 0o600); err != nil {
 			return err
 		}
 	}
-	if err = os.WriteFile(filepath.Join(tmp, "receipt.json"), raw, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(tmp, "receipt.json"), raw, 0o600); err != nil {
 		return err
 	}
 	if _, err = c.cached(ctx, j, tmp); err != nil {

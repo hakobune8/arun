@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -19,13 +20,13 @@ func TestReceiptRequiresPinnedSignerAndExactJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := Client{Config: Config{Executable: "/operator/verify", PublicKey: hex.EncodeToString(pub), TargetOS: "linux"}}
+	c := Client{Config: Config{Executable: filepath.Join(t.TempDir(), "verify"), PublicKey: hex.EncodeToString(pub), TargetOS: "linux"}}
 	j := Job{Version: Version, Request: verify.Request{Commit: strings.Repeat("1", 40), ExecutionID: "exec-test", AttemptID: "attempt-1"}, Contract: verify.Contract{Version: "v1", TargetOS: "linux", Conditions: []verify.Condition{{ID: "document", Path: "doc.txt", SHA256: strings.Repeat("a", 64)}}}}
 	digest, err := verify.ContractDigest(j.Contract)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := JobID(j)
+	id, err := JobID(&j)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,21 +45,21 @@ func TestReceiptRequiresPinnedSignerAndExactJob(t *testing.T) {
 	valid := encode(p, key)
 	lookup := j
 	lookup.Version, lookup.ReadOnly = lookupVersion, true
-	if _, err = c.authenticate(lookup, valid); err != nil {
+	if _, err = c.authenticate(&lookup, valid); err != nil {
 		t.Fatalf("read-only lookup cannot recover signed job: %v", err)
 	}
 	lookup.Request.AttemptID = "other"
-	if _, err = c.authenticate(lookup, valid); err == nil {
+	if _, err = c.authenticate(&lookup, valid); err == nil {
 		t.Fatal("read-only lookup accepted other attempt")
 	}
-	if _, err = c.authenticate(j, valid); err != nil {
+	if _, err = c.authenticate(&j, valid); err != nil {
 		t.Fatal(err)
 	}
 	_, other, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.authenticate(j, encode(p, other)); err == nil {
+	if _, err = c.authenticate(&j, encode(p, other)); err == nil {
 		t.Fatal("unregistered signer accepted")
 	}
 	for name, change := range map[string]func(*Payload){
@@ -73,7 +74,7 @@ func TestReceiptRequiresPinnedSignerAndExactJob(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			changed := p
 			change(&changed)
-			if _, err := c.authenticate(j, encode(changed, key)); err == nil {
+			if _, err := c.authenticate(&j, encode(changed, key)); err == nil {
 				t.Fatal("mismatched receipt accepted")
 			}
 		})

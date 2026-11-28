@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package publish
 
 import (
@@ -22,14 +24,14 @@ func TestGuardedPublication(t *testing.T) {
 		return strings.TrimSpace(string(b))
 	}
 	remotes := filepath.Join(root, "remotes")
-	if err := os.Mkdir(remotes, 0700); err != nil {
+	if err := os.Mkdir(remotes, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	src := filepath.Join(root, "candidate.git")
 	dest := filepath.Join(remotes, "pilot.git")
 	for _, d := range []string{src, dest} {
 		git(root, "init", "--bare", "--template=", d)
-		if err := os.Chmod(d, 0700); err != nil {
+		if err := os.Chmod(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -46,7 +48,7 @@ func TestGuardedPublication(t *testing.T) {
 	policy := "[receive]\n hideRefs = refs/\n hideRefs = !" + ref + "\n denyDeletes = true\n"
 	set := func(dir string, base []byte, rules string) {
 		t.Helper()
-		if err := os.WriteFile(filepath.Join(dir, "config"), append(append([]byte{}, base...), rules...), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "config"), append(append([]byte{}, base...), rules...), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -1,6 +1,8 @@
 package native
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+
 	"bytes"
 	"context"
 	"errors"
@@ -38,7 +40,7 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 	if err != nil {
 		return "", err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() || !protectedfs.Private(a.StoreDir, info) {
 		return "", errors.New("native store must be a private directory")
 	}
 	store, err := filepath.EvalSymlinks(a.StoreDir)
@@ -68,14 +70,14 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 	if err != nil {
 		return "", err
 	}
-	seen, err := a.inspect(ctx, h)
+	seen, err := a.inspect(ctx, &h)
 	if err != nil {
 		return "", err
 	}
 	if seen.CandidateSHA != "" {
 		if h.State == "accepted" {
 			h.State, h.Candidate = "stopped", seen.CandidateSHA
-			if _, err = a.saveHandle(ctx, h, oid); err != nil {
+			if _, err = a.saveHandle(ctx, &h, oid); err != nil {
 				return "", err
 			}
 		}
@@ -108,7 +110,7 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 		return "", errors.New("worker scratch overlaps protected data")
 	}
 	tree := filepath.Join(scratch, "files")
-	if err := os.Mkdir(tree, 0700); err != nil {
+	if err := os.Mkdir(tree, 0o700); err != nil {
 		return "", err
 	}
 	modes, err := a.project(ctx, tree, req.BaseSHA, req.Edits)
@@ -116,13 +118,13 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 		return "", err
 	}
 	canary := filepath.Join(stage, "worker-boundary")
-	if err := os.WriteFile(canary, []byte("protected\n"), 0600); err != nil {
+	if err := os.WriteFile(canary, []byte("protected\n"), 0o600); err != nil {
 		return "", err
 	}
 	// The CAS is the dispatch fence for duplicate processes. Until the synchronous
 	// subprocess wait returns, a restarted broker can only observe this handle.
 	h.State = "started"
-	startID, err := a.saveHandle(ctx, h, oid)
+	startID, err := a.saveHandle(ctx, &h, oid)
 	if err != nil {
 		return "", err
 	}
@@ -133,7 +135,7 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 			stopCtx, stopCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer stopCancel()
 			h.State = "stopped"
-			if _, err := a.saveHandle(stopCtx, h, startID); err != nil {
+			if _, err := a.saveHandle(stopCtx, &h, startID); err != nil {
 				buildErr = errors.Join(buildErr, err)
 			}
 		}
@@ -191,7 +193,7 @@ func (a Adapter) Build(ctx context.Context, req Request) (candidate string, buil
 	if !fullSHA.MatchString(sha) {
 		return "", errors.New("invalid candidate object id")
 	}
-	if err := a.completeHandle(ctx, h, startID, sha); err != nil {
+	if err := a.completeHandle(ctx, &h, startID, sha); err != nil {
 		return "", err
 	}
 	return sha, nil

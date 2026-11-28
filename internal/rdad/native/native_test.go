@@ -66,6 +66,7 @@ func TestDisposableNative(t *testing.T) {
 	source := t.TempDir()
 	run := func(args ...string) string {
 		t.Helper()
+		// #nosec G204 -- fixed Git fixture commands in a temporary repository.
 		cmd := exec.Command(gitBinary(), args...)
 		cmd.Dir = source
 		cmd.Env = gitEnv()
@@ -76,10 +77,10 @@ func TestDisposableNative(t *testing.T) {
 		return strings.TrimSpace(string(out))
 	}
 	run("init", "--template=", "--initial-branch=main")
-	if err := os.WriteFile(filepath.Join(source, "old"), []byte("seed"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "old"), []byte("seed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(source, "retired.js"), []byte("old bundle"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(source, "retired.js"), []byte("old bundle"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run("add", "old", "retired.js")
@@ -145,7 +146,7 @@ func TestDisposableNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.State = "started"
-	if _, err = a.saveHandle(ctx, h, oid); err != nil {
+	if _, err = a.saveHandle(ctx, &h, oid); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = a.Build(ctx, unknown); err == nil {

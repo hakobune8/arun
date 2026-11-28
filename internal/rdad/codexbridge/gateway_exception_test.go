@@ -9,14 +9,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestReviewedWebSocketMeasurement(t *testing.T) {
-	root := t.TempDir()
+	root := rdadtest.PrivateTempDir(t)
 	dir := filepath.Join(root, "upstream")
 	countDir := filepath.Join(root, "upstream-count")
 	for _, d := range []string{dir, countDir} {
-		if err := os.Mkdir(d, 0700); err != nil {
+		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -62,10 +64,10 @@ func TestReviewedWebSocketMeasurement(t *testing.T) {
 		t.Fatal(err)
 	}
 	cli := Output{CLIOutputSHA256: e.CLIOutputSHA256}
-	if err := checkGatewayMeasurement(dir, s, p, cli); err == nil {
+	if err := checkGatewayMeasurement(dir, &s, &p, &cli); err == nil {
 		t.Fatal("strict gateway accepted unexplained zeros")
 	}
-	if err := e.check(dir, s, p); err != nil {
+	if err := e.check(dir, &s, &p); err != nil {
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*gatewayException){
@@ -84,7 +86,7 @@ func TestReviewedWebSocketMeasurement(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			changed := e
 			mutate(&changed)
-			if changed.check(dir, s, p) == nil {
+			if changed.check(dir, &s, &p) == nil {
 				t.Fatal("invalid operation accepted")
 			}
 		})
@@ -92,10 +94,10 @@ func TestReviewedWebSocketMeasurement(t *testing.T) {
 	if err := recordJSON(filepath.Join(dir, "technical-exception.json"), e); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkGatewayMeasurement(dir, s, p, cli); err != nil {
+	if err := checkGatewayMeasurement(dir, &s, &p, &cli); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkGatewayMeasurement(dir, s, p, Output{}); err == nil {
+	if err := checkGatewayMeasurement(dir, &s, &p, &Output{}); err == nil {
 		t.Fatal("different CLI accepted")
 	}
 	if _, err := os.Stat(filepath.Join(dir, "gateway.json")); !os.IsNotExist(err) {
@@ -104,7 +106,7 @@ func TestReviewedWebSocketMeasurement(t *testing.T) {
 	if err := publish(filepath.Join(dir, "gateway-other.json"), []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkGatewayMeasurement(dir, s, p, cli); err == nil {
+	if err := checkGatewayMeasurement(dir, &s, &p, &cli); err == nil {
 		t.Fatal("other discrepant observation ignored")
 	}
 }

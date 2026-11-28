@@ -12,11 +12,11 @@ func TestIndependentBuildOutputsChangeAtTheSameCommit(t *testing.T) {
 	repo, dir, c, r := fixture(t)
 	c.Conditions[0].SHA256 = hash([]byte("Pass"))
 	out := t.TempDir()
-	if err := os.Chmod(out, 0700); err != nil {
+	if err := os.Chmod(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	blobs := filepath.Join(out, "blobs")
-	if err := os.Mkdir(blobs, 0700); err != nil {
+	if err := os.Mkdir(blobs, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	contractSHA, _ := ContractDigest(c)
@@ -28,10 +28,10 @@ func TestIndependentBuildOutputsChangeAtTheSameCommit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err = os.WriteFile(filepath.Join(blobs, o.SHA256), data, 0600); err != nil {
+		if err = os.WriteFile(filepath.Join(blobs, o.SHA256), data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err = os.WriteFile(filepath.Join(out, r.Commit+".json"), raw, 0600); err != nil {
+		if err = os.WriteFile(filepath.Join(out, r.Commit+".json"), raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		r.AttemptID = id

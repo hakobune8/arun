@@ -7,17 +7,25 @@ import (
 	"syscall"
 )
 
-func freeSpace(dir string) (int64, error) {
+// AvailableBytes reports filesystem capacity available to the verifier, capped at MaxInt64 bytes.
+func AvailableBytes(dir string) (int64, error) {
 	var stat syscall.Statfs_t
 	if err := syscall.Statfs(dir, &stat); err != nil {
 		return 0, err
 	}
-	count, block := uint64(stat.Bavail), uint64(stat.Bsize)
-	if block == 0 {
-		return 0, nil
+	return availableBytes(stat.Bavail, int64(stat.Bsize)), nil
+}
+
+func availableBytes(blocks uint64, blockSize int64) int64 {
+	if blockSize <= 0 {
+		return 0
 	}
-	if count > math.MaxInt64/block {
-		return math.MaxInt64, nil
+	if blocks > math.MaxInt64 {
+		return math.MaxInt64
 	}
-	return int64(count * block), nil
+	count := int64(blocks)
+	if count > math.MaxInt64/blockSize {
+		return math.MaxInt64
+	}
+	return count * blockSize
 }

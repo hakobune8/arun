@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -20,7 +21,7 @@ func lifecyclePlan() Plan {
 
 func TestCancelDuringBuildAndResumeUncertainTermination(t *testing.T) {
 	p := lifecyclePlan()
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	started := make(chan native.Request, 1)
 	returned := make(chan error, 1)
 	allowExit := make(chan struct{})
@@ -30,10 +31,10 @@ func TestCancelDuringBuildAndResumeUncertainTermination(t *testing.T) {
 		return "", errors.New("worker response interrupted")
 	}
 	ctx := context.Background()
-	runner := fixtureController(t, dir, p, builder, passVerify)
+	runner := fixtureController(t, dir, &p, builder, passVerify)
 	go func() { _, err := runner.Start(ctx, "start"); returned <- err }()
 	req := <-started
-	admin := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	admin := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	st, err := admin.CancelExecution(ctx, "cancel", "first", req.ExecutionID, 1, "operator canceled")
 	if err != nil || st.Work["first"].State != "cancel_requested" || st.Ledger.Reserved != 3 {
 		t.Fatalf("cancel was not durably accepted during execution: %v %+v", err, st)
@@ -42,7 +43,7 @@ func TestCancelDuringBuildAndResumeUncertainTermination(t *testing.T) {
 	if err = <-returned; err != nil {
 		t.Fatal(err)
 	}
-	reboot := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	reboot := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	reboot.Reconcile = func(context.Context, string, Attempt) (WorkerObservation, error) {
 		return WorkerObservation{}, errors.New("observation unavailable")
 	}
@@ -72,7 +73,7 @@ func TestLeaseReassignmentLateSuccessOnlyChangesOldAttempt(t *testing.T) {
 	p := lifecyclePlan()
 	p.Packages = p.Packages[:1]
 	p.Budget = 12
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	started := make(chan native.Request, 1)
 	oldDone := make(chan struct{})
 	ended := make(chan error, 1)
@@ -87,10 +88,10 @@ func TestLeaseReassignmentLateSuccessOnlyChangesOldAttempt(t *testing.T) {
 		return strings.Repeat("d", 40), nil
 	}
 	ctx := context.Background()
-	runner := fixtureController(t, dir, p, build, passVerify)
+	runner := fixtureController(t, dir, &p, build, passVerify)
 	go func() { _, err := runner.Start(ctx, "s"); ended <- err }()
 	old := <-started
-	admin := fixtureController(t, dir, p, build, passVerify)
+	admin := fixtureController(t, dir, &p, build, passVerify)
 	st, err := admin.Reassign(ctx, "new-lease", "first", old.ExecutionID, 1, "worker disconnected")
 	if err != nil || len(st.Work["first"].Attempts) != 2 || st.Ledger.Reserved != 6 {
 		t.Fatalf("new lease not reserved: %v", err)
@@ -130,14 +131,14 @@ func TestReserveUnknownSixBlocksFiveAndSettleFourExactlyOnce(t *testing.T) {
 	p.Packages[0].Attempts[0].Units = 6
 	p.Packages[1].Attempts[0].Units = 5
 	p.Packages[1].DependsOn = nil
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	ctx := context.Background()
 	builds := 0
 	build := func(context.Context, native.Request) (string, error) {
 		builds++
 		return "", errors.New("amount unknown")
 	}
-	first := fixtureController(t, dir, p, build, passVerify)
+	first := fixtureController(t, dir, &p, build, passVerify)
 	st, err := first.Start(ctx, "start")
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +153,7 @@ func TestReserveUnknownSixBlocksFiveAndSettleFourExactlyOnce(t *testing.T) {
 	a := st.Work["first"].Attempts[0]
 	units := int64(4)
 	obs := WorkerObservation{ExecutionID: a.ID, Generation: 1, Terminal: true, CandidateSHA: strings.Repeat("c", 40), Units: &units}
-	second := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	second := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	for _, key := range []string{"settle", "settle", "same-observation-second-delivery"} {
 		st, err = second.Observe(ctx, key, "first", obs)
 		if err != nil || st.Ledger.Remaining != 6 || st.Ledger.Reserved != 0 || st.Ledger.Spent != 4 {
@@ -176,7 +177,7 @@ func TestRepeatedFailureAndThreeCorrectionsRequireExplicitResume(t *testing.T) {
 			p.Budget = 100
 			firstRev := p.Packages[0].Attempts[0]
 			p.Packages[0].Attempts = []Revision{firstRev, firstRev, firstRev, firstRev, firstRev}
-			dir := filepath.Join(t.TempDir(), "phase")
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 			ctx := context.Background()
 			builds := 0
 			pass := false
@@ -189,7 +190,7 @@ func TestRepeatedFailureAndThreeCorrectionsRequireExplicitResume(t *testing.T) {
 				}
 				return res, nil
 			}
-			c := fixtureController(t, dir, p, fixtureBuild, check)
+			c := fixtureController(t, dir, &p, fixtureBuild, check)
 			st, err := c.Start(ctx, "s")
 			if err != nil {
 				t.Fatal(err)
@@ -199,7 +200,7 @@ func TestRepeatedFailureAndThreeCorrectionsRequireExplicitResume(t *testing.T) {
 				maxRuns = 4
 			}
 			for i := 1; i < maxRuns; i++ {
-				c = fixtureController(t, dir, p, fixtureBuild, check)
+				c = fixtureController(t, dir, &p, fixtureBuild, check)
 				st, err = c.Retry(ctx, "retry-"+string(rune('a'+i)), "first")
 				if err != nil {
 					t.Fatalf("retry %d: %v", i, err)
@@ -230,7 +231,7 @@ func TestSuccessfulBuildUsesObservedUsageAndRequiresMatchingHandleCommit(t *test
 			p.Packages = p.Packages[:1]
 			p.Packages[0].Attempts[0].Units = 6
 			p.Packages[0].Attempts[0].Meter = "files"
-			c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+			c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
 			c.Reconcile = func(_ context.Context, _ string, a Attempt) (WorkerObservation, error) {
 				obs := WorkerObservation{ExecutionID: a.ID, Generation: a.Generation, Terminal: true, CandidateSHA: strings.Repeat("c", 40)}
 				if mode == "measured" {
@@ -275,7 +276,7 @@ func TestDriveGrantedOnlyWakesForNewProtectedReceipt(t *testing.T) {
 	p := lifecyclePlan()
 	p.Packages = p.Packages[:1]
 	p.Operations = append(p.Operations, "reverify")
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	ctx := context.Background()
 	calls := 0
 	ready := false
@@ -289,7 +290,7 @@ func TestDriveGrantedOnlyWakesForNewProtectedReceipt(t *testing.T) {
 		return verify.Result{Status: verify.Blocked, Reason: m.Reason, Manifest: m}, nil
 	}
 	reopen := func() *Controller {
-		c := fixtureController(t, dir, p, fixtureBuild, check)
+		c := fixtureController(t, dir, &p, fixtureBuild, check)
 		c.WakeEvidence = func(verify.Contract, verify.Request) (string, error) { return digest, nil }
 		return c
 	}

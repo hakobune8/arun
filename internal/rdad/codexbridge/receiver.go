@@ -25,6 +25,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 const maxRecord = 16 << 20
@@ -115,7 +116,7 @@ func readRecord(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Size() > maxRecord {
+	if !st.Mode().IsRegular() || !protectedfs.WriteProtected(path, st) || st.Size() > maxRecord {
 		return nil, errors.New("unsafe or oversized bridge record")
 	}
 	f, err := os.Open(path)
@@ -139,19 +140,10 @@ func privateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	if !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if !st.IsDir() || !protectedfs.Private(path, st) {
 		return fmt.Errorf("bridge directory is not private: %s", filepath.Base(path))
 	}
 	return nil
-}
-
-func syncDir(path string) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
 }
 
 // A record is visible only after all bytes have been written. Identical replays
@@ -166,10 +158,10 @@ func publish(path string, data []byte) error {
 	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	if err = os.Link(f.Name(), path); errors.Is(err, os.ErrExist) {
+	if err = protectedfs.Publish(f.Name(), path); errors.Is(err, os.ErrExist) {
 		old, err := readRecord(path)
 		if err != nil {
 			return err
@@ -177,15 +169,14 @@ func publish(path string, data []byte) error {
 		if !bytes.Equal(old, data) {
 			return errors.New("different record at the same job key")
 		}
-	} else if err != nil {
-		return err
+		return protectedfs.SyncParent(path)
 	}
-	return syncDir(dir)
+	return err
 }
 
 // TokenUnits checks the CLI's completed turn against the provider observation.
 // Cached input is included in input tokens.
-func (o Output) TokenUnits() (int64, error) {
+func (o *Output) TokenUnits() (int64, error) {
 	u := o.Usage
 	if o.ProviderRequests != 1 || o.ResponseID == "" || !validDigest(o.ProviderRequestSHA256) || !validDigest(o.CLIOutputSHA256) || !validDigest(o.CLISHA256) || o.CLIVersion == "" || u != o.ProviderUsage || u.Input <= 0 || u.Output < 0 || u.Cached < 0 || u.Cached > u.Input || u.Output > math.MaxInt64-u.Input {
 		return 0, errors.New("unmatched Codex usage evidence")
@@ -193,28 +184,28 @@ func (o Output) TokenUnits() (int64, error) {
 	return u.Input + u.Output, nil
 }
 
-func (r Receiver) engine() string {
+func (r *Receiver) engine() string {
 	if r.Engine == "" {
 		return "codex"
 	}
 	return r.Engine
 }
 
-func validateNative(job rdad.Dispatch, jobSHA string, o Output) error {
+func validateNative(job *rdad.Dispatch, jobSHA string, o *Output) error {
 	n := o.Native
 	if n == nil || job.Engine != "native" || !validDigest(n.BinarySHA256) || n.OS != job.TargetOS || !slices.Contains(job.Capabilities, "binary:"+n.BinarySHA256) || !slices.Contains(job.Capabilities, "worker:"+n.Worker) || o.ExecutionID != job.Request.ExecutionID || o.JobSHA256 != jobSHA || !slices.Equal(job.Request.Edits, o.Edits) {
-		return errors.New("Native result differs from assigned worker, job, or edits")
+		return errors.New("native result differs from assigned worker, job, or edits")
 	}
 	return nil
 }
 
-func (r Receiver) validate(job rdad.Dispatch, sha string, o Output) error {
+func (r *Receiver) validate(job *rdad.Dispatch, sha string, o *Output) error {
 	if r.engine() == "native" {
 		if err := validateNative(job, sha, o); err != nil {
 			return err
 		}
 		if o.Native.Worker != r.Worker || o.Native.BinarySHA256 != r.CLISHA256 {
-			return errors.New("Native worker pin differs")
+			return errors.New("native worker pin differs")
 		}
 		return nil
 	}
@@ -246,11 +237,11 @@ func (r Receiver) validate(job rdad.Dispatch, sha string, o Output) error {
 
 // Existing installations use their original retained-result semantics. With a
 // lifecycle observer, the writer lock covers lease validation and the effect.
-func (r Receiver) fenced(ctx context.Context, job rdad.Dispatch, fn func() error) error {
+func (r *Receiver) fenced(ctx context.Context, job *rdad.Dispatch, fn func() error) error {
 	if r.Fence == nil {
 		return fn()
 	}
-	return r.Fence(ctx, job, func() error {
+	return r.Fence(ctx, *job, func() error {
 		path := filepath.Join(r.Exchange, "broker", job.Request.ExecutionID, "process-end.json")
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("%w: worker already ended or unavailable", rdad.ErrConflict)
@@ -259,7 +250,7 @@ func (r Receiver) fenced(ctx context.Context, job rdad.Dispatch, fn func() error
 	})
 }
 
-func (r Receiver) retainOutput(ctx context.Context, job rdad.Dispatch, dir string, out Output) error {
+func (r *Receiver) retainOutput(ctx context.Context, job *rdad.Dispatch, dir string, out *Output) error {
 	err := r.fenced(ctx, job, func() error { return saveObservation(filepath.Join(dir, "observation.json"), out) })
 	if (errors.Is(err, rdad.ErrConflict) || errors.Is(err, rdad.ErrForbidden)) && r.canRetainCost(job) {
 		// This path is never read by Receive or by the candidate publication code.
@@ -270,14 +261,14 @@ func (r Receiver) retainOutput(ctx context.Context, job rdad.Dispatch, dir strin
 	}
 	return err
 }
-func (r Receiver) canRetainCost(job rdad.Dispatch) bool {
+func (r *Receiver) canRetainCost(job *rdad.Dispatch) bool {
 	return r.Fence != nil && job.Engine == "codex" && slices.Contains(job.Capabilities, UpstreamMeter)
 }
 
 // Receive durably claims the execution before invoking deliver. Once a complete
 // output is recorded, retries can finish publication even after the grant ends.
 // A claim with no output represents an uncertain call and is never reissued.
-func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.Context, []byte) ([]byte, error)) (Receipt, error) {
+func (r *Receiver) Receive(ctx context.Context, id string, deliver func(context.Context, []byte) ([]byte, error)) (Receipt, error) {
 	var empty Receipt
 	if !executionID.MatchString(id) || !validDigest(r.CLISHA256) || (r.engine() != "native" && (r.engine() != "codex" || r.CLIVersion == "")) || r.Worker == "" || !filepath.IsAbs(r.Exchange) || !filepath.IsAbs(r.GitDir) || !filepath.IsAbs(r.SourceRepo) {
 		return empty, errors.New("invalid bridge installation or execution ID")
@@ -298,7 +289,7 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 	if r.engine() == "native" && (!slices.Contains(job.Capabilities, "binary:"+r.CLISHA256) || slices.Contains(job.Capabilities, "meter:tokens")) {
 		return empty, errors.New("invalid Native executable pin or meter")
 	}
-	if err = native.ValidateInput(job.Request.BaseSHA, job.Request.Edits); err != nil {
+	if err := native.ValidateInput(job.Request.BaseSHA, job.Request.Edits); err != nil {
 		return empty, err
 	}
 	if job.Meter != "" && job.Meter != "files" || job.Meter != "" && slices.Contains(job.Capabilities, "meter:tokens") {
@@ -309,10 +300,10 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 	}
 	sha := digest(raw)
 	root := filepath.Join(r.Exchange, "broker")
-	if err = os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+	if err = protectedfs.ClaimDirectory(root); err != nil && !errors.Is(err, os.ErrExist) {
 		return empty, err
 	}
-	if err = privateDir(root); err != nil {
+	if err := privateDir(root); err != nil {
 		return empty, err
 	}
 	state := filepath.Join(root, id)
@@ -323,26 +314,23 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		if r.Authorize == nil || deliver == nil {
 			return empty, errors.New("missing dispatch authority or worker transport")
 		}
-		if err = r.Authorize(ctx, job); err != nil {
+		if err := r.Authorize(ctx, job); err != nil {
 			return empty, err
 		}
 	} else if err != nil {
 		return empty, err
 	}
-	claimErr := os.Mkdir(state, 0700)
+	claimErr := protectedfs.ClaimDirectory(state)
 	if claimErr != nil && !errors.Is(claimErr, os.ErrExist) {
 		return empty, claimErr
 	}
-	if err = privateDir(state); err != nil {
+	if err := privateDir(state); err != nil {
 		return empty, err
 	}
 	observation := filepath.Join(state, "observation.json")
 	claim := filepath.Join(state, "job.sha256")
 	if claimErr == nil {
-		if err = syncDir(root); err != nil {
-			return empty, err
-		}
-		if err = publish(claim, []byte(sha)); err != nil {
+		if err := publish(claim, []byte(sha)); err != nil {
 			return empty, err
 		}
 		var delivery *os.File
@@ -354,20 +342,20 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 			// Keep the output in flight until it is durably recorded, across any
 			// process-exit observation and the writer fence used by retainOutput.
 			defer delivery.Close()
-			if err = recordJSON(filepath.Join(state, "worker-identity.json"), receiverIdentity{Worker: r.Worker, ExecutableSHA256: r.CLISHA256, CLIVersion: r.CLIVersion}); err != nil {
+			if err := recordJSON(filepath.Join(state, "worker-identity.json"), receiverIdentity{Worker: r.Worker, ExecutableSHA256: r.CLISHA256, CLIVersion: r.CLIVersion}); err != nil {
 				return empty, err
 			}
 		}
 		if !time.Now().Before(job.Expires) {
 			return empty, errors.New("job grant expired")
 		}
-		if err = ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return empty, err
 		}
 		if deliver == nil || r.Authorize == nil {
 			return empty, errors.New("missing dispatch authority or worker transport")
 		}
-		if err = r.Authorize(ctx, job); err != nil {
+		if err := r.Authorize(ctx, job); err != nil {
 			return empty, err
 		}
 		reply, err := deliver(ctx, raw)
@@ -378,10 +366,10 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		if len(reply) > maxRecord || json.Unmarshal(reply, &o) != nil {
 			return empty, errors.New("invalid CLI result")
 		}
-		if err = r.validate(job, sha, o); err != nil {
+		if err := r.validate(&job, sha, &o); err != nil {
 			return empty, err
 		}
-		if err = r.retainOutput(ctx, job, state, o); err != nil {
+		if err := r.retainOutput(ctx, &job, state, &o); err != nil {
 			return empty, err
 		}
 	} else {
@@ -401,11 +389,11 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 	if json.Unmarshal(saved, &result) != nil || result.ReceivedAt.IsZero() {
 		return empty, errors.New("invalid saved observation")
 	}
-	if err = r.validate(job, sha, result.Output); err != nil {
+	if err := r.validate(&job, sha, &result.Output); err != nil {
 		return empty, err
 	}
 	if slices.Contains(job.Capabilities, UpstreamMeter) {
-		result.Output, err = r.reconciled(id, sha, result.Output)
+		result.Output, err = r.reconciled(id, sha, &result.Output)
 		if err != nil {
 			return empty, fmt.Errorf("waiting for upstream usage reconciliation: %w", err)
 		}
@@ -424,14 +412,14 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		}
 	}
 	var receipt Receipt
-	err = r.fenced(ctx, job, func() error {
+	err = r.fenced(ctx, &job, func() error {
 		var err error
-		receipt, err = r.finish(ctx, id, sha, state, job, result, saved)
+		receipt, err = r.finish(ctx, id, sha, state, &job, &result, saved)
 		return err
 	})
 	return receipt, err
 }
-func (r Receiver) finish(ctx context.Context, id, sha, state string, job rdad.Dispatch, result savedOutput, saved []byte) (Receipt, error) {
+func (r *Receiver) finish(ctx context.Context, id, sha, state string, job *rdad.Dispatch, result *savedOutput, saved []byte) (Receipt, error) {
 	var empty Receipt
 	candidate, files, err := r.stage(ctx, state, job, result)
 	if err != nil {
@@ -451,7 +439,7 @@ func (r Receiver) finish(ctx context.Context, id, sha, state string, job rdad.Di
 	if err != nil {
 		return empty, err
 	}
-	if err = publish(filepath.Join(r.Exchange, "results", id+".json"), b); err != nil {
+	if err := publish(filepath.Join(r.Exchange, "results", id+".json"), b); err != nil {
 		return empty, err
 	}
 	return receipt, nil
@@ -488,7 +476,7 @@ func ReadTokenMeasurement(exchange, id, jobSHA, measurementSHA string) (int64, e
 		return 0, errors.New("meter job changed")
 	}
 	if slices.Contains(job.Capabilities, UpstreamMeter) {
-		rec.Output, err = (Receiver{Exchange: exchange}).reconciled(id, jobSHA, rec.Output)
+		rec.Output, err = (&Receiver{Exchange: exchange}).reconciled(id, jobSHA, &rec.Output)
 		if err != nil {
 			return 0, err
 		}
@@ -496,7 +484,7 @@ func ReadTokenMeasurement(exchange, id, jobSHA, measurementSHA string) (int64, e
 	return rec.Output.TokenUnits()
 }
 
-func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o savedOutput) (string, int64, error) {
+func (r *Receiver) stage(ctx context.Context, state string, job *rdad.Dispatch, o *savedOutput) (candidateSHA string, changedFiles int64, err error) {
 	tmp, err := os.MkdirTemp(state, "index-")
 	if err != nil {
 		return "", 0, err
@@ -509,6 +497,7 @@ func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o 
 	stamp := o.ReceivedAt.Format(time.RFC3339)
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0", "GIT_INDEX_FILE=" + filepath.Join(tmp, "index"), "GIT_AUTHOR_NAME=ARUN " + label + " Bridge", "GIT_COMMITTER_NAME=ARUN " + label + " Bridge", "GIT_AUTHOR_EMAIL=bridge@arun.invalid", "GIT_COMMITTER_EMAIL=bridge@arun.invalid", "GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp, "GIT_LITERAL_PATHSPECS=1"}
 	git := func(input string, args ...string) (string, error) {
+		// #nosec G204 -- This function constructs the Git plumbing calls below; transport is local and pathspecs are literal.
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", r.GitDir, "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(input)
@@ -579,7 +568,7 @@ func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o 
 	}
 	count := strings.Count(paths, "\x00")
 	if r.engine() == "native" && count == 0 {
-		return "", 0, errors.New("Native candidate has no changes")
+		return "", 0, errors.New("native candidate has no changes")
 	}
 	ref := "refs/arun/" + r.engine() + "/" + job.Request.ExecutionID
 	if _, err = git("", "update-ref", ref, candidate, strings.Repeat("0", 40)); err != nil {

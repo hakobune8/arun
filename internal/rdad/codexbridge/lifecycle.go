@@ -64,13 +64,13 @@ type receiverIdentity struct {
 	ExecutableSHA256 string `json:"executableSHA256"`
 }
 
-func (o lifecycleResponse) matches(r lifecycleRequest, binary string) bool {
+func (o *lifecycleResponse) matches(r *lifecycleRequest, binary string) bool {
 	return o.ExecutionID == r.ExecutionID && o.Generation == r.Generation && o.JobSHA256 == r.JobSHA256 && o.Worker == r.Worker &&
 		o.Binding.PodUID != "" && o.Binding.PID > 0 && o.Binding.StartTicks != "" && o.Binding.ExecutableSHA256 == binary &&
 		(r.Binding == nil || *r.Binding == o.Binding) && !o.ObservedAt.IsZero() && !o.ObservedAt.After(time.Now().Add(time.Minute)) && validDigest(o.EvidenceSHA256)
 }
 
-func (t LifecycleTool) query(ctx context.Context, r lifecycleRequest) (lifecycleResponse, error) {
+func (t LifecycleTool) query(ctx context.Context, r *lifecycleRequest) (lifecycleResponse, error) {
 	var response lifecycleResponse
 	exe, err := os.Open(t.Executable)
 	if err != nil {
@@ -81,7 +81,7 @@ func (t LifecycleTool) query(ctx context.Context, r lifecycleRequest) (lifecycle
 	if err != nil {
 		return response, err
 	}
-	if !st.Mode().IsRegular() || st.Mode().Perm()&0022 != 0 || st.Mode().Perm()&0111 == 0 || st.Size() > 128<<20 {
+	if !protectedExecutable(t.Executable, st) || st.Size() > 128<<20 {
 		return response, errors.New("unprotected observation program")
 	}
 	h := sha256.New()
@@ -97,6 +97,7 @@ func (t LifecycleTool) query(ctx context.Context, r lifecycleRequest) (lifecycle
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	// #nosec G204 -- The installed observer was checked against its executable digest; its arguments come from the operator grant.
 	cmd := exec.CommandContext(ctx, t.Executable, t.Args...)
 	cmd.Dir = filepath.Dir(t.Executable)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C"}
@@ -105,12 +106,12 @@ func (t LifecycleTool) query(ctx context.Context, r lifecycleRequest) (lifecycle
 	if err != nil {
 		return response, err
 	}
-	if err = cmd.Start(); err != nil {
+	if err := cmd.Start(); err != nil {
 		return response, err
 	}
 	data, err := io.ReadAll(io.LimitReader(out, 65537))
 	out.Close()
-	if err = errors.Join(err, cmd.Wait()); err != nil {
+	if err := errors.Join(err, cmd.Wait()); err != nil {
 		return response, err
 	}
 	if len(data) > 65536 {
@@ -122,7 +123,7 @@ func (t LifecycleTool) query(ctx context.Context, r lifecycleRequest) (lifecycle
 
 // Reconcile paid work using the original meter. A recovered CLI output that
 // arrived on a fenced lease is readable for cost only; it can never be staged.
-func stoppedTokens(exchange, dir string, job rdad.Dispatch, sha string, worker receiverIdentity) *int64 {
+func stoppedTokens(exchange, dir string, job *rdad.Dispatch, sha string, worker receiverIdentity) *int64 {
 	r := Receiver{Exchange: exchange, Engine: job.Engine, Worker: worker.Worker, CLISHA256: worker.ExecutableSHA256, CLIVersion: worker.CLIVersion}
 	var total *int64
 	for _, name := range []string{"observation.json", "cost-observation.json"} {
@@ -131,10 +132,10 @@ func stoppedTokens(exchange, dir string, job rdad.Dispatch, sha string, worker r
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if err != nil || saved.ReceivedAt.IsZero() || r.validate(job, sha, saved.Output) != nil {
+		if err != nil || saved.ReceivedAt.IsZero() || r.validate(job, sha, &saved.Output) != nil {
 			return nil
 		}
-		out, err := r.reconciled(job.Request.ExecutionID, sha, saved.Output)
+		out, err := r.reconciled(job.Request.ExecutionID, sha, &saved.Output)
 		if err != nil {
 			return nil
 		}
@@ -150,7 +151,7 @@ func stoppedTokens(exchange, dir string, job rdad.Dispatch, sha string, worker r
 // Observe is called under the Controller writer lock. Persist the live binding
 // before accepting loss or signaling cancellation. A stopped process can have
 // unknown spend; its generation is fenced even if the reservation stays open.
-func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Dispatch, raw []byte, cancel bool) (rdad.WorkerObservation, error) {
+func (t LifecycleTool) Observe(ctx context.Context, exchange string, job *rdad.Dispatch, raw []byte, cancel bool) (rdad.WorkerObservation, error) {
 	id := job.Request.ExecutionID
 	obs := rdad.WorkerObservation{ExecutionID: id, Generation: job.Generation}
 	if !executionID.MatchString(id) {
@@ -191,7 +192,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 	unitsPath := filepath.Join(dir, "process-usage.json")
 	var live, end lifecycleResponse
 	if err = loadJSON(livePath, &live); err == nil {
-		if live.State != "live" || !live.matches(req, worker.ExecutableSHA256) {
+		if live.State != "live" || !live.matches(&req, worker.ExecutableSHA256) {
 			return obs, errors.New("invalid retained process binding")
 		}
 		req.Binding = &live.Binding
@@ -203,7 +204,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 	}
 	err = loadJSON(endPath, &end)
 	if err == nil {
-		if req.Binding == nil || !end.matches(req, worker.ExecutableSHA256) || end.State != "terminated" && end.State != "lost" || end.ObservedAt.Before(live.ObservedAt) {
+		if req.Binding == nil || !end.matches(&req, worker.ExecutableSHA256) || end.State != "terminated" && end.State != "lost" || end.ObservedAt.Before(live.ObservedAt) {
 			return obs, errors.New("invalid retained terminal observation")
 		}
 		obs.Terminal = true
@@ -218,7 +219,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 		}
 		var metered lifecycleResponse
 		if e := loadJSON(unitsPath, &metered); e == nil {
-			if !metered.matches(req, worker.ExecutableSHA256) || (metered.State != "terminated" && metered.State != "lost") || metered.ObservedAt.Before(end.ObservedAt) || metered.Units == nil || *metered.Units < 0 || *metered.Units > job.Reserved {
+			if !metered.matches(&req, worker.ExecutableSHA256) || (metered.State != "terminated" && metered.State != "lost") || metered.ObservedAt.Before(end.ObservedAt) || metered.Units == nil || *metered.Units < 0 || *metered.Units > job.Reserved {
 				return obs, errors.New("invalid retained process measurement")
 			}
 			obs.Units = metered.Units
@@ -237,7 +238,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 		var saved savedOutput
 		if e := loadJSON(filepath.Join(dir, "observation.json"), &saved); e == nil {
 			receiver := Receiver{Engine: job.Engine, Worker: worker.Worker, CLIVersion: worker.CLIVersion, CLISHA256: worker.ExecutableSHA256}
-			if saved.ReceivedAt.IsZero() || receiver.validate(job, sha, saved.Output) != nil {
+			if saved.ReceivedAt.IsZero() || receiver.validate(job, sha, &saved.Output) != nil {
 				return obs, errors.New("invalid retained worker response")
 			}
 			return obs, nil
@@ -245,7 +246,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 			return obs, e
 		}
 	}
-	observed, err := t.query(ctx, req)
+	observed, err := t.query(ctx, &req)
 	if err != nil && obs.Terminal {
 		return obs, nil
 	}
@@ -255,7 +256,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 	if observed.State == "unknown" {
 		return obs, nil
 	}
-	if !observed.matches(req, worker.ExecutableSHA256) {
+	if !observed.matches(&req, worker.ExecutableSHA256) {
 		return obs, errors.New("observation does not match registered process")
 	}
 	if req.Binding == nil {
@@ -284,7 +285,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 		defer lock.Close()
 	}
 	if !obs.Terminal {
-		if err = recordJSON(endPath, observed); err != nil {
+		if err := recordJSON(endPath, observed); err != nil {
 			return obs, err
 		}
 		obs.Terminal = true
@@ -313,7 +314,7 @@ func (t LifecycleTool) Observe(ctx context.Context, exchange string, job rdad.Di
 			}
 		}
 	}
-	if err = recordJSON(unitsPath, observed); err != nil {
+	if err := recordJSON(unitsPath, observed); err != nil {
 		return obs, err
 	}
 	obs.Units = observed.Units

@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -62,7 +64,7 @@ type comparisonState struct {
 
 func privateComparisonDir(path string) bool {
 	info, err := os.Lstat(path)
-	return err == nil && info.IsDir() && info.Mode().Perm()&0077 == 0
+	return err == nil && info.IsDir() && protectedfs.Private(path, info)
 }
 func comparisonBlob(dir, digest string, limit int64) []byte {
 	if !isWorkerDigest(digest) {
@@ -97,8 +99,8 @@ func checkStatus(value *bool) string {
 	return verify.Fail
 }
 
-func (w firefoxWitness) matches(row comparisonRecord, stage string) bool {
-	r := w.Result
+func (w *firefoxWitness) matches(row *comparisonRecord, stage string) bool {
+	r := &w.Result
 	if w.Schema != "pilot-firefox-census-witness/2" || w.Stage != stage || r.Mode != stage ||
 		w.Subject.UID == "" || strings.TrimPrefix(w.Subject.ImageID, "docker-pullable://") != row.Image ||
 		w.Commit != row.Commit || w.ArtifactSHA256 != row.ArtifactSHA256 || r.ArtifactSHA256 != row.ArtifactSHA256 ||
@@ -133,7 +135,7 @@ type candidateBrowserReceipt struct {
 	Witnesses                                                        []struct{ SHA256 string }
 }
 
-func initialBrowser(row comparisonRecord, raw []byte, evidence map[string][]byte, pkg rdad.Package) bool {
+func initialBrowser(row *comparisonRecord, raw []byte, evidence map[string][]byte, pkg *rdad.Package) bool {
 	var w firefoxWitness
 	if row.Commit != pkg.BaseSHA || row.ExecutionID != "" || row.ManifestSHA256 != "" ||
 		json.Unmarshal(raw, &w) != nil || w.OracleSHA256 != row.VerifierSHA256 || !w.matches(row, "initial") {
@@ -174,7 +176,7 @@ func initialBrowser(row comparisonRecord, raw []byte, evidence map[string][]byte
 	return imageOK && registrationOK
 }
 
-func candidateBrowser(row comparisonRecord, raw []byte, evidence map[string][]byte, pkg rdad.Package, work *rdad.Work, cfg rdadConfig) bool {
+func candidateBrowser(row *comparisonRecord, raw []byte, evidence map[string][]byte, pkg *rdad.Package, work *rdad.Work, cfg *rdadConfig) bool {
 	var src candidateBrowserReceipt
 	if json.Unmarshal(raw, &src) != nil || src.Task != "A" || src.Commit != row.Commit || src.ArtifactSHA256 != row.ArtifactSHA256 ||
 		src.VerifierSHA256 != row.VerifierSHA256 || src.Image != row.Image || cfg.IndependentVerifier == nil || len(work.Attempts) == 0 {
@@ -193,7 +195,7 @@ func candidateBrowser(row comparisonRecord, raw []byte, evidence map[string][]by
 		if json.Unmarshal(blob, &wrapper) != nil || wrapper.Request.Kind != "browser" || wrapper.Request.Stage != "fixed" {
 			continue
 		}
-		r, w := wrapper.Request, wrapper.Witness
+		r, w := &wrapper.Request, &wrapper.Witness
 		if seen || r.Commit != row.Commit || r.ArtifactSHA256 != row.ArtifactSHA256 || r.PodUID != w.Subject.UID || !w.matches(row, "fixed") {
 			return false
 		}
@@ -220,7 +222,7 @@ func candidateBrowser(row comparisonRecord, raw []byte, evidence map[string][]by
 	return err == nil && (*report.ExitCode == 0) == (row.Status == verify.Pass)
 }
 
-func browserRow(dir, stage, id string, pkg rdad.Package, work *rdad.Work, cfg rdadConfig) *browserObservation {
+func browserRow(dir, stage, id string, pkg *rdad.Package, work *rdad.Work, cfg *rdadConfig) *browserObservation {
 	var row comparisonRecord
 	if json.Unmarshal(comparisonBlob(dir, id, 64<<10), &row) != nil || row.WP != pkg.ID || row.Stage != stage {
 		return nil
@@ -243,16 +245,17 @@ func browserRow(dir, stage, id string, pkg rdad.Package, work *rdad.Work, cfg rd
 		}
 		evidence[digest] = blob
 	}
-	if stage == "initial" && initialBrowser(row, source, evidence, pkg) ||
-		stage == "candidate" && candidateBrowser(row, source, evidence, pkg, work, cfg) {
+	if stage == "initial" && initialBrowser(&row, source, evidence, pkg) ||
+		stage == "candidate" && candidateBrowser(&row, source, evidence, pkg, work, cfg) {
 		return &row.browserObservation
 	}
 	return nil
 }
 
-func browserComparisons(grant string, cfg rdadConfig, state *rdad.State) map[string]comparisonPair {
+func browserComparisons(grant string, cfg *rdadConfig, state *rdad.State) map[string]comparisonPair {
 	out := map[string]comparisonPair{}
-	for _, pkg := range cfg.Plan.Packages {
+	for i := range cfg.Plan.Packages {
+		pkg := &cfg.Plan.Packages[i]
 		if state.Work[pkg.ID] != nil && slices.Contains(pkg.Capabilities, "browser:firefox") {
 			out[pkg.ID] = comparisonPair{}
 		}
@@ -260,11 +263,11 @@ func browserComparisons(grant string, cfg rdadConfig, state *rdad.State) map[str
 	if len(out) == 0 {
 		return nil
 	}
-	real, err := rdadRealPath(grant)
+	grantPath, err := rdadRealPath(grant)
 	if err != nil {
 		return out
 	}
-	root := real + ".comparisons"
+	root := grantPath + ".comparisons"
 	for _, other := range []string{cfg.Directory, cfg.Repository, cfg.NativeDirectory, cfg.CodexDirectory, cfg.OutputsDirectory, cfg.ProposalDirectory} {
 		if other != "" && (rdadWithin(root, other) || rdadWithin(other, root)) {
 			return out
@@ -279,7 +282,8 @@ func browserComparisons(grant string, cfg rdadConfig, state *rdad.State) map[str
 	if err != nil || json.Unmarshal(raw, &index) != nil || index.PlanSHA256 != state.PlanSHA256 {
 		return out
 	}
-	for _, pkg := range cfg.Plan.Packages {
+	for i := range cfg.Plan.Packages {
+		pkg := &cfg.Plan.Packages[i]
 		if _, visible := out[pkg.ID]; !visible {
 			continue
 		}

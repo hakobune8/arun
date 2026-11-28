@@ -4,13 +4,15 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestRecoveryAssignmentAndPreflightRetry(t *testing.T) {
 	p := testPlan()
 	p.Packages = p.Packages[:1]
-	dir := filepath.Join(t.TempDir(), "phase")
-	c := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
+	c := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	c.supported = func() bool { return false }
 	ctx := context.Background()
 	if _, err := c.Start(ctx, "start"); err != nil {
@@ -37,7 +39,7 @@ func TestRecoveryAssignmentAndPreflightRetry(t *testing.T) {
 	if err := c.save(saved); err != nil {
 		t.Fatal(err)
 	}
-	restarted := fixtureController(t, dir, p, fixtureBuild, passVerify)
+	restarted := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 	for i := 0; i < 2; i++ {
 		if _, err := restarted.Pump(ctx); err != nil {
 			t.Fatal(err)

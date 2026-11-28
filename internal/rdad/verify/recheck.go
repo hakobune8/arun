@@ -33,7 +33,7 @@ func CheckEvidence(ctx context.Context, evidenceDir string, approved Contract, i
 		return errors.New("prerequisite verification is unavailable or differs")
 	}
 	for i, condition := range c.Conditions {
-		row := prior.Manifest.Conditions[i]
+		row := &prior.Manifest.Conditions[i]
 		if row.Status != Pass || row.ID != condition.ID || row.Path != condition.Path ||
 			!MatchesPassed(condition, row) {
 			return errors.New("prerequisite artifact does not satisfy the approved condition")

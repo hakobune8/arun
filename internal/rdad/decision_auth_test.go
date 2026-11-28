@@ -28,19 +28,19 @@ func TestDecisionRequiresLiveParentGrantAndSession(t *testing.T) {
 	}
 	now := time.Now()
 	p.Delegates = []Delegation{{Actor: "viewer", WP: "first", Operations: []string{"view"}, Expires: now.Add(time.Hour)}}
-	if !actorAllowed(p, "viewer", "first", "view", now) {
+	if !p.actorAllowed("viewer", "first", "view", now) {
 		t.Fatal("expected active delegation")
 	}
 	p.Revoked = true
-	if actorAllowed(p, "viewer", "first", "view", now) {
+	if p.actorAllowed("viewer", "first", "view", now) {
 		t.Fatal("revoked phase still grants view")
 	}
 	p.Revoked = false
 	p.Expires = now.Add(-time.Second)
-	if actorAllowed(p, "viewer", "first", "view", now) {
+	if p.actorAllowed("viewer", "first", "view", now) {
 		t.Fatal("expired phase still grants view")
 	}
-	if !actorAllowed(p, p.Owner, "first", "view", now) {
+	if !p.actorAllowed(p.Owner, "first", "view", now) {
 		t.Fatal("owner lost historical view")
 	}
 }

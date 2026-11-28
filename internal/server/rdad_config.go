@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +64,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		return config, err
 	}
 	const maxBytes = 8 << 20
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > maxBytes {
+	if !info.Mode().IsRegular() || !protectedfs.WriteProtected(path, info) || info.Size() > maxBytes {
 		return config, errors.New("RDAD grant must be a protected regular file within the size limit")
 	}
 	decode := json.NewDecoder(io.LimitReader(file, maxBytes+1))
@@ -83,7 +85,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		}
 	}
 	st, err := os.Stat(config.Directory)
-	if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+	if err != nil || !st.IsDir() || !protectedfs.Private(config.Directory, st) {
 		return config, errors.New("RDAD storage requires a private existing directory")
 	}
 	if rdadWithin(config.Directory, config.Repository) || rdadWithin(config.Repository, config.Directory) ||
@@ -100,7 +102,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 			return config, err
 		}
 		st, err := os.Stat(*sidecar)
-		if err != nil || !st.IsDir() || st.Mode().Perm()&0077 != 0 {
+		if err != nil || !st.IsDir() || !protectedfs.Private(*sidecar, st) {
 			return config, errors.New("RDAD input requires a private directory")
 		}
 		for _, other := range roots {
@@ -133,7 +135,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 	return config, nil
 }
 
-func (cfg rdadConfig) checkVerifier() error {
+func (cfg *rdadConfig) checkVerifier() error {
 	key := ""
 	if cfg.IndependentVerifier != nil {
 		if err := cfg.IndependentVerifier.Validate(); err != nil {
@@ -146,7 +148,8 @@ func (cfg rdadConfig) checkVerifier() error {
 			}
 		}
 	}
-	for _, wp := range cfg.Plan.Packages {
+	for i := range cfg.Plan.Packages {
+		wp := &cfg.Plan.Packages[i]
 		count := 0
 		for _, cap := range wp.Capabilities {
 			if strings.HasPrefix(cap, "verifier:") {

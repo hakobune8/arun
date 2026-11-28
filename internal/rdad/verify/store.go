@@ -29,7 +29,7 @@ func privateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
 		return errors.New("verifier requires a private, dedicated directory")
 	}
 	return nil
@@ -83,7 +83,7 @@ func openStore(dir, repo string, limit int64) (store, error) {
 	}
 	for _, sub := range []string{"blobs", "manifests", "attempts"} {
 		path := filepath.Join(absolute, sub)
-		if err = os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+		if err = os.Mkdir(path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 			unlock()
 			return s, err
 		}
@@ -100,12 +100,12 @@ func openStore(dir, repo string, limit int64) (store, error) {
 	return s, nil
 }
 
-func readRegular(path string, max int) ([]byte, error) {
+func readRegular(path string, limit int) ([]byte, error) {
 	i, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !i.Mode().IsRegular() || i.Size() > int64(max) {
+	if !i.Mode().IsRegular() || i.Size() > int64(limit) {
 		return nil, errors.New("invalid evidence file type or size")
 	}
 	f, err := os.Open(path)
@@ -113,11 +113,11 @@ func readRegular(path string, max int) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, int64(max)+1))
+	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > max || int64(len(data)) != i.Size() {
+	if len(data) > limit || int64(len(data)) != i.Size() {
 		return nil, errors.New("incomplete evidence read")
 	}
 	return data, nil
@@ -144,7 +144,7 @@ func (s store) previous(key string) (Result, bool, error) {
 		return r, false, errors.New("stored manifest digest mismatch")
 	}
 	var m Manifest
-	if err = json.Unmarshal(raw, &m); err != nil {
+	if err := json.Unmarshal(raw, &m); err != nil {
 		return r, false, err
 	}
 	for _, k := range m.Conditions {
@@ -184,10 +184,8 @@ type object struct {
 
 // Byte accounting is serialized across verifier processes. The only mutable
 // staging is an unpublished regular temporary file in its destination directory.
-func (s store) usage() (int64, int, error) {
-	var size int64
-	var count int
-	err := filepath.WalkDir(s.dir, func(path string, e os.DirEntry, err error) error {
+func (s store) usage() (size int64, count int, err error) {
+	err = filepath.WalkDir(s.dir, func(path string, e os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -256,7 +254,7 @@ func (s store) publish(key string, blobs map[string][]byte, id string, manifest 
 		pending = append(pending, o)
 	}
 	if len(pending) > 0 {
-		available, err := freeSpace(s.dir)
+		available, err := AvailableBytes(s.dir)
 		if err != nil {
 			return err
 		}
@@ -297,7 +295,7 @@ func putOnce(dir, name string, data []byte) error {
 	if err = os.Link(tmp, filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("commit evidence object: %w", err)
 	}
-	if err = os.Remove(tmp); err != nil {
+	if err := os.Remove(tmp); err != nil {
 		return err
 	}
 	return syncDir(dir)

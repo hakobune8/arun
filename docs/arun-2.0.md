@@ -2,6 +2,10 @@
 
 ARUN 2.0 は、作業契約、実行権限、予算、独立検証、人の判断をサーバーで管理する。ARUN Native と Codex はその契約に基づいて作業する。2026年11月29日に RFC-458-r1 §15 の Pilot を受け入れた。対象は単一リポジトリでの開発と検証で、製品リリースや本番配備には別の判断が必要になる。
 
+## RFC #458 と実装 PR #459
+
+[Issue #458](https://github.com/hakobune8/arun/issues/458) は、ARUN 2.0 の設計と段階別の受入条件を定めた RFC-458-r1 の記録。RFC の採択後、MVP と Pilot はそれぞれの契約と判断を経て進んだ。[Draft PR #459](https://github.com/hakobune8/arun/pull/459) は、そのうち MVP・Pilot までの実装、仕様への入口、回帰試験を `main` 向けにレビューする場である。Pilot の受入基点は下表の commit に固定し、PR 上での互換性修正はその後の変更として追跡する。Production Readiness とリリースには後続の判断が必要になる。
+
 ## どの文書を参照するか
 
 | 知りたいこと | 対象と文書 |

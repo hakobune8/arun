@@ -28,15 +28,16 @@ type Job struct {
 
 // JobID intentionally excludes Git's transfer encoding. Repacking the same
 // commit must recover the same verification attempt.
-func JobID(j Job) (string, error) {
-	if j.Version == lookupVersion && j.ReadOnly {
-		j.Version = Version
+func JobID(j *Job) (string, error) {
+	version := j.Version
+	if version == lookupVersion && j.ReadOnly {
+		version = Version
 	}
 	identity := struct {
 		Version  int
 		Request  verify.Request
 		Contract verify.Contract
-	}{j.Version, j.Request, j.Contract}
+	}{version, j.Request, j.Contract}
 	b, err := json.Marshal(identity)
 	if err != nil {
 		return "", err

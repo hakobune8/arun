@@ -13,6 +13,7 @@ import (
 
 func localGit(t *testing.T, repo string, args ...string) string {
 	t.Helper()
+	// #nosec G204 -- callers use fixture-owned Git operations and paths in a temporary repository.
 	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
 	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "GIT_AUTHOR_NAME=fixture", "GIT_AUTHOR_EMAIL=fixture@localhost", "GIT_COMMITTER_NAME=fixture", "GIT_COMMITTER_EMAIL=fixture@localhost")
 	b, err := cmd.CombinedOutput()
@@ -28,15 +29,15 @@ func fixture(t *testing.T) (repo, dir string, c Contract, r Request) {
 		t.Skip("protected store requires Darwin or Linux")
 	}
 	repo, dir = t.TempDir(), t.TempDir()
-	if err := os.Chmod(dir, 0700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	localGit(t, repo, "init", "-q")
-	if err := os.Mkdir(filepath.Join(repo, "dist"), 0700); err != nil {
+	if err := os.Mkdir(filepath.Join(repo, "dist"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	path := filepath.Join(repo, "dist", "output")
-	if err := os.WriteFile(path, []byte("Pass"), 0600); err != nil {
+	if err := os.WriteFile(path, []byte("Pass"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	localGit(t, repo, "add", "--", "dist/output")
@@ -51,7 +52,7 @@ func TestSealedCommitRetryAndCAS(t *testing.T) {
 	ctx := context.Background()
 	// "Pass" in a tracked artifact and a passing uncommitted worktree
 	// are neither a trusted result nor observations of the specified commit.
-	if err := os.WriteFile(filepath.Join(repo, "dist", "output"), []byte("approved"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "dist", "output"), []byte("approved"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	first, err := Run(ctx, repo, dir, c, r)
@@ -94,7 +95,7 @@ func TestSealedCommitRetryAndCAS(t *testing.T) {
 		t.Fatal("first failure lost after capacity stop", e)
 	}
 	// An altered CAS file cannot authenticate a prior receipt or a new pass.
-	if err := os.WriteFile(filepath.Join(dir, "blobs", c.Conditions[0].SHA256), []byte("changed"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "blobs", c.Conditions[0].SHA256), []byte("changed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if got, e := Run(ctx, repo, dir, c, second.Manifest.Request); e == nil || got.Status != Blocked {
@@ -120,10 +121,10 @@ func TestEmptyUnsafeAndUnsupportedNeverPass(t *testing.T) {
 	if err := os.Symlink("output", filepath.Join(repo, "dist", "link")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "dist", "empty"), nil, 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "dist", "empty"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo, "dist", "large"), make([]byte, maxBlob+1), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo, "dist", "large"), make([]byte, maxBlob+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	localGit(t, repo, "add", "--", "dist")
@@ -173,7 +174,7 @@ func TestContractIdentityAndDedicatedDirectory(t *testing.T) {
 		t.Fatal("duplicate accepted")
 	}
 	c.Conditions = c.Conditions[:1]
-	if e = os.WriteFile(filepath.Join(dir, "unrelated"), []byte("protected"), 0600); e != nil {
+	if e = os.WriteFile(filepath.Join(dir, "unrelated"), []byte("protected"), 0o600); e != nil {
 		t.Fatal(e)
 	}
 	got, e := Run(context.Background(), repo, dir, c, r)

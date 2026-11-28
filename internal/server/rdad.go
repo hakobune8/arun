@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -31,6 +33,7 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
+//nolint:gocritic // The long-lived authorization callback must retain the installed config snapshot.
 func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	if err := cfg.checkVerifier(); err != nil {
 		return nil, err
@@ -39,11 +42,11 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	artifacts := filepath.Join(cfg.Directory, "evidence")
 	engines := filepath.Join(cfg.Directory, "native")
 	for _, dir := range []string{store, artifacts, engines, filepath.Join(cfg.Directory, "proposals")} {
-		if err := os.MkdirAll(dir, 0700); err != nil {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return nil, err
 		}
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if err != nil || !info.IsDir() || !protectedfs.Private(dir, info) {
 			return nil, errors.New("RDAD storage path is not a private directory")
 		}
 	}
@@ -62,7 +65,7 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 			return result, nil
 		}
 	}
-	c, err := rdad.Open(store, cfg.Plan, adapter.Build, check)
+	c, err := rdad.Open(store, &cfg.Plan, adapter.Build, check)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +96,8 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 			if revision == 0 {
 				revision = a.Number
 			}
-			for _, pkg := range cfg.Plan.Packages {
+			for i := range cfg.Plan.Packages {
+				pkg := &cfg.Plan.Packages[i]
 				if pkg.ID == wp && revision >= 1 && revision <= len(pkg.Attempts) && pkg.Attempts[revision-1].Meter == "files" {
 					units = h.ChangedFiles
 				}
@@ -183,7 +187,7 @@ func (m codexMailbox) path(subdir, name string) (string, error) {
 	}
 	for _, p := range []string{m.directory, dir} {
 		info, err := os.Lstat(p)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		if err != nil || !info.IsDir() || !protectedfs.Private(p, info) {
 			return "", errors.New("registered exchange directory unavailable or not private")
 		}
 	}
@@ -203,7 +207,7 @@ func readWorkerRecord(path string, limit int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > limit {
+	if !info.Mode().IsRegular() || !protectedfs.WriteProtected(path, info) || info.Size() > limit {
 		return nil, errors.New("invalid worker record")
 	}
 	f, err := os.Open(path)
@@ -222,6 +226,7 @@ func readWorkerRecord(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
+//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
 func (m codexMailbox) Check(wp rdad.Package, contract verify.Contract) error {
 	if slices.Contains(wp.Capabilities, codexbridge.UpstreamMeter) && !slices.Contains(wp.Capabilities, "meter:tokens") {
 		return errors.New("upstream Codex worker requires a token reservation")
@@ -270,6 +275,8 @@ func (m codexMailbox) Check(wp rdad.Package, contract verify.Contract) error {
 
 // Publish the complete envelope once. A concurrent replay may observe the
 // same bytes, but can never replace a job already visible to the broker.
+//
+//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
 func (m codexMailbox) Start(ctx context.Context, job rdad.Dispatch) error {
 	if job.Engine != m.engineName() {
 		return errors.New("worker exchange engine differs from job")
@@ -311,26 +318,19 @@ func (m codexMailbox) Start(ctx context.Context, job rdad.Dispatch) error {
 	if err != nil {
 		return err
 	}
-	if err = m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
+	if err := m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
 		return err
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !time.Now().Before(job.Expires) {
 		return errors.New("registered dispatch grant expired")
 	}
-	if err = os.Link(tmp.Name(), dest); errors.Is(err, os.ErrExist) {
+	if err = protectedfs.Publish(tmp.Name(), dest); errors.Is(err, os.ErrExist) {
 		return checkExisting()
-	} else if err != nil {
-		return err
 	}
-	f, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	return f.Sync()
+	return err
 }
 
 const maxDispatchBytes = 16 << 20
@@ -345,18 +345,19 @@ func (m codexMailbox) checkCandidate(ctx context.Context, req native.Request, ca
 		return 0, errors.New("invalid registered candidate SHA")
 	}
 	git := func(limit int, args ...string) ([]byte, error) {
+		// #nosec G204 -- Git operations are fixed here; object IDs are checked and worker paths come from the owner grant.
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir", m.gitDir}, args...)...)
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
 		out, err := cmd.StdoutPipe()
 		if err != nil {
 			return nil, err
 		}
-		if err = cmd.Start(); err != nil {
+		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
 		buf, readErr := io.ReadAll(io.LimitReader(out, int64(limit)+1))
 		out.Close()
-		if err = errors.Join(readErr, cmd.Wait()); err != nil {
+		if err := errors.Join(readErr, cmd.Wait()); err != nil {
 			return nil, err
 		}
 		if len(buf) > limit {
@@ -392,6 +393,7 @@ func (m codexMailbox) checkCandidate(ctx context.Context, req native.Request, ca
 	return int64(bytes.Count(paths, []byte{0})), nil
 }
 
+//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
 func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (rdad.WorkerObservation, error) {
 	obs := rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}
 	if err := ctx.Err(); err != nil {
@@ -410,7 +412,7 @@ func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (r
 		return obs, errors.New("registered dispatch differs from saved attempt")
 	}
 	if m.lifecycle != nil && m.CheckProcessFence(a.ID) != nil {
-		return m.lifecycle.Observe(ctx, m.directory, job, jobBytes, a.State == "cancel_requested")
+		return m.lifecycle.Observe(ctx, m.directory, &job, jobBytes, a.State == "cancel_requested")
 	}
 	path, err := m.path("results", a.ID+".json")
 	if err != nil {
@@ -419,7 +421,7 @@ func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (r
 	data, err := readWorkerRecord(path, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
 		if m.lifecycle != nil {
-			return m.lifecycle.Observe(ctx, m.directory, job, jobBytes, a.State == "cancel_requested")
+			return m.lifecycle.Observe(ctx, m.directory, &job, jobBytes, a.State == "cancel_requested")
 		}
 		return obs, nil
 	}
@@ -454,7 +456,7 @@ func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (r
 			return obs, err
 		}
 		if m.engineName() == "native" {
-			if err := codexbridge.CheckNativeMeasurement(m.directory, job, receipt.JobSHA256, receipt.MeasurementSHA256); err != nil {
+			if err := codexbridge.CheckNativeMeasurement(m.directory, &job, receipt.JobSHA256, receipt.MeasurementSHA256); err != nil {
 				return obs, err
 			}
 			want := job.Reserved
@@ -462,7 +464,7 @@ func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (r
 				want = files
 			}
 			if files == 0 || *receipt.Units != want {
-				return obs, errors.New("Native receipt differs from measured changes or reservation")
+				return obs, errors.New("registered Native receipt differs from measured changes or reservation")
 			}
 		}
 	}
@@ -481,7 +483,7 @@ func CodexReceiver(grantPath, worker, version, cliSHA string) (codexbridge.Recei
 		return codexbridge.Receiver{}, err
 	}
 	if cfg.CodexDirectory == "" {
-		return codexbridge.Receiver{}, errors.New("Codex exchange unavailable")
+		return codexbridge.Receiver{}, errors.New("registered Codex exchange unavailable")
 	}
 	s := &Server{rdadPath: grantPath}
 	c, err := s.rdadController(cfg)
@@ -503,7 +505,7 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 		return codexbridge.Receiver{}, err
 	}
 	if cfg.NativeDirectory == "" {
-		return codexbridge.Receiver{}, errors.New("Native exchange unavailable")
+		return codexbridge.Receiver{}, errors.New("registered Native exchange unavailable")
 	}
 	m := codexMailbox{directory: cfg.NativeDirectory, engine: "native"}
 	path, err := m.path("", "worker.json")
@@ -516,7 +518,7 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	}
 	var r codexRegistration
 	if json.Unmarshal(raw, &r) != nil || r.Engine != "native" || r.Worker != worker || !isWorkerDigest(binarySHA) || binarySHA != r.BinarySHA256 {
-		return codexbridge.Receiver{}, errors.New("Native worker identity or binary pin differs")
+		return codexbridge.Receiver{}, errors.New("registered Native worker identity or binary pin differs")
 	}
 	c, err := (&Server{rdadPath: grantPath}).rdadController(cfg)
 	if err != nil {
@@ -530,7 +532,7 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	return codexbridge.Receiver{Fence: fence, Engine: "native", Exchange: cfg.NativeDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLISHA256: binarySHA, Authorize: func(ctx context.Context, job rdad.Dispatch) error {
 		current, err := readWorkerRecord(path, 64<<10)
 		if err != nil || !bytes.Equal(raw, current) {
-			return errors.New("Native registration changed before dispatch")
+			return errors.New("registered Native identity changed before dispatch")
 		}
 		return c.CheckDispatch(ctx, job)
 	}}, nil
@@ -538,7 +540,7 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 
 // Only an unopened phase may initialize its native handle store. After a restart
 // an unreadable store leaves outstanding work indeterminate.
-func startRDAD(ctx context.Context, cfg rdadConfig, c *rdad.Controller, key string) (*rdad.State, error) {
+func startRDAD(ctx context.Context, cfg *rdadConfig, c *rdad.Controller, key string) (*rdad.State, error) {
 	if _, err := c.Snapshot(); errors.Is(err, rdad.ErrNotStarted) {
 		if cfg.Plan.Revoked || !time.Now().Before(cfg.Plan.Expires) {
 			return nil, rdad.ErrForbidden
@@ -563,7 +565,7 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 	go func() {
 		_, err := c.Snapshot()
 		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
-			_, err = startRDAD(ctx, cfg, c, cfg.StartKey)
+			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
 		} else {
 			_, err = c.Pump(ctx)
 		}
@@ -693,7 +695,7 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	switch path {
 	case "overview":
 		var overview rdadOverview
-		overview, err = rdadOverviewFor(r.Context(), c, cfg.Plan, user.Login)
+		overview, err = rdadOverviewFor(r.Context(), c, &cfg.Plan, user.Login)
 		if err == nil {
 			_ = json.NewEncoder(w).Encode(overview)
 			return
@@ -701,7 +703,7 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	case "state":
 		state, err = c.View(r.Context(), user.Login)
 		if err == nil {
-			_ = json.NewEncoder(w).Encode(comparisonState{state, browserComparisons(s.rdadPath, cfg, state)})
+			_ = json.NewEncoder(w).Encode(comparisonState{state, browserComparisons(s.rdadPath, &cfg, state)})
 			return
 		}
 	case "decide":
@@ -773,7 +775,7 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		}
 		switch path {
 		case "start":
-			state, err = startRDAD(s.rdadContext, cfg, c, body.Key)
+			state, err = startRDAD(s.rdadContext, &cfg, c, body.Key)
 		case "publish":
 			state, err = c.Publish(s.rdadContext, body.Key, body.WP)
 		case "retry":

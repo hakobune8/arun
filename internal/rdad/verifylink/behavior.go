@@ -15,9 +15,9 @@ import (
 
 // ReadBehaviorReport reads only the retained, signed receipt. Displaying a result
 // must never start another verification, including on a cache miss.
-func (c Client) ReadBehaviorReport(contract verify.Contract, req verify.Request, manifest, verifier, diagnostic string) (verify.BehaviorReport, error) {
+func (c *Client) ReadBehaviorReport(contract verify.Contract, req verify.Request, manifest, verifier, diagnostic string) (verify.BehaviorReport, error) {
 	var zero verify.BehaviorReport
-	j := Job{Version: Version, Request: req, Contract: contract}
+	j := &Job{Version: Version, Request: req, Contract: contract}
 	dir, err := c.location(j)
 	if err != nil {
 		return zero, err

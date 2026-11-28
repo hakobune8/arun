@@ -25,7 +25,7 @@ func installIndependentFixture(t *testing.T, cfg *rdadConfig, engine string) {
 	t.Helper()
 	root := os.Getenv("ARUN_TEST_VERIFY_LINK")
 	control := filepath.Join(os.Getenv("ARUN_TEST_VERIFIER_PROOF"), engine)
-	if err := os.MkdirAll(control, 0700); err != nil {
+	if err := os.MkdirAll(control, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := os.ReadFile(filepath.Join(root, "pod.json"))
@@ -72,7 +72,7 @@ func setDelivery(t *testing.T, control, mode string) {
 	}
 }
 
-func exerciseIndependentDeliveries(t *testing.T, cfg rdadConfig, c *rdad.Controller, engine string) {
+func exerciseIndependentDeliveries(t *testing.T, cfg *rdadConfig, c *rdad.Controller, engine string) {
 	t.Helper()
 	control := cfg.IndependentVerifier.Args[2]
 	var previous rdad.Attempt
@@ -159,7 +159,7 @@ func TestRDADIndependentNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	startRecoveryServer(t, path)
-	exerciseIndependentDeliveries(t, cfg, c, "native")
+	exerciseIndependentDeliveries(t, &cfg, c, "native")
 }
 
 func TestRDADVerifierPinRequired(t *testing.T) {
@@ -169,7 +169,7 @@ func TestRDADVerifierPinRequired(t *testing.T) {
 	if cfg.checkVerifier() == nil {
 		t.Fatal("missing installation accepted")
 	}
-	cfg.IndependentVerifier = &verifylink.Config{Executable: "/opt/operator/verify", TargetOS: "linux", PublicKey: key}
+	cfg.IndependentVerifier = &verifylink.Config{Executable: filepath.Join(t.TempDir(), "verify"), TargetOS: "linux", PublicKey: key}
 	cfg.Plan.Packages[0].Contract.TargetOS = "linux"
 	if err := cfg.checkVerifier(); err != nil {
 		t.Fatal(err)

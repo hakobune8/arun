@@ -10,6 +10,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/publish"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -21,18 +22,18 @@ func TestDriveRecoversSupersededLeaseAndTerminalMeterAfterRestart(t *testing.T) 
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			dir := filepath.Join(t.TempDir(), "phase")
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 			p := lifecyclePlan()
 			p.Budget = 14
 			p.Packages[0].Attempts = append([]Revision(nil), p.Packages[0].Attempts...)
 			p.Packages[0].Attempts[0].Meter = "files"
-			lost := fixtureController(t, dir, p, func(context.Context, native.Request) (string, error) { return "", errors.New("acceptance reply lost") }, passVerify)
+			lost := fixtureController(t, dir, &p, func(context.Context, native.Request) (string, error) { return "", errors.New("acceptance reply lost") }, passVerify)
 			st, err := lost.Start(ctx, "start")
 			if err != nil {
 				t.Fatal(err)
 			}
 			firstID := st.Work["first"].Attempts[0].ID
-			admin := fixtureController(t, dir, p, fixtureBuild, passVerify)
+			admin := fixtureController(t, dir, &p, fixtureBuild, passVerify)
 			st, err = admin.Reassign(ctx, "replace", "first", firstID, 1, "worker lost")
 			if err != nil {
 				t.Fatal(err)
@@ -42,7 +43,7 @@ func TestDriveRecoversSupersededLeaseAndTerminalMeterAfterRestart(t *testing.T) 
 				t.Fatalf("unexpected interrupted state: %+v, %+v", w, st.Work["second"])
 			}
 			builds := 0
-			reboot := fixtureController(t, dir, p, func(ctx context.Context, r native.Request) (string, error) { builds++; return fixtureBuild(ctx, r) }, passVerify)
+			reboot := fixtureController(t, dir, &p, func(ctx context.Context, r native.Request) (string, error) { builds++; return fixtureBuild(ctx, r) }, passVerify)
 			reboot.CurrentPlan = func() (Plan, error) { live := p; live.Revoked = revoked; return live, nil }
 			polls := 0
 			reboot.Reconcile = func(ctx context.Context, wp string, a Attempt) (WorkerObservation, error) {
@@ -114,10 +115,10 @@ func TestDriveReconcilesAncestorPublicationBeforeWork(t *testing.T) {
 			p := lifecyclePlan()
 			g := PublicationGrant{Remote: "fixture.git", Ref: "refs/heads/test", ExpectedOld: publish.Absent}
 			p.Packages[0].Publication = &g
-			dir := filepath.Join(t.TempDir(), "phase")
+			dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 			interrupted, stop := context.WithCancel(context.Background())
 			defer stop()
-			c := fixtureController(t, dir, p, fixtureBuild, func(_ context.Context, contract verify.Contract, r verify.Request) (verify.Result, error) {
+			c := fixtureController(t, dir, &p, fixtureBuild, func(_ context.Context, contract verify.Contract, r verify.Request) (verify.Result, error) {
 				stop()
 				return fixtureReceipt(contract, r, true), nil
 			})
@@ -133,7 +134,7 @@ func TestDriveReconcilesAncestorPublicationBeforeWork(t *testing.T) {
 				t.Fatalf("bad publication window: %+v %v", st, err)
 			}
 			builds := 0
-			reboot := fixtureController(t, dir, p, func(ctx context.Context, r native.Request) (string, error) { builds++; return fixtureBuild(ctx, r) }, passVerify)
+			reboot := fixtureController(t, dir, &p, func(ctx context.Context, r native.Request) (string, error) { builds++; return fixtureBuild(ctx, r) }, passVerify)
 			reboot.Publisher = r
 			if err = reboot.DriveGranted(ctx); err != nil {
 				t.Fatal(err)
@@ -189,9 +190,9 @@ func TestDriveReconcilesAncestorPublicationBeforeWork(t *testing.T) {
 
 func TestRevokedDriveConfirmsIssuedCancellation(t *testing.T) {
 	p := lifecyclePlan()
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	ctx := context.Background()
-	c := fixtureController(t, dir, p, func(context.Context, native.Request) (string, error) { return "", errors.New("handle unknown") }, passVerify)
+	c := fixtureController(t, dir, &p, func(context.Context, native.Request) (string, error) { return "", errors.New("handle unknown") }, passVerify)
 	st, err := c.Start(ctx, "start")
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +203,7 @@ func TestRevokedDriveConfirmsIssuedCancellation(t *testing.T) {
 		t.Fatal("unconfirmed cancellation lost")
 	}
 	p.Revoked = true
-	reboot := fixtureController(t, dir, p, func(context.Context, native.Request) (string, error) { t.Fatal("revoked driver built"); return "", nil }, passVerify)
+	reboot := fixtureController(t, dir, &p, func(context.Context, native.Request) (string, error) { t.Fatal("revoked driver built"); return "", nil }, passVerify)
 	reboot.Reconcile = func(context.Context, string, Attempt) (WorkerObservation, error) {
 		return WorkerObservation{ExecutionID: a.ID, Generation: a.Generation, Terminal: true}, nil
 	}

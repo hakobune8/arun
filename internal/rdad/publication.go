@@ -54,9 +54,9 @@ func publicationView(records map[string]*Publication, owner string) map[string]*
 	view := maps.Clone(records)
 	for key, record := range records {
 		if record != nil && record.Status == "conflict" && record.Recovery == nil {
-			copy := *record
-			copy.Recovery = conflictRecovery(owner)
-			view[key] = &copy
+			projected := *record
+			projected.Recovery = conflictRecovery(owner)
+			view[key] = &projected
 		}
 	}
 	return view
@@ -122,7 +122,7 @@ func (c *Controller) Publish(ctx context.Context, key, wpID string) (*State, err
 	if ref.SHA != p.ExpectedOld || p.ExpectedOld == p.CandidateSHA {
 		return st, c.publicationResult(st, w, key, "conflict", ref.SHA, "remote does not match a distinct expected starting point", ErrConflict)
 	}
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, err
 	}
 	return st, c.finishPublication(ctx, st, w, key, lock)
@@ -251,7 +251,8 @@ func (c *Controller) observePublicationsLocked(ctx context.Context, st *State) e
 }
 
 func (c *Controller) reconcilePublicationsLocked(ctx context.Context, st *State, lock *os.File) error {
-	for _, spec := range c.plan.Packages {
+	for i := range c.plan.Packages {
+		spec := &c.plan.Packages[i]
 		w := st.Work[spec.ID]
 		var keys []string
 		for k, p := range w.Publications {

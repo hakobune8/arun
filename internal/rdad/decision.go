@@ -13,8 +13,8 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
-func (c *Controller) deny(st *State, r *GateRequest, actor string, in Answer, reason string, err error) (*State, error) {
-	key, _ := targetKey(in.Target)
+func (c *Controller) deny(st *State, r *GateRequest, actor string, in *Answer, reason string, err error) (*State, error) {
+	key, _ := in.Target.key()
 	// An identical denial is one incident, including duplicate browser delivery.
 	for i := len(st.Events) - 1; i >= 0; i-- {
 		e := st.Events[i]
@@ -51,13 +51,13 @@ func (c *Controller) gateWriter(ctx context.Context) (*os.File, error) {
 	}
 }
 
-func (c *Controller) Decide(ctx context.Context, actor string, answer Answer) (*State, error) {
+func (c *Controller) Decide(ctx context.Context, actor string, answer Answer) (*State, error) { //nolint:gocritic // Snapshot the submitted answer before waiting on the writer lease.
 	return c.DecideBefore(ctx, actor, answer, time.Time{})
 }
 
 // DecideBefore applies a session deadline only to the human decision. Subsequent
 // authorized work runs under the existing phase grant and server lifecycle.
-func (c *Controller) DecideBefore(ctx context.Context, actor string, answer Answer, sessionExpires time.Time) (*State, error) {
+func (c *Controller) DecideBefore(ctx context.Context, actor string, answer Answer, sessionExpires time.Time) (*State, error) { //nolint:gocritic // Snapshot the submitted answer before waiting on the writer lease.
 	decisionCtx := ctx
 	if !sessionExpires.IsZero() {
 		if !time.Now().Before(sessionExpires) {
@@ -86,7 +86,7 @@ func (c *Controller) DecideBefore(ctx context.Context, actor string, answer Answ
 	}
 	// The effect is committed before scheduling dependent work. A crash between
 	// these steps is repaired by the ordinary startup Pump.
-	st, advance, err := c.decideLocked(decisionCtx, actor, answer)
+	st, advance, err := c.decideLocked(decisionCtx, actor, &answer)
 	lock.Close()
 	if errors.Is(err, context.DeadlineExceeded) {
 		return nil, ErrForbidden
@@ -104,7 +104,7 @@ func (c *Controller) DecideBefore(ctx context.Context, actor string, answer Answ
 	return st, nil
 }
 
-func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) (*State, bool, error) {
+func (c *Controller) decideLocked(ctx context.Context, actor string, in *Answer) (*State, bool, error) {
 	st, err := c.snapshot()
 	if err != nil {
 		return nil, false, err
@@ -114,12 +114,12 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) 
 		return nil, false, err
 	}
 	now := time.Now().UTC()
-	changed, err := c.materialize(st, grant, now)
+	changed, err := c.materialize(st, &grant, now)
 	if err != nil {
 		return nil, false, err
 	}
 	if changed {
-		if err = c.save(st); err != nil {
+		if err := c.save(st); err != nil {
 			return nil, false, err
 		}
 	}
@@ -131,17 +131,17 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) 
 		_, e := c.deny(st, r, actor, in, reason, kind)
 		return nil, false, e
 	}
-	if !actorAllowed(grant, actor, r.WP, "view", now) {
+	if !grant.actorAllowed(actor, r.WP, "view", now) {
 		return refuse("actor cannot view this request", ErrForbidden)
 	}
-	actual, keyErr := targetKey(in.Target)
-	want, _ := targetKey(r.Target)
+	actual, keyErr := in.Target.key()
+	want, _ := r.Target.key()
 	if keyErr != nil || actual != want {
 		return refuse("answer target differs from the issued target", ErrConflict)
 	}
 	if d := r.Decision; d != nil {
 		if strings.EqualFold(actor, d.Actor) && d.Action == in.Action && d.Reason == in.Reason {
-			result, e := c.projected(st, grant, actor, now)
+			result, e := c.projected(st, &grant, actor, now)
 			return result, false, e
 		}
 		return refuse("request already has a different decision", ErrConflict)
@@ -152,18 +152,18 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) 
 	}
 	permitted := func(p Plan, t time.Time) bool {
 		return !p.Revoked && t.Before(r.Expires) && t.Before(p.Expires) &&
-			slices.Contains(p.Operations, "decide") && actorAllowed(p, actor, r.WP, "decide", t)
+			slices.Contains(p.Operations, "decide") && p.actorAllowed(actor, r.WP, "decide", t)
 	}
 	if !permitted(grant, now) {
 		return refuse("decision authority unavailable or expired", ErrForbidden)
 	}
 	spec := c.spec(r.WP)
-	contract := currentContract(*spec, w)
+	contract := currentContract(spec, w)
 	target, source, err := acceptanceTarget(contract, w)
 	if err != nil {
 		return refuse("verified target is unavailable", ErrConflict)
 	}
-	key, _ := targetKey(target)
+	key, _ := target.key()
 	if key != want {
 		return refuse("verified target has changed", ErrConflict)
 	}
@@ -177,7 +177,7 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) 
 	if err != nil || !permitted(grant, now) {
 		return refuse("authority changed before decision commit", ErrForbidden)
 	}
-	if err = ctx.Err(); err != nil {
+	if err := ctx.Err(); err != nil {
 		return nil, false, err
 	}
 	r.Decision = &Decision{Action: in.Action, Actor: actor, Reason: in.Reason, At: now}
@@ -195,10 +195,10 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in Answer) 
 	w.Reason = in.Reason
 	gateEvent(st, r, actor, "gate_decided", r.State, in.Reason)
 	st.Events[len(st.Events)-1].Decision = in.Action
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, false, err
 	}
-	out, err := c.projected(st, grant, actor, now)
+	out, err := c.projected(st, &grant, actor, now)
 	return out, in.Action == "approve", err
 }
 
@@ -229,7 +229,7 @@ func (c *Controller) CancelGate(ctx context.Context, actor, id string) (*State, 
 		return nil, ErrInvalid
 	}
 	if r.State == "canceled" {
-		return c.projected(st, grant, actor, time.Now())
+		return c.projected(st, &grant, actor, time.Now())
 	}
 	if r.State != "pending" || st.Work[r.WP].RequestID != r.ID {
 		return nil, ErrConflict
@@ -237,10 +237,10 @@ func (c *Controller) CancelGate(ctx context.Context, actor, id string) (*State, 
 	r.State = "canceled"
 	block(st, st.Work[r.WP], "owner canceled the gate")
 	gateEvent(st, r, actor, "gate_canceled", "canceled", "owner canceled the gate")
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, err
 	}
-	return c.projected(st, grant, actor, time.Now())
+	return c.projected(st, &grant, actor, time.Now())
 }
 
 // Reverify creates a new observation of the identical commit. Its operation ID
@@ -307,20 +307,20 @@ func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evide
 	if !recoverable {
 		nextIndex = min(nextIndex+1, len(wp.RecheckContracts))
 	}
-	contract := contractAt(*wp, nextIndex)
+	contract := contractAt(wp, nextIndex)
 	var result verify.Result
 	var checkErr error
-	if contract.TargetOS != c.hostOS && !(c.IndependentVerifierKey != "" && contract.TargetOS == c.IndependentVerifierOS) {
+	if contract.TargetOS != c.hostOS && (c.IndependentVerifierKey == "" || contract.TargetOS != c.IndependentVerifierOS) {
 		result.Status = verify.Blocked
 		result.Reason = "no worker for required OS " + contract.TargetOS
 		checkErr = errors.New(result.Reason)
 	} else {
 		originalState, requestID := w.State, w.RequestID
-		w, a, result, checkErr, err = c.verifyWithSeat(ctx, tx, st, *wp, w, a, contract, req)
+		w, a, result, checkErr, err = c.verifyWithSeat(ctx, tx, st, wp, w, a, contract, req)
 		if err != nil {
 			return nil, err
 		}
-		if needsBrowser(*wp) && errors.Is(checkErr, ErrVerifierPending) {
+		if wp.needsBrowser() && errors.Is(checkErr, ErrVerifierPending) {
 			// The same operation key can collect the receipt; keep the seat.
 			return st, checkErr
 		}
@@ -330,7 +330,7 @@ func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evide
 			// it must not replace the active receipt or reactivate a canceled gate.
 			st.Operations[key] = Operation{SpecSHA256: fprint, Handle: req.AttemptID}
 			st.event("verifier", wpID, "late_reverification", result.ManifestSHA256)
-			if err = c.save(st); err != nil {
+			if err := c.save(st); err != nil {
 				return nil, err
 			}
 			return st, ErrConflict
@@ -344,27 +344,27 @@ func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evide
 	switch {
 	case c.authority("reverify", "verify") != "":
 		block(st, w, "verification authority ended")
-	case checkErr != nil || !completeReceipt(contract, req, result):
+	case checkErr != nil || !completeReceipt(contract, req, &result):
 		block(st, w, "repeat verification evidence unavailable")
 	case result.Status == "Fail":
 		w.State = "failed"
 		w.Reason = result.Reason
 		enforceIteration(st, w)
-	case HumanGateRequired(c.plan, wpID):
+	case HumanGateRequired(&c.plan, wpID):
 		w.State = "awaiting_acceptance"
 		w.Reason = ""
 		target, _, e := acceptanceTarget(contract, w)
 		if e != nil {
 			return nil, e
 		}
-		if _, e = c.issueGate(st, w, target); e != nil {
+		if _, e = c.issueGate(st, w, &target); e != nil {
 			return nil, e
 		}
 	default:
 		w.State = "verified"
 		w.Reason = ""
 	}
-	if err = c.save(st); err != nil {
+	if err := c.save(st); err != nil {
 		return nil, err
 	}
 	return st, nil

@@ -1,6 +1,8 @@
 package native
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -31,16 +33,16 @@ type handleRecord struct {
 	Candidate string `json:"candidate,omitempty"`
 }
 
-func handleRefs(id string) (string, string) {
+func handleRefs(id string) (handle, execution string) {
 	sum := sha256.Sum256([]byte(id))
 	key := hex.EncodeToString(sum[:])
 	return "refs/rdad/handles/" + key, "refs/rdad/executions/" + key
 }
 
-func recordFor(req Request) handleRecord {
+func recordFor(req Request) *handleRecord {
 	data, _ := json.Marshal(req)
 	sum := sha256.Sum256(data)
-	return handleRecord{ID: req.ExecutionID, Binding: hex.EncodeToString(sum[:]), Base: req.BaseSHA, Attempt: req.Attempt, State: "accepted"}
+	return &handleRecord{ID: req.ExecutionID, Binding: hex.EncodeToString(sum[:]), Base: req.BaseSHA, Attempt: req.Attempt, State: "accepted"}
 }
 
 // Prepare initializes the dedicated store before accepting the first phase. An
@@ -49,14 +51,14 @@ func (a Adapter) Prepare(ctx context.Context) error {
 	if !filepath.IsAbs(a.StoreDir) {
 		return errors.New("absolute native store required")
 	}
-	if err := os.MkdirAll(a.StoreDir, 0700); err != nil {
+	if err := os.MkdirAll(a.StoreDir, 0o700); err != nil {
 		return err
 	}
 	info, err := os.Lstat(a.StoreDir)
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+	if !info.IsDir() || !protectedfs.Private(a.StoreDir, info) {
 		return errors.New("native store must be a private directory")
 	}
 	_, err = os.Lstat(a.GitDir())
@@ -79,7 +81,7 @@ func (a Adapter) healthy(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !f.IsDir() || path == a.StoreDir && f.Mode().Perm()&0077 != 0 {
+		if !f.IsDir() || path == a.StoreDir && !protectedfs.Private(path, f) {
 			return errors.New("invalid native store")
 		}
 	}
@@ -136,7 +138,7 @@ func (a Adapter) readHandle(ctx context.Context, id string) (handleRecord, strin
 	return h, oid, nil
 }
 
-func (a Adapter) handleBlob(ctx context.Context, h handleRecord) (string, error) {
+func (a Adapter) handleBlob(ctx context.Context, h *handleRecord) (string, error) {
 	raw, _ := json.Marshal(h)
 	blob, err := a.git(ctx, "", bytes.NewReader(raw), "-c", "core.fsync=loose-object,reference", "hash-object", "-w", "--stdin")
 	if err != nil {
@@ -149,7 +151,7 @@ func (a Adapter) handleBlob(ctx context.Context, h handleRecord) (string, error)
 	return oid, nil
 }
 
-func (a Adapter) saveHandle(ctx context.Context, h handleRecord, old string) (string, error) {
+func (a Adapter) saveHandle(ctx context.Context, h *handleRecord, old string) (string, error) {
 	ref, _ := handleRefs(h.ID)
 	oid, err := a.handleBlob(ctx, h)
 	if err != nil {
@@ -163,9 +165,10 @@ func (a Adapter) saveHandle(ctx context.Context, h handleRecord, old string) (st
 }
 
 // Bind the completed handle and its candidate in a single Git reference transaction.
-func (a Adapter) completeHandle(ctx context.Context, h handleRecord, started, commit string) error {
-	h.State, h.Candidate = "stopped", commit
-	done, err := a.handleBlob(ctx, h)
+func (a Adapter) completeHandle(ctx context.Context, h *handleRecord, started, commit string) error {
+	completed := *h
+	completed.State, completed.Candidate = "stopped", commit
+	done, err := a.handleBlob(ctx, &completed)
 	if err != nil {
 		return err
 	}
@@ -175,7 +178,7 @@ func (a Adapter) completeHandle(ctx context.Context, h handleRecord, started, co
 	return err
 }
 
-func (a Adapter) acceptHandle(ctx context.Context, want handleRecord) (handleRecord, string, error) {
+func (a Adapter) acceptHandle(ctx context.Context, want *handleRecord) (handleRecord, string, error) {
 	h, oid, err := a.readHandle(ctx, want.ID)
 	if err != nil {
 		return h, oid, err
@@ -183,7 +186,7 @@ func (a Adapter) acceptHandle(ctx context.Context, want handleRecord) (handleRec
 	if oid == "" {
 		oid, err = a.saveHandle(ctx, want, "")
 		if err == nil {
-			return want, oid, nil
+			return *want, oid, nil
 		}
 		// A concurrent duplicate may have created the exact same binding.
 		h, oid, err = a.readHandle(ctx, want.ID)
@@ -197,7 +200,7 @@ func (a Adapter) acceptHandle(ctx context.Context, want handleRecord) (handleRec
 	return h, oid, nil
 }
 
-func (a Adapter) inspect(ctx context.Context, h handleRecord) (Observation, error) {
+func (a Adapter) inspect(ctx context.Context, h *handleRecord) (Observation, error) {
 	out := Observation{Accepted: true, Started: h.State != "accepted", Terminal: h.State == "stopped"}
 	_, ref := handleRefs(h.ID)
 	sha, err := a.readRef(ctx, ref)
@@ -253,5 +256,5 @@ func (a Adapter) ObserveHandle(ctx context.Context, id string) (Observation, err
 		}
 		return Observation{}, nil
 	}
-	return a.inspect(ctx, h)
+	return a.inspect(ctx, &h)
 }

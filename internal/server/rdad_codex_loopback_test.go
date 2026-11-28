@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -82,8 +83,13 @@ func TestRDADDispatchPinnedCodexLoopback(t *testing.T) {
 		}
 		defer func() {
 			if cmd.ProcessState == nil {
-				cmd.Process.Kill()
-				cmd.Wait()
+				if killErr := cmd.Process.Kill(); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
+					t.Errorf("terminate fixture receiver: %v", killErr)
+				}
+				var exitErr *exec.ExitError
+				if waitErr := cmd.Wait(); waitErr != nil && !errors.As(waitErr, &exitErr) {
+					t.Errorf("reap fixture receiver: %v", waitErr)
+				}
 			}
 		}()
 		var receipt codexbridge.Receipt
@@ -159,18 +165,19 @@ func TestRDADDispatchPinnedCodexLoopback(t *testing.T) {
 	if _, err = mailbox.Observe(context.Background(), recoveryWP, attempt); err == nil {
 		t.Fatal("tampered usage accepted")
 	}
-	if err = os.WriteFile(resultPath, saved, 0600); err != nil {
+	if err = os.WriteFile(resultPath, saved, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	startRecoveryServer(t, path)
 	if cfg.IndependentVerifier != nil {
-		exerciseIndependentDeliveries(t, cfg, c, "codex")
+		exerciseIndependentDeliveries(t, &cfg, c, "codex")
 	}
 	st := waitForDispatchState(t, c, func(s *rdad.State) bool { return len(s.Requests) == 1 })
 	a := st.Work[recoveryWP].Attempts
 	if len(a) != 1 || a[0].CandidateSHA != receipt.Candidate || a[0].Verification == nil || a[0].Verification.Status != verify.Pass || st.Ledger.Reserved != 0 || st.Ledger.Spent != 135 {
 		t.Fatal("verified candidate, gate or ledger differs from the transport")
 	}
+	// #nosec G204 -- the receiver candidate is the independently verified SHA above.
 	blob, err := exec.Command("git", "--git-dir", git.GitDir(), "show", receipt.Candidate+":result.txt").Output()
 	if err != nil || !bytes.Equal(blob, expected) {
 		t.Fatal("verified Git blob differs from CLI edit")
@@ -179,9 +186,10 @@ func TestRDADDispatchPinnedCodexLoopback(t *testing.T) {
 		if !filepath.IsAbs(out) {
 			t.Fatal("evidence directory must be absolute")
 		}
-		if err := os.Mkdir(out, 0700); err != nil {
+		if err := os.Mkdir(out, 0o700); err != nil {
 			t.Fatal(err)
 		}
+		// #nosec G204 -- export a single fixture execution ref into the designated evidence directory.
 		bundle := exec.Command("git", "--git-dir", git.GitDir(), "bundle", "create", filepath.Join(out, "candidate.bundle"), "refs/arun/codex/"+attempt.ID)
 		if diag, err := bundle.CombinedOutput(); err != nil {
 			t.Fatalf("bundle: %v: %s", err, diag)
@@ -191,7 +199,7 @@ func TestRDADDispatchPinnedCodexLoopback(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err = os.WriteFile(filepath.Join(out, name), raw, 0600); err != nil {
+			if err = os.WriteFile(filepath.Join(out, name), raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
 		}

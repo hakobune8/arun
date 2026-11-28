@@ -82,10 +82,10 @@ func checkSupport(ctx context.Context) error {
 	scratch := filepath.Join(root, "scratch")
 	tree := filepath.Join(scratch, "files")
 	canary := filepath.Join(root, "protected")
-	if err := os.MkdirAll(tree, 0700); err != nil {
+	if err := os.MkdirAll(tree, 0o700); err != nil {
 		return err
 	}
-	if err := os.WriteFile(canary, []byte("protected\n"), 0600); err != nil {
+	if err := os.WriteFile(canary, []byte("protected\n"), 0o600); err != nil {
 		return err
 	}
 	return runWorker(ctx, scratch, tree, canary, nil)

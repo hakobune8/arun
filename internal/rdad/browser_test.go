@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -19,14 +20,14 @@ type browserTestAdapter struct {
 }
 
 func (*browserTestAdapter) Check(Package, verify.Contract) error { return nil }
-func (h *browserTestAdapter) Start(ctx context.Context, j Dispatch) error {
+func (h *browserTestAdapter) Start(ctx context.Context, j Dispatch) error { //nolint:gocritic // WorkerAdapter owns its dispatched job value.
 	if err := h.check(ctx, j); err != nil {
 		return err
 	}
 	h.jobs = append(h.jobs, j)
 	return nil
 }
-func (*browserTestAdapter) Observe(_ context.Context, _ string, a Attempt) (WorkerObservation, error) {
+func (*browserTestAdapter) Observe(_ context.Context, _ string, a Attempt) (WorkerObservation, error) { //nolint:gocritic // Match the WorkerAdapter observation callback.
 	return WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}, nil
 }
 
@@ -38,11 +39,11 @@ func TestBrowserLeaseAcrossRestartCancelAndVerifier(t *testing.T) {
 	for i := range p.Packages {
 		p.Packages[i].Capabilities = []string{"engine:codex", "browser:firefox"}
 	}
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	adapter := &browserTestAdapter{}
 	pendingVerify := true
 	reopen := func() *Controller {
-		c := fixtureController(t, dir, p, fixtureBuild, func(ctx context.Context, contract verify.Contract, r verify.Request) (verify.Result, error) {
+		c := fixtureController(t, dir, &p, fixtureBuild, func(ctx context.Context, contract verify.Contract, r verify.Request) (verify.Result, error) {
 			if pendingVerify {
 				return verify.Result{}, ErrVerifierPending
 			}
@@ -105,7 +106,7 @@ func TestBrowserLeaseAcrossRestartCancelAndVerifier(t *testing.T) {
 		t.Fatal("cancellation prematurely released seat")
 	}
 	if err = c.CheckDispatch(ctx, adapter.jobs[1]); !errors.Is(err, ErrConflict) {
-		t.Fatal("cancelled job reauthorized", err)
+		t.Fatal("canceled job reauthorized", err)
 	}
 	st, err = c.Observe(ctx, "second-stopped", "second", WorkerObservation{ExecutionID: second.ID, Generation: second.Generation, Terminal: true})
 	if err != nil {
@@ -115,7 +116,8 @@ func TestBrowserLeaseAcrossRestartCancelAndVerifier(t *testing.T) {
 		t.Fatal("browser release must be independent of missing metering")
 	}
 	var acquires, releases int
-	for _, e := range st.Events {
+	for i := range st.Events {
+		e := &st.Events[i]
 		switch e.Action {
 		case "browser_seat_acquired":
 			acquires++
@@ -134,10 +136,10 @@ func TestBrowserLeaseRecoversCanceledVerifierReadOnly(t *testing.T) {
 	p.Packages[0].Capabilities = []string{"engine:codex", "browser:firefox"}
 	p.Operations = append(p.Operations, "cancel")
 	ctx := context.Background()
-	dir := filepath.Join(t.TempDir(), "phase")
+	dir := filepath.Join(rdadtest.PrivateTempDir(t), "phase")
 	adapter := &browserTestAdapter{}
 	var calls, reads int
-	c := fixtureController(t, dir, p, fixtureBuild, func(context.Context, verify.Contract, verify.Request) (verify.Result, error) {
+	c := fixtureController(t, dir, &p, fixtureBuild, func(context.Context, verify.Contract, verify.Request) (verify.Result, error) {
 		calls++
 		return verify.Result{}, ErrVerifierPending
 	})
@@ -199,7 +201,7 @@ func TestBrowserPhaseOverlapsAtMostTwoWorkers(t *testing.T) {
 			browser = 0
 		}
 		p.Packages[browser].Capabilities = append(p.Packages[browser].Capabilities, "browser:firefox")
-		c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+		c := fixtureController(t, filepath.Join(rdadtest.PrivateTempDir(t), "phase"), &p, fixtureBuild, passVerify)
 		a := &browserTestAdapter{check: c.CheckDispatch}
 		c.Adapters = map[string]ExecutionAdapter{"codex": a}
 		st, err := c.Start(context.Background(), "start")

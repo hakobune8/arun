@@ -4,6 +4,8 @@
 package server
 
 import (
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -19,18 +21,18 @@ import (
 
 func TestInitialFirefoxRegistration(t *testing.T) {
 	type object = map[string]any
-	dir := t.TempDir()
+	dir := rdadtest.PrivateTempDir(t)
 	grant := filepath.Join(dir, "grant")
 	write := func(name string, raw []byte) {
 		t.Helper()
-		if err := os.WriteFile(name, raw, 0600); err != nil {
+		if err := os.WriteFile(name, raw, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	write(grant, []byte("{}"))
 	root := grant + ".comparisons"
 	blobs := filepath.Join(root, "blobs")
-	if err := os.MkdirAll(blobs, 0700); err != nil {
+	if err := os.MkdirAll(blobs, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	encode := func(v any) []byte {
@@ -76,7 +78,7 @@ func TestInitialFirefoxRegistration(t *testing.T) {
 		}}))
 	}
 	publish(row)
-	pairs := browserComparisons(grant, cfg, &state)
+	pairs := browserComparisons(grant, &cfg, &state)
 	if pairs[a].Initial == nil || pairs[a].Initial.Status != verify.Fail || pairs[a].Candidate != nil {
 		t.Fatal("registered initial failure not shown alongside missing final result")
 	}
@@ -101,7 +103,7 @@ func TestInitialFirefoxRegistration(t *testing.T) {
 			changed.Checks = slices.Clone(row.Checks)
 			tc.change(&changed)
 			publish(changed)
-			if got := browserComparisons(grant, cfg, &state)[a]; got.Initial != nil {
+			if got := browserComparisons(grant, &cfg, &state)[a]; got.Initial != nil {
 				t.Fatal("displayed contradicted baseline")
 			}
 		})
@@ -114,7 +116,7 @@ func TestInitialFirefoxRegistration(t *testing.T) {
 	if err := os.Symlink(file+".original", file); err != nil {
 		t.Fatal(err)
 	}
-	if got := browserComparisons(grant, cfg, &state)[a]; got.Initial != nil {
+	if got := browserComparisons(grant, &cfg, &state)[a]; got.Initial != nil {
 		t.Fatal("displayed symlinked evidence")
 	}
 }
