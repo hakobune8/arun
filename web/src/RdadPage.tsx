@@ -58,6 +58,8 @@ type Overview = {
   gates: { wp: string; trigger: string; judge: string; requestId?: string; expires?: string }[]
   notice?: string
 }
+type Forecast = Overview['gates'][number]
+type Snapshot = { phase: Phase | null; overview: Overview }
 type Submission = { requestId: string; target: Target; action: Action; reason: string }
 
 const panel = 'min-w-0 rounded-os border border-line bg-panel p-4'
@@ -140,6 +142,20 @@ function TargetView({ target, t }: { target: Target; t: T }) {
   </dl>
 }
 
+function useDeadlineClock(expires: number) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const check = () => setNow(Date.now())
+    const timer = Number.isFinite(expires) && expires > now
+      ? window.setTimeout(check, Math.min(Math.max(0, expires - Date.now() + 1), 2147483647))
+      : undefined
+    window.addEventListener('focus', check)
+    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check) }
+  }, [expires, now])
+
+  return [now, setNow] as const
+}
+
 function DecisionForm({ request, overview, current, t }: { request: Gate; overview: Overview; current?: Check; t: T }) {
   const [reason, setReason] = useState('')
   const [sending, setSending] = useState(false)
@@ -149,19 +165,10 @@ function DecisionForm({ request, overview, current, t }: { request: Gate; overvi
   const [error, setError] = useState('')
   const [needsLogin, setNeedsLogin] = useState(false)
   const reasonTooLong = new TextEncoder().encode(reason.trim()).length > 2048
-  const [now, setNow] = useState(Date.now)
   const inFlight = useRef(false)
   const expires = Math.min(Date.parse(request.expires), Date.parse(overview.expires))
+  const [now, setNow] = useDeadlineClock(expires)
   const expired = !Number.isFinite(expires) || now >= expires
-
-  useEffect(() => {
-    const check = () => setNow(Date.now())
-    const timer = Number.isFinite(expires) && expires > now
-      ? window.setTimeout(check, Math.min(Math.max(0, expires - Date.now() + 1), 2147483647))
-      : undefined
-    window.addEventListener('focus', check)
-    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check) }
-  }, [expires, now])
 
   const decision = saved ?? request.decision
   const allowed = request.allowedDecisions ?? []
@@ -198,7 +205,7 @@ function DecisionForm({ request, overview, current, t }: { request: Gate; overvi
     }
   }
 
-  return <section data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
+  return <section id={requestElementId(request.id)} tabIndex={-1} data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
     <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">Human Gate</h3>
       <span className="text-sm text-amber-os">{decision ? actionName(decision.action, t) : request.state}</span></div>
     <dl className="grid gap-3 sm:grid-cols-3">
@@ -317,7 +324,47 @@ function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[
   </details>
 }
 
-function Grant({ overview, t }: { overview: Overview; t: T }) {
+function matchingCheck(request: Gate, checks: Check[]) {
+  return checks.find(({ result }) => !!result.manifest_sha256
+    && result.manifest_sha256 === request.target.manifestSHA256
+    && result.manifest.commit === request.target.candidateSHA
+    && result.manifest.contract_version === request.target.contractVersion
+    && result.manifest.contract_sha256 === request.target.contractSHA256)
+}
+
+function requestElementId(id: string) {
+  return 'rdad-decision-' + id
+}
+
+function scheduledRequest(snapshot: Snapshot, gate: Forecast) {
+  const { phase, overview } = snapshot
+  if (!phase || overview.revoked || phase.planVersion !== overview.planVersion
+    || gate.trigger !== 'awaiting_decision' || !gate.requestId) return
+  const work = phase.work[gate.wp]
+  const request = phase.requests?.[gate.requestId]
+  if (work?.state !== 'awaiting_acceptance' || work.requestId !== gate.requestId
+    || request?.wp !== work.id || request.id !== gate.requestId || request.state !== 'pending' || request.decision) return
+  const check = matchingCheck(request, checksFor(work.attempts ?? []))
+  if (check?.result.status === 'Pass') return request
+}
+
+function decisionDeadline(overview: Overview, gate: Forecast, request: Gate) {
+  return Math.min(Date.parse(overview.expires), Date.parse(request.expires), Date.parse(gate.expires ?? request.expires))
+}
+
+function ScheduledDecision({ gate, snapshot, onReview }: {
+  gate: Forecast; snapshot: Snapshot; onReview: (request: Gate) => void
+}) {
+  const request = scheduledRequest(snapshot, gate)
+  const expires = request ? decisionDeadline(snapshot.overview, gate, request) : NaN
+  const [now] = useDeadlineClock(expires)
+  if (!request || !(now < expires)) return <strong>{gate.wp}</strong>
+  return <button type="button" className="min-w-0 break-all text-left font-semibold text-cyan-os underline focus-visible:outline-cyan-os"
+    aria-controls={requestElementId(request.id)} onClick={() => onReview(request)}>{gate.wp}</button>
+}
+
+function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (request: Gate) => void; t: T }) {
+  const { overview } = snapshot
   const triggers: Record<string, string> = {
     awaiting_decision: t('Ready for a decision', '判断待ち'),
     after_verification: t('After independent verification', '独立検証通過後'),
@@ -339,7 +386,7 @@ function Grant({ overview, t }: { overview: Overview; t: T }) {
     </div>
     <h3 className="text-sm font-medium">{t('Scheduled human decisions', '予定された人間の判断')}</h3>
     {overview.gates?.length ? <ul className="mt-2 grid gap-2">{overview.gates.map(g =>
-      <li key={g.wp} className="flex flex-wrap gap-x-3 gap-y-1 break-all text-sm"><strong>{g.wp}</strong>
+      <li key={g.wp} className="flex flex-wrap gap-x-3 gap-y-1 break-all text-sm"><ScheduledDecision gate={g} snapshot={snapshot} onReview={onReview} />
         <span>{triggers[g.trigger] ?? g.trigger}</span><span>{t('Judge', '判断者')} · {g.judge}</span>
         {g.expires && <span>{t('Due', '期限')} · {when(g.expires)}</span>}</li>)}</ul> :
       <p className="mt-1 text-sm text-soft">{t('No human decisions scheduled.', '予定された人間の判断はありません。')}</p>}
@@ -350,7 +397,9 @@ function Grant({ overview, t }: { overview: Overview; t: T }) {
 export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
   const t: T = (en, ja) => language === 'ja' ? ja : en
   const [revision, setRevision] = useState(0)
-  const [snapshot, setSnapshot] = useState<{ phase: Phase | null; overview: Overview } | null>(null)
+  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const requested = useRef<Gate | null>(null)
+  const [selectionChanged, setSelectionChanged] = useState(false)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
 
   useEffect(() => {
@@ -365,7 +414,28 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
     return () => controller.abort()
   }, [revision])
 
-  function refresh() {
+  useEffect(() => {
+    const selected = requested.current
+    if (!selected || !snapshot) return
+    requested.current = null
+    const gate = snapshot.overview.gates.find(row => row.wp === selected.wp && row.requestId === selected.id)
+    const current = gate && scheduledRequest(snapshot, gate)
+    if (gate && current && current.target.candidateSHA === selected.target.candidateSHA
+      && current.target.manifestSHA256 === selected.target.manifestSHA256
+      && Date.now() < decisionDeadline(snapshot.overview, gate, current)) {
+      const target = document.getElementById(requestElementId(current.id))
+      if (target) {
+        target.focus({ preventScroll: true })
+        target.scrollIntoView({ block: 'start' })
+        return
+      }
+    }
+    setSelectionChanged(true)
+  }, [snapshot])
+
+  function refresh(selected?: Gate) {
+    requested.current = selected ?? null
+    setSelectionChanged(false)
     // Only explicit review loads a new target. Clear the previous form and reason.
     setSnapshot(null)
     setFailure(null)
@@ -377,25 +447,24 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
       <div className="min-w-0"><h1 className="break-all text-xl font-semibold">{phase?.phase ?? t('RDAD phase', 'RDAD Phase')}</h1>
         {phase && <p className="break-all text-sm text-soft">{phase.goal} · {phase.planVersion}</p>}</div>
-      <button type="button" data-testid="rdad-refresh" className={button} onClick={refresh}>
+      <button type="button" data-testid="rdad-refresh" className={button} onClick={() => refresh()}>
         <RefreshCw className="size-4" />{t('Refresh', '更新')}</button>
     </header>
     {failure && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{explain(failure.error, t)}</p>}
     {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href="/auth/login">{t('Sign in', 'サインイン')}</a>}
     {!snapshot && !failure && <p role="status" className="text-sm text-soft">{t('Loading phase…', 'Phase を読み込み中…')}</p>}
     {snapshot && <>
-      <Grant overview={snapshot.overview} t={t} />
+      <Grant snapshot={snapshot} onReview={refresh} t={t} />
+      {selectionChanged && <p role="status" className="text-sm text-amber-os">
+        {t('This decision is no longer current. Review the updated schedule.', '選んだ判断要求は更新または終了しました。最新の判断予定を確認してください。')}
+      </p>}
       {!phase && <p className={panel}>{t('This phase has not started.', 'この Phase は開始前です。')}</p>}
       {phase && Object.values(phase.work).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
         const comparison = phase.comparisons?.[work.id]
         const attempts = work.attempts ?? []
         const checks = checksFor(attempts)
-        const current = request && checks.find(({ result }) => !!result.manifest_sha256
-          && result.manifest_sha256 === request.target.manifestSHA256
-          && result.manifest.commit === request.target.candidateSHA
-          && result.manifest.contract_version === request.target.contractVersion
-          && result.manifest.contract_sha256 === request.target.contractSHA256)
+        const current = request && matchingCheck(request, checks)
         const prior = Object.values(phase.requests ?? {}).filter(r => r.wp === work.id && r.id !== request?.id)
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
