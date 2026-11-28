@@ -55,7 +55,11 @@ func ServeJob(ctx context.Context, in io.Reader, out io.Writer, store, outputs s
 	if err != nil || (len(oid) != 20 && len(oid) != 32) || hex.EncodeToString(oid) != j.Request.Commit {
 		return errors.New("expected a full lowercase commit object ID")
 	}
-	if j.Version != Version || j.Contract.TargetOS != "linux" {
+	version := Version
+	if j.ReadOnly {
+		version = lookupVersion
+	}
+	if j.Version != version || j.Contract.TargetOS != "linux" {
 		return errors.New("unsupported job version or target")
 	}
 	if _, err := verify.ContractDigest(j.Contract); err != nil {
@@ -66,7 +70,27 @@ func ServeJob(ctx context.Context, in io.Reader, out io.Writer, store, outputs s
 		return err
 	}
 	dir := filepath.Join(store, id)
+	if j.ReadOnly {
+		// A canceled or revoked run may only read a completed, signed receipt.
+		response, err := readReceipt(filepath.Join(dir, "result.json"), id, key.Public().(ed25519.PublicKey))
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(append(response, '\n'))
+		return err
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	// Redelivery after a controller restart may arrive while the original
+	// verifier still uses the browser. Serialize the same job before checking
+	// its cached receipt or touching its workspace.
+	lock, err := os.OpenFile(filepath.Join(dir, ".worker.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := lockEvidence(lock); err != nil {
 		return err
 	}
 	cached := filepath.Join(dir, "result.json")

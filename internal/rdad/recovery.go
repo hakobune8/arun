@@ -44,7 +44,7 @@ func (c *Controller) observes(wp string) bool {
 		return false
 	}
 	engine, err := packageEngine(*spec)
-	return err != nil || engine != "native" || c.Reconcile != nil
+	return err != nil || namedWorker(*spec, engine) || c.Reconcile != nil
 }
 
 func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (WorkerObservation, error) {
@@ -52,7 +52,7 @@ func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (
 	if err != nil {
 		return WorkerObservation{}, err
 	}
-	if engine == "native" {
+	if !namedWorker(*c.spec(wp), engine) {
 		return c.Reconcile(ctx, wp, a)
 	}
 	if adapter := c.Adapters[engine]; adapter != nil {
@@ -63,6 +63,13 @@ func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (
 
 func (c *Controller) pendingObservations(st *State) bool {
 	for _, w := range st.Work {
+		if c.ReadVerification != nil {
+			for _, a := range w.Attempts {
+				if l := a.BrowserLease; l != nil && l.Role == "verifier" {
+					return true
+				}
+			}
+		}
 		if c.IndependentVerifierKey != "" && w.State == "verifying" {
 			return true
 		}
@@ -85,7 +92,7 @@ func (c *Controller) pendingObservations(st *State) bool {
 // The adapter is polled for every outstanding handle. A superseded lease may
 // still own a reservation even after the current generation was accepted.
 func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch bool) (bool, error) {
-	dirty := false
+	dirty := c.reconcileBrowserReceipts(ctx, st)
 	var problem error
 	for _, wp := range c.plan.Packages {
 		if !c.observes(wp.ID) {

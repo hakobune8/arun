@@ -90,10 +90,11 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 				needsPump = true
 			}
 		case "blocked":
+			seatFree := w.BlockedKind == "browser_seat" && c.browserConflict(st, spec, nil, "", "") == ""
 			canWakeBudget := w.BlockedKind == "budget" && nextRevision(w) < len(spec.Attempts) && spec.Attempts[nextRevision(w)].Units <= c.available(st)
 			waitResolved := w.BlockedKind == "unresolved_worker" && !unresolvedOtherWorker(st, w.ID)
 			pubReady := (w.BlockedKind == "publication" || w.BlockedKind == "publication_intent") && c.publicationHold(st, w.ID) != w.Reason
-			if ((w.BlockedKind == "unknown" && c.Reconcile != nil) || canWakeBudget || waitResolved || pubReady) && c.authority("build", "verify") == "" {
+			if ((w.BlockedKind == "unknown" && c.Reconcile != nil) || seatFree || canWakeBudget || waitResolved || pubReady) && c.authority("build", "verify") == "" {
 				needsPump = true
 			}
 		}

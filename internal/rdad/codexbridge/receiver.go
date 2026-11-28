@@ -56,19 +56,26 @@ func (u *Usage) UnmarshalJSON(data []byte) error {
 }
 
 type Output struct {
-	JobSHA256             string        `json:"jobSHA256"`
-	ExecutionID           string        `json:"executionID"`
-	Edits                 []native.Edit `json:"edits"`
-	Usage                 Usage         `json:"usage"`
-	ProviderUsage         Usage         `json:"providerUsage"`
-	ProviderRequests      int           `json:"providerRequests"`
-	CLIVersion            string        `json:"cliVersion"`
-	CLISHA256             string        `json:"cliSHA256"`
-	ResponseID            string        `json:"responseID"`
-	CLIOutputSHA256       string        `json:"cliOutputSHA256"`
-	ProviderRequestSHA256 string        `json:"providerRequestSHA256"`
+	Native                *NativeIdentity `json:"native,omitempty"`
+	JobSHA256             string          `json:"jobSHA256"`
+	ExecutionID           string          `json:"executionID"`
+	Edits                 []native.Edit   `json:"edits"`
+	Usage                 Usage           `json:"usage"`
+	ProviderUsage         Usage           `json:"providerUsage"`
+	ProviderRequests      int             `json:"providerRequests"`
+	CLIVersion            string          `json:"cliVersion"`
+	CLISHA256             string          `json:"cliSHA256"`
+	ResponseID            string          `json:"responseID"`
+	CLIOutputSHA256       string          `json:"cliOutputSHA256"`
+	ProviderRequestSHA256 string          `json:"providerRequestSHA256"`
 }
 
+// NativeIdentity identifies the executable and worker returning a deterministic edit.
+type NativeIdentity struct {
+	Worker       string `json:"worker"`
+	OS           string `json:"os"`
+	BinarySHA256 string `json:"binarySHA256"`
+}
 type Receipt struct {
 	JobSHA256         string `json:"jobSHA256"`
 	Terminal          bool   `json:"terminal"`
@@ -78,6 +85,8 @@ type Receipt struct {
 }
 
 type Receiver struct {
+	Finance    func(context.Context, SendReservation) (FinanceReceipt, error)
+	Engine     string
 	Authorize  func(context.Context, rdad.Dispatch) error
 	SourceRepo string
 	Exchange   string
@@ -181,11 +190,39 @@ func (o Output) TokenUnits() (int64, error) {
 	return u.Input + u.Output, nil
 }
 
+func (r Receiver) engine() string {
+	if r.Engine == "" {
+		return "codex"
+	}
+	return r.Engine
+}
+
+func validateNative(job rdad.Dispatch, jobSHA string, o Output) error {
+	n := o.Native
+	if n == nil || job.Engine != "native" || !validDigest(n.BinarySHA256) || n.OS != job.TargetOS || !slices.Contains(job.Capabilities, "binary:"+n.BinarySHA256) || !slices.Contains(job.Capabilities, "worker:"+n.Worker) || o.ExecutionID != job.Request.ExecutionID || o.JobSHA256 != jobSHA || !slices.Equal(job.Request.Edits, o.Edits) {
+		return errors.New("Native result differs from assigned worker, job, or edits")
+	}
+	return nil
+}
+
 func (r Receiver) validate(job rdad.Dispatch, sha string, o Output) error {
-	if o.ExecutionID != job.Request.ExecutionID || o.JobSHA256 != sha || o.CLISHA256 != r.CLISHA256 || o.CLIVersion != r.CLIVersion {
+	if r.engine() == "native" {
+		if err := validateNative(job, sha, o); err != nil {
+			return err
+		}
+		if o.Native.Worker != r.Worker || o.Native.BinarySHA256 != r.CLISHA256 {
+			return errors.New("Native worker pin differs")
+		}
+		return nil
+	}
+	if o.Native != nil || o.ExecutionID != job.Request.ExecutionID || o.JobSHA256 != sha || o.CLISHA256 != r.CLISHA256 || o.CLIVersion != r.CLIVersion {
 		return errors.New("CLI output differs from assigned job or pinned executable")
 	}
-	if _, err := o.TokenUnits(); err != nil {
+	if slices.Contains(job.Capabilities, UpstreamMeter) {
+		if !slices.Contains(job.Capabilities, "meter:tokens") || !validDigest(o.CLIOutputSHA256) || o.Usage.Input <= 0 || o.Usage.Output < 0 || o.Usage.Cached < 0 || o.Usage.Cached > o.Usage.Input {
+			return errors.New("invalid CLI measurement for upstream job")
+		}
+	} else if _, err := o.TokenUnits(); err != nil {
 		return err
 	}
 	if err := native.ValidateInput(job.Request.BaseSHA, o.Edits); err != nil {
@@ -209,7 +246,7 @@ func (r Receiver) validate(job rdad.Dispatch, sha string, o Output) error {
 // A claim with no output represents an uncertain call and is never reissued.
 func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.Context, []byte) ([]byte, error)) (Receipt, error) {
 	var empty Receipt
-	if !executionID.MatchString(id) || !validDigest(r.CLISHA256) || r.CLIVersion == "" || r.Worker == "" || !filepath.IsAbs(r.Exchange) || !filepath.IsAbs(r.GitDir) || !filepath.IsAbs(r.SourceRepo) {
+	if !executionID.MatchString(id) || !validDigest(r.CLISHA256) || (r.engine() != "native" && (r.engine() != "codex" || r.CLIVersion == "")) || r.Worker == "" || !filepath.IsAbs(r.Exchange) || !filepath.IsAbs(r.GitDir) || !filepath.IsAbs(r.SourceRepo) {
 		return empty, errors.New("invalid bridge installation or execution ID")
 	}
 	for _, d := range []string{r.Exchange, filepath.Join(r.Exchange, "jobs"), filepath.Join(r.Exchange, "results")} {
@@ -222,14 +259,20 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		return empty, err
 	}
 	var job rdad.Dispatch
-	if json.Unmarshal(raw, &job) != nil || job.Protocol != 1 || job.Engine != "codex" || job.Request.ExecutionID != id || job.Generation < 1 || job.Request.Attempt < 1 || !validDigest(job.PlanSHA256) || !validDigest(job.ContractSHA256) || job.Reserved <= 0 || !slices.Contains(job.Capabilities, "worker:"+r.Worker) || !slices.Contains(job.Capabilities, "engine:codex") {
+	if json.Unmarshal(raw, &job) != nil || job.Protocol != 1 || job.Engine != r.engine() || job.Request.ExecutionID != id || job.Generation < 1 || job.Request.Attempt < 1 || !validDigest(job.PlanSHA256) || !validDigest(job.ContractSHA256) || job.Reserved <= 0 || !slices.Contains(job.Capabilities, "worker:"+r.Worker) || !slices.Contains(job.Capabilities, "engine:"+r.engine()) && r.engine() != "native" {
 		return empty, errors.New("invalid job binding")
+	}
+	if r.engine() == "native" && (!slices.Contains(job.Capabilities, "binary:"+r.CLISHA256) || slices.Contains(job.Capabilities, "meter:tokens")) {
+		return empty, errors.New("invalid Native executable pin or meter")
 	}
 	if err = native.ValidateInput(job.Request.BaseSHA, job.Request.Edits); err != nil {
 		return empty, err
 	}
 	if job.Meter != "" && job.Meter != "files" || job.Meter != "" && slices.Contains(job.Capabilities, "meter:tokens") {
 		return empty, errors.New("conflicting or unsupported job meter")
+	}
+	if slices.Contains(job.Capabilities, UpstreamMeter) && !slices.Contains(job.Capabilities, "meter:tokens") {
+		return empty, errors.New("upstream meter requires token reservation")
 	}
 	sha := digest(raw)
 	root := filepath.Join(r.Exchange, "broker")
@@ -319,6 +362,12 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 	if err = r.validate(job, sha, result.Output); err != nil {
 		return empty, err
 	}
+	if slices.Contains(job.Capabilities, UpstreamMeter) {
+		result.Output, err = r.reconciled(id, sha, result.Output)
+		if err != nil {
+			return empty, fmt.Errorf("waiting for upstream usage reconciliation: %w", err)
+		}
+	}
 	candidate, files, err := r.stage(ctx, state, job, result)
 	if err != nil {
 		return empty, err
@@ -363,6 +412,22 @@ func ReadTokenMeasurement(exchange, id, jobSHA, measurementSHA string) (int64, e
 	if digest(raw) != measurementSHA || json.Unmarshal(raw, &rec) != nil || rec.Output.ExecutionID != id || rec.Output.JobSHA256 != jobSHA || rec.ReceivedAt.IsZero() {
 		return 0, errors.New("unbound token measurement")
 	}
+	// The job determines whether independent egress evidence is required. The
+	// worker cannot select a cheaper measurement source in its return value.
+	jobRaw, err := readRecord(filepath.Join(exchange, "jobs", id+".json"))
+	if err != nil {
+		return 0, err
+	}
+	var job rdad.Dispatch
+	if json.Unmarshal(jobRaw, &job) != nil || digest(jobRaw) != jobSHA {
+		return 0, errors.New("meter job changed")
+	}
+	if slices.Contains(job.Capabilities, UpstreamMeter) {
+		rec.Output, err = (Receiver{Exchange: exchange}).reconciled(id, jobSHA, rec.Output)
+		if err != nil {
+			return 0, err
+		}
+	}
 	return rec.Output.TokenUnits()
 }
 
@@ -372,8 +437,12 @@ func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o 
 		return "", 0, err
 	}
 	defer os.RemoveAll(tmp)
+	label := "Codex"
+	if r.engine() == "native" {
+		label = "Native"
+	}
 	stamp := o.ReceivedAt.Format(time.RFC3339)
-	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0", "GIT_INDEX_FILE=" + filepath.Join(tmp, "index"), "GIT_AUTHOR_NAME=ARUN Codex Bridge", "GIT_COMMITTER_NAME=ARUN Codex Bridge", "GIT_AUTHOR_EMAIL=bridge@arun.invalid", "GIT_COMMITTER_EMAIL=bridge@arun.invalid", "GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp, "GIT_LITERAL_PATHSPECS=1"}
+	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0", "GIT_INDEX_FILE=" + filepath.Join(tmp, "index"), "GIT_AUTHOR_NAME=ARUN " + label + " Bridge", "GIT_COMMITTER_NAME=ARUN " + label + " Bridge", "GIT_AUTHOR_EMAIL=bridge@arun.invalid", "GIT_COMMITTER_EMAIL=bridge@arun.invalid", "GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp, "GIT_LITERAL_PATHSPECS=1"}
 	git := func(input string, args ...string) (string, error) {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", r.GitDir, "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Env = env
@@ -426,7 +495,7 @@ func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o 
 	if err != nil {
 		return "", 0, err
 	}
-	candidate, err := git("ARUN Codex "+job.Request.ExecutionID+"\n", "commit-tree", tree, "-p", base)
+	candidate, err := git("ARUN "+label+" "+job.Request.ExecutionID+"\n", "commit-tree", tree, "-p", base)
 	if err != nil {
 		return "", 0, err
 	}
@@ -444,7 +513,10 @@ func (r Receiver) stage(ctx context.Context, state string, job rdad.Dispatch, o 
 		}
 	}
 	count := strings.Count(paths, "\x00")
-	ref := "refs/arun/codex/" + job.Request.ExecutionID
+	if r.engine() == "native" && count == 0 {
+		return "", 0, errors.New("Native candidate has no changes")
+	}
+	ref := "refs/arun/" + r.engine() + "/" + job.Request.ExecutionID
 	if _, err = git("", "update-ref", ref, candidate, strings.Repeat("0", 40)); err != nil {
 		existing, readErr := git("", "rev-parse", "--verify", ref)
 		if readErr != nil || existing != candidate {

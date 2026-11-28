@@ -176,8 +176,20 @@ func (c Client) Check(ctx context.Context, contract verify.Contract, req verify.
 }
 
 func (c Client) Run(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+	return c.run(ctx, contract, req, false)
+}
+
+// Read retrieves an existing signed receipt, without a Git pack or a new verification.
+func (c Client) Read(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+	return c.run(ctx, contract, req, true)
+}
+
+func (c Client) run(ctx context.Context, contract verify.Contract, req verify.Request, readOnly bool) (verify.Result, error) {
 	var zero verify.Result
-	j := Job{Version: Version, Contract: contract, Request: req}
+	j := Job{Version: Version, Contract: contract, Request: req, ReadOnly: readOnly}
+	if readOnly {
+		j.Version = lookupVersion
+	}
 	if err := c.Config.Validate(); err != nil {
 		return zero, err
 	}
@@ -195,9 +207,11 @@ func (c Client) Run(ctx context.Context, contract verify.Contract, req verify.Re
 	}
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
-	j.Pack, err = c.pack(ctx, req.Commit)
-	if err != nil {
-		return zero, err
+	if !readOnly {
+		j.Pack, err = c.pack(ctx, req.Commit)
+		if err != nil {
+			return zero, err
+		}
 	}
 	frame, err := json.Marshal(j)
 	if err != nil {

@@ -13,6 +13,9 @@ import (
 )
 
 const Version = 1
+
+// Older workers reject lookup frames before creating a job.
+const lookupVersion = 2
 const MaxFrameBytes = 32 << 20
 
 type Job struct {
@@ -20,11 +23,15 @@ type Job struct {
 	Request  verify.Request
 	Contract verify.Contract
 	Pack     []byte
+	ReadOnly bool `json:",omitempty"`
 }
 
 // JobID intentionally excludes Git's transfer encoding. Repacking the same
 // commit must recover the same verification attempt.
 func JobID(j Job) (string, error) {
+	if j.Version == lookupVersion && j.ReadOnly {
+		j.Version = Version
+	}
 	identity := struct {
 		Version  int
 		Request  verify.Request

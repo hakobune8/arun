@@ -30,7 +30,10 @@ type Attempt = {
   verification?: Verification; rechecks?: Verification[]
 }
 type Check = { attempt: Attempt; recheck: number; result: Verification }
-type Work = { id: string; state: string; reason?: string; requestId?: string; attempts?: Attempt[] }
+type Work = {
+  id: string; state: string; reason?: string; blockedKind?: string; requestId?: string; attempts?: Attempt[]
+  recovery?: { owner: string; targetOS: string }
+}
 type Phase = {
   goal: string; phase: string; planVersion: string; planSHA256: string
   work: Record<string, Work>; requests?: Record<string, Gate>
@@ -338,6 +341,15 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{work.reason}</p>}
+          {work.state === 'blocked' && work.recovery && <>
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>
+              <Item name={t('Target OS', '対象 OS')}>{work.recovery.targetOS}</Item>
+            </dl>
+            {work.blockedKind === 'preflight' && <p className="text-sm text-soft">
+              {t('Dispatch resumes after the requirement above is met.', '上記の実行条件を満たすと配車を再開します。')}
+            </p>}
+          </>}
           <Attempts attempts={attempts} checks={checks} t={t} />
           {request && <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} t={t} />}
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">

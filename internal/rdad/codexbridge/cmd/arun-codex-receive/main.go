@@ -13,6 +13,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"time"
@@ -22,23 +24,83 @@ import (
 )
 
 func run() error {
+	engine := flag.String("engine", "codex", "registered worker engine (codex or native)")
 	grant := flag.String("grant", "", "absolute path to the installed phase grant")
 	worker := flag.String("worker", "", "assigned worker identity")
 	sha := flag.String("cli-sha256", "", "approved CLI executable SHA-256")
 	version := flag.String("cli-version", "", "approved CLI version banner")
 	id := flag.String("execution", "", "approved execution ID")
 	timeout := flag.Duration("timeout", 2*time.Minute, "maximum transport duration")
+	mode := flag.String("mode", "receive", "receive, serve upstream loopback, or record gateway usage")
+	port := flag.Uint("port", 0, "TLS loopback port for the pinned CLI")
+	cert := flag.String("cert", "", "trusted loopback TLS certificate")
+	tlsKey := flag.String("tls-key", "", "trusted loopback TLS key")
+	finance := flag.String("finance", "", "operator phase and attempt finance admission executable")
+	model := flag.String("model", "", "approved request model")
+	profile := flag.String("profile-sha256", "", "approved CLI request profile SHA-256")
+	counter := flag.String("counter", "", "operator counter executable")
+	transport := flag.String("transport", "", "operator upstream JSONL transport executable")
+	cap := flag.Int64("max-output", 0, "forced output token ceiling")
 	flag.Parse()
 	if *timeout <= 0 || flag.NArg() != 0 {
 		return errors.New("invalid invocation")
+	}
+	if *mode == "profile" {
+		b, err := io.ReadAll(io.LimitReader(os.Stdin, (16<<20)+1))
+		if err != nil {
+			return err
+		}
+		d, err := codexbridge.ProfileSHA256(b, *cap)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(os.Stdout, d)
+		return err
 	}
 	parent, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	ctx, cancel := context.WithTimeout(parent, *timeout)
 	defer cancel()
-	r, err := server.CodexReceiver(*grant, *worker, *version, *sha)
+	var r codexbridge.Receiver
+	var err error
+	switch *engine {
+	case "codex":
+		r, err = server.CodexReceiver(*grant, *worker, *version, *sha)
+	case "native":
+		r, err = server.NativeReceiver(*grant, *worker, *sha)
+	default:
+		return errors.New("unsupported worker engine")
+	}
 	if err != nil {
 		return err
+	}
+	switch *mode {
+	case "receive":
+	case "gateway":
+		var g codexbridge.GatewayReceipt
+		buf, err := io.ReadAll(io.LimitReader(os.Stdin, 65537))
+		if err != nil {
+			return err
+		}
+		if len(buf) > 65536 || json.Unmarshal(buf, &g) != nil {
+			return errors.New("invalid gateway receipt")
+		}
+		return r.RecordGateway(*id, g)
+	case "serve":
+		if *engine != "codex" || *port == 0 || *port > 65535 || *cap <= 0 || *counter == "" || *transport == "" || *finance == "" || *model == "" || len(*profile) != 64 {
+			return errors.New("missing loopback relay configuration")
+		}
+		listen, err := net.Listen("tcp4", fmt.Sprintf("127.0.0.1:%d", *port))
+		if err != nil {
+			return err
+		}
+		defer listen.Close()
+		srv := &http.Server{Handler: codexbridge.Forwarder{Receiver: r, Execution: *id, MaxOutput: *cap, Counter: *counter, Transport: *transport, Finance: *finance, Model: *model, ProfileSHA256: *profile}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: *timeout, WriteTimeout: *timeout, MaxHeaderBytes: 65536}
+		stopServer := context.AfterFunc(ctx, func() { srv.Close() })
+		defer stopServer()
+		return srv.ServeTLS(listen, *cert, *tlsKey)
+	default:
+		return errors.New("unknown mode")
 	}
 	out := json.NewEncoder(os.Stdout)
 	receipt, err := r.Receive(ctx, *id, func(ctx context.Context, b []byte) ([]byte, error) {

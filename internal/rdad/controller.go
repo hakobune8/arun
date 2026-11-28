@@ -65,10 +65,26 @@ func packageEngine(wp Package) (string, error) {
 	return engine, nil
 }
 
+// namedWorker selects an external worker only when the package names its identity.
+// Unpinned Native packages retain their local execution and recovery protocol.
+func namedWorker(wp Package, engine string) bool {
+	if engine != "native" {
+		return true
+	}
+	for _, cap := range wp.Capabilities {
+		if strings.HasPrefix(cap, "worker:") {
+			return true
+		}
+	}
+	return false
+}
+
 // ErrVerifierPending leaves the built candidate available for redelivery.
 var ErrVerifierPending = errors.New("waiting for independent verification")
 
 type Controller struct {
+	// ReadVerification inspects a previous operation without starting one.
+	ReadVerification       VerifyFunc
 	IndependentVerifierKey string
 	IndependentVerifierOS  string
 	Adapters               map[string]ExecutionAdapter
@@ -303,7 +319,7 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 	if err != nil {
 		return err.Error()
 	}
-	if engine != "native" {
+	if namedWorker(wp, engine) {
 		adapter := c.Adapters[engine]
 		if adapter == nil {
 			return "execution adapter unavailable: " + engine
@@ -400,6 +416,9 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 		for i := range c.plan.Packages {
 			wp := &c.plan.Packages[i]
 			w := st.Work[wp.ID]
+			if w.State == "reconciling" && slices.ContainsFunc(c.plan.Packages, needsBrowser) {
+				continue // a browser holder can overlap a different, browser-free worker
+			}
 			if w.State == "cancel_requested" || w.State == "reconciling" {
 				if dirty {
 					if err := c.save(st); err != nil {
@@ -407,6 +426,12 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					}
 				}
 				return st, nil
+			}
+			if w.State == "building" && c.browserConflict(st, *wp, latest(w), "builder", latest(w).ID) != "" {
+				continue
+			}
+			if w.State == "verifying" && c.browserConflict(st, *wp, latest(w), "verifier", latest(w).ID) != "" {
+				continue
 			}
 			if w.State == "building" || w.State == "verifying" && !waiting[wp.ID] {
 				selected = wp
@@ -417,10 +442,18 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			for i := range c.plan.Packages {
 				wp := &c.plan.Packages[i]
 				w := st.Work[wp.ID]
+				if w.BlockedKind == "preflight" && c.preflight(*wp, w, len(w.Attempts), w.NextOperation) == "" {
+					w.State, w.Reason, w.BlockedKind = "pending", "", ""
+					dirty = true
+				}
 				if w.BlockedKind == "budget" && nextRevision(w) < len(wp.Attempts) && wp.Attempts[nextRevision(w)].Units <= c.available(st) {
 					w.BlockedKind = ""
 					w.State = "pending"
 					w.Reason = ""
+					dirty = true
+				}
+				if w.BlockedKind == "browser_seat" && c.browserConflict(st, *wp, nil, "", "") == "" {
+					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true
 				}
 				if w.BlockedKind == "publication" || w.BlockedKind == "publication_intent" {
@@ -451,7 +484,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					dirty = true
 				}
 				ready := w.State == "pending" || w.State == "awaiting_proposal" && !probed[wp.ID]
-				if ready && c.dependenciesPassed(*wp, st) {
+				if ready && c.dependenciesPassed(*wp, st) && (!slices.ContainsFunc(c.plan.Packages, needsBrowser) || activeBrowserPhaseWork(st) < 2) {
 					selected = wp
 					break
 				}
@@ -470,6 +503,9 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			n := len(w.Attempts)
 			ri := nextRevision(w)
 			why := c.preflight(*selected, w, n, w.NextOperation)
+			if why != "" {
+				w.BlockedKind = "preflight"
+			}
 			if why == "" {
 				if hold := c.publicationHold(st, w.ID); hold != "" {
 					why = hold
@@ -505,6 +541,11 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					proposal = digest
 				}
 			}
+			if why == "" {
+				if why = c.browserConflict(st, *selected, nil, "", ""); why != "" {
+					w.BlockedKind = "browser_seat"
+				}
+			}
 			if why == "" && selected.Attempts[ri].Units > c.available(st) {
 				why = "reservation budget unavailable"
 				w.BlockedKind = "budget"
@@ -519,6 +560,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				continue
 			}
 			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, Revision: ri + 1, State: "building", BaseSHA: base, Reserved: selected.Attempts[ri].Units, ProposalSHA256: proposal}
+			acquireBrowser(st, *selected, &a, "builder", a.ID)
 			w.Attempts = append(w.Attempts, a)
 			w.NextOperation = ""
 			w.State = "building"
@@ -577,11 +619,14 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 	if a.Terminated || a.ID != job.Request.ExecutionID || a.Generation != job.Generation {
 		return fmt.Errorf("%w: execution lease has changed", ErrConflict)
 	}
+	if needsBrowser(*wp) && (a.BrowserLease == nil || a.BrowserLease.Role != "builder" || a.BrowserLease.Operation != a.ID || c.browserConflict(state, *wp, a, "builder", a.ID) != "") {
+		return fmt.Errorf("%w: browser seat unavailable for execution", ErrConflict)
+	}
 	engine, err := packageEngine(*wp)
 	if err != nil {
 		return err
 	}
-	if engine != job.Engine || c.Adapters[engine] == nil {
+	if engine != job.Engine || !namedWorker(*wp, engine) || c.Adapters[engine] == nil {
 		return fmt.Errorf("%w: adapter binding has changed", ErrConflict)
 	}
 	edits, err := c.editsFor(*wp, *a)
@@ -618,7 +663,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	var why string
 	if selectionErr != nil {
 		why = selectionErr.Error()
-	} else if w.State == "verifying" && engine != "native" {
+	} else if w.State == "verifying" && namedWorker(wp, engine) {
 		why = c.authority("verify")
 	} else {
 		why = c.preflight(wp, w, a.Number-1, a.Operation)
@@ -649,7 +694,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 		var buildErr error
 		var adapter ExecutionAdapter
 		var job Dispatch
-		if engine != "native" {
+		if namedWorker(wp, engine) {
 			adapter = c.Adapters[engine]
 			job, err = c.dispatchSpec(engine, wp, w, a, req)
 			if err != nil {
@@ -685,7 +730,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 			if a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.Terminated {
 				return c.save(st)
 			}
-			if engine != "native" && buildErr == nil && readErr == nil && !obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation {
+			if adapter != nil && buildErr == nil && readErr == nil && !obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation {
 				a.State, w.State = "reconciling", "reconciling"
 				w.Reason = "waiting for " + engine + " worker result"
 				w.BlockedKind = ""
@@ -725,9 +770,7 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	}
 	req := verify.Request{Commit: a.CandidateSHA, ExecutionID: a.ID, AttemptID: a.ID, Retry: a.Number > 1}
 	contract := currentContract(wp, w)
-	var result verify.Result
-	var checkErr error
-	w, a, err := c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) { result, checkErr = c.verify(child, contract, req) })
+	w, a, result, checkErr, err := c.verifyWithSeat(ctx, tx, st, wp, w, a, contract, req)
 	if err != nil {
 		return err
 	}

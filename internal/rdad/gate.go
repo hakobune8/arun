@@ -313,7 +313,11 @@ func (c *Controller) projected(st *State, p Plan, actor string, now time.Time) (
 		if !actorAllowed(p, actor, wp.ID, "view", now) {
 			continue
 		}
-		visible[wp.ID] = st.Work[wp.ID]
+		work := *st.Work[wp.ID]
+		if work.State == "blocked" {
+			work.Recovery = &RecoveryAssignment{Owner: p.Owner, TargetOS: currentContract(wp, &work).TargetOS}
+		}
+		visible[wp.ID] = &work
 		if !HumanGateRequired(p, wp.ID) {
 			continue
 		}

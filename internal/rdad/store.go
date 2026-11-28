@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/verify"
@@ -111,7 +112,7 @@ func (c *Controller) snapshot() (*State, error) {
 	if err = json.Unmarshal(data, &st); err != nil {
 		return nil, err
 	}
-	if st.Schema != 1 || st.PlanSHA256 != c.planSHA {
+	if st.Schema != 1 || st.BrowserLeaseVersion < 0 || st.BrowserLeaseVersion > 1 || st.PlanSHA256 != c.planSHA {
 		return nil, fmt.Errorf("%w: phase was started under a different plan or schema", ErrConflict)
 	}
 	if st.Work == nil || st.Operations == nil || st.Goal != c.plan.Goal || st.Phase != c.plan.Phase ||
@@ -122,6 +123,15 @@ func (c *Controller) snapshot() (*State, error) {
 		work := st.Work[wp.ID]
 		if work == nil || work.ID != wp.ID {
 			return nil, fmt.Errorf("inconsistent RDAD package %s", wp.ID)
+		}
+		// Earlier phases did not save a kind for a worker-capability refusal.
+		// Only restore pre-dispatch holds; an in-flight execution needs reconciliation.
+		if work.State == "blocked" && work.BlockedKind == "" && len(work.Attempts) == 0 &&
+			(strings.HasPrefix(work.Reason, "no worker for required OS ") ||
+				strings.HasPrefix(work.Reason, "missing capability ") ||
+				strings.HasPrefix(work.Reason, "isolated Native worker unavailable on ")) {
+			work.BlockedKind = "preflight"
+			st.needsWrite = true
 		}
 		if (work.State == "building" || work.State == "verifying") && len(work.Attempts) == 0 {
 			return nil, fmt.Errorf("missing current attempt for %s", wp.ID)
@@ -136,12 +146,39 @@ func (c *Controller) snapshot() (*State, error) {
 				work.Attempts[i].Terminated = true
 				st.needsWrite = true
 			}
+			if st.BrowserLeaseVersion == 0 && needsBrowser(wp) && work.Attempts[i].BrowserLease == nil {
+				// Adopt legacy GUI work before offering the seat to a new generation.
+				if !work.Attempts[i].Terminated {
+					work.Attempts[i].BrowserLease = &BrowserLease{Role: "builder", Operation: a.ID}
+					st.needsWrite = true
+				} else if i == len(work.Attempts)-1 && work.State == "verifying" {
+					digest, err := verify.ContractDigest(currentContract(wp, work))
+					if err != nil {
+						return nil, err
+					}
+					work.Attempts[i].BrowserLease = &BrowserLease{Role: "verifier", Operation: a.ID, ContractSHA256: digest}
+					st.needsWrite = true
+				}
+			}
+			if l := work.Attempts[i].BrowserLease; l != nil {
+				validBuilder := needsBrowser(wp) && !work.Attempts[i].Terminated && l.Role == "builder" && l.Operation == a.ID
+				validVerifier := needsBrowser(wp) && work.Attempts[i].Terminated && l.Role == "verifier" && identifier.MatchString(l.Operation) && sha256Text.MatchString(l.ContractSHA256)
+				if !validBuilder && !validVerifier {
+					return nil, fmt.Errorf("invalid browser lease for %s", wp.ID)
+				}
+			} else if needsBrowser(wp) && !work.Attempts[i].Terminated {
+				return nil, fmt.Errorf("missing browser lease for %s", wp.ID)
+			}
 			ri := revisionIndex(a)
 			if ri < 0 || ri >= len(wp.Attempts) || a.Generation != i+1 || a.Number != i+1 || a.Reserved != wp.Attempts[ri].Units || a.Reserved < 0 ||
 				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(wp.ID, i+1) {
 				return nil, fmt.Errorf("inconsistent RDAD ledger for %s", wp.ID)
 			}
 		}
+	}
+	if st.BrowserLeaseVersion == 0 {
+		st.BrowserLeaseVersion = 1
+		st.needsWrite = true
 	}
 	st.Ledger = c.ledger(&st)
 	return &st, nil
@@ -177,7 +214,7 @@ func (c *Controller) save(st *State) error {
 }
 
 func (c *Controller) newState() *State {
-	st := &State{Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
+	st := &State{BrowserLeaseVersion: 1, Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
 		PlanVersion: c.plan.Version, Work: map[string]*Work{}, Operations: map[string]Operation{}}
 	for _, wp := range c.plan.Packages {
 		st.Work[wp.ID] = &Work{ContractIndex: new(int), ID: wp.ID, State: "pending", Attempts: []Attempt{}}

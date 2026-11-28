@@ -43,6 +43,7 @@ type Revision struct {
 }
 
 type Attempt struct {
+	BrowserLease   *BrowserLease   `json:"browserLease,omitempty"`
 	ReportedSHA    string          `json:"reportedSHA,omitempty"` // a returned build result awaiting independent handle reconciliation
 	Revision       int             `json:"revision,omitempty"`    // one-based approved revision, independent of lease generation
 	Terminated     bool            `json:"terminated,omitempty"`
@@ -60,7 +61,15 @@ type Attempt struct {
 	Verification   *verify.Result  `json:"verification,omitempty"`
 }
 
+// RecoveryAssignment is projected from the same grant that authorizes the
+// phase owner to restore execution. It is never supplied by a builder.
+type RecoveryAssignment struct {
+	Owner    string `json:"owner"`
+	TargetOS string `json:"targetOS"`
+}
+
 type Work struct {
+	Recovery        *RecoveryAssignment     `json:"recovery,omitempty"`
 	IterationOffset int                     `json:"iterationOffset,omitempty"`
 	BlockedKind     string                  `json:"blockedKind,omitempty"`
 	Publications    map[string]*Publication `json:"publications,omitempty"`
@@ -93,16 +102,17 @@ type Operation struct {
 }
 
 type State struct {
-	Ledger      BudgetLedger            `json:"ledger"`
-	needsWrite  bool                    // an older record was upgraded in memory
-	Schema      int                     `json:"schema"`
-	PlanSHA256  string                  `json:"planSHA256"`
-	Goal        string                  `json:"goal"`
-	Phase       string                  `json:"phase"`
-	PlanVersion string                  `json:"planVersion"`
-	Work        map[string]*Work        `json:"work"`
-	Operations  map[string]Operation    `json:"operations"`
-	Events      []Event                 `json:"events"`
-	Requests    map[string]*GateRequest `json:"requests,omitempty"`
-	GatePlan    []GateForecast          `json:"gatePlan,omitempty"`
+	BrowserLeaseVersion int                     `json:"browserLeaseVersion,omitempty"`
+	Ledger              BudgetLedger            `json:"ledger"`
+	needsWrite          bool                    // an older record was upgraded in memory
+	Schema              int                     `json:"schema"`
+	PlanSHA256          string                  `json:"planSHA256"`
+	Goal                string                  `json:"goal"`
+	Phase               string                  `json:"phase"`
+	PlanVersion         string                  `json:"planVersion"`
+	Work                map[string]*Work        `json:"work"`
+	Operations          map[string]Operation    `json:"operations"`
+	Events              []Event                 `json:"events"`
+	Requests            map[string]*GateRequest `json:"requests,omitempty"`
+	GatePlan            []GateForecast          `json:"gatePlan,omitempty"`
 }

@@ -21,6 +21,7 @@ import (
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
 	IndependentVerifier *verifylink.Config   `json:"independentVerifier,omitempty"`
+	NativeDirectory     string               `json:"nativeDirectory,omitempty"`
 	CodexDirectory      string               `json:"codexDirectory,omitempty"`
 	StartKey            string               `json:"startKey,omitempty"`
 	ProposalDirectory   string               `json:"proposalDirectory,omitempty"`
@@ -88,7 +89,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		return config, errors.New("keep the grant, candidate repository and storage separate")
 	}
 	roots := []string{config.Directory, config.Repository, path}
-	for _, sidecar := range []*string{&config.OutputsDirectory, &config.ProposalDirectory, &config.CodexDirectory} {
+	for _, sidecar := range []*string{&config.OutputsDirectory, &config.ProposalDirectory, &config.CodexDirectory, &config.NativeDirectory} {
 		if *sidecar == "" {
 			continue
 		}

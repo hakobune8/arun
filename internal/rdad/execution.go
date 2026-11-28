@@ -164,6 +164,7 @@ func (c *Controller) recordObservation(st *State, wp string, obs WorkerObservati
 	if !obs.Terminal {
 		return nil
 	}
+	releaseBrowser(st, wp, a, "builder", a.ID)
 	newTerminal := !a.Terminated
 	a.Terminated = true
 	if obs.Units != nil && a.Spent == nil {
@@ -330,11 +331,15 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 		if hold := c.publicationHold(st, wp); hold != "" {
 			return nil, fmt.Errorf("%w: %s", ErrConflict, hold)
 		}
+		if why := c.browserConflict(st, *p, nil, "", ""); why != "" {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, why)
+		}
 		if rev.Units > c.available(st) {
 			return nil, fmt.Errorf("%w: reservation budget unavailable", ErrConflict)
 		}
 		n := len(w.Attempts) + 1
 		newAttempt := Attempt{ID: c.attemptID(wp, n), Number: n, Generation: n, Revision: ri + 1, Operation: "reassign", State: "building", BaseSHA: a.BaseSHA, Reserved: rev.Units, ProposalSHA256: a.ProposalSHA256}
+		acquireBrowser(st, *p, &newAttempt, "builder", newAttempt.ID)
 		a.State = "superseded"
 		w.Attempts = append(w.Attempts, newAttempt)
 		w.State = "building"

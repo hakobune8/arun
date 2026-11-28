@@ -42,6 +42,15 @@ func TestReceiptRequiresPinnedSignerAndExactJob(t *testing.T) {
 		return b
 	}
 	valid := encode(p, key)
+	lookup := j
+	lookup.Version, lookup.ReadOnly = lookupVersion, true
+	if _, err = c.authenticate(lookup, valid); err != nil {
+		t.Fatalf("read-only lookup cannot recover signed job: %v", err)
+	}
+	lookup.Request.AttemptID = "other"
+	if _, err = c.authenticate(lookup, valid); err == nil {
+		t.Fatal("read-only lookup accepted other attempt")
+	}
 	if _, err = c.authenticate(j, valid); err != nil {
 		t.Fatal(err)
 	}

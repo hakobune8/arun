@@ -310,15 +310,19 @@ func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evide
 	contract := contractAt(*wp, nextIndex)
 	var result verify.Result
 	var checkErr error
-	if contract.TargetOS != c.hostOS {
+	if contract.TargetOS != c.hostOS && !(c.IndependentVerifierKey != "" && contract.TargetOS == c.IndependentVerifierOS) {
 		result.Status = verify.Blocked
 		result.Reason = "no worker for required OS " + contract.TargetOS
 		checkErr = errors.New(result.Reason)
 	} else {
 		originalState, requestID := w.State, w.RequestID
-		w, a, err = c.external(ctx, tx, st, wpID, a.ID, a.Generation, func(child context.Context) { result, checkErr = c.verify(child, contract, req) })
+		w, a, result, checkErr, err = c.verifyWithSeat(ctx, tx, st, *wp, w, a, contract, req)
 		if err != nil {
 			return nil, err
+		}
+		if needsBrowser(*wp) && errors.Is(checkErr, ErrVerifierPending) {
+			// The same operation key can collect the receipt; keep the seat.
+			return st, checkErr
 		}
 		if a != latest(w) || w.RequestID != requestID || w.State != originalState {
 			// An owner or generation fence won while the verifier was running.

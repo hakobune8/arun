@@ -139,6 +139,10 @@ func MainWorker() error {
 	if err != nil {
 		return err
 	}
+	return runApprovedEdits(root, edits)
+}
+
+func runApprovedEdits(root string, edits []Edit) error {
 	steps := make([]runtime.Step, len(edits))
 	for i, edit := range edits {
 		steps[i] = runtime.Step{StepNumber: i + 1, Action: "edit", Description: "Apply the approved edit", TargetFiles: []string{edit.Path}}
