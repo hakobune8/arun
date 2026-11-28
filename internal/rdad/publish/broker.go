@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -72,7 +73,7 @@ func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 
 // Accept the ordinary config emitted by git init --bare. In particular, an
 // include, URL rewrite, remote helper or repository-controlled executable is invalid.
-func bare(ctx context.Context, dir string) error {
+func bare(ctx context.Context, dir, publicationRef string) error {
 	if !filepath.IsAbs(dir) {
 		return errors.New("bare repository path must be absolute")
 	}
@@ -90,6 +91,8 @@ func bare(ctx context.Context, dir string) error {
 		return fmt.Errorf("read bare repository config: %w", err)
 	}
 	hasBare := false
+	var hiddenRefs []string
+	denyDeletes := false
 	for _, entry := range strings.Split(strings.TrimRight(string(data), "\x00"), "\x00") {
 		k, v, ok := strings.Cut(entry, "\n")
 		if !ok {
@@ -105,6 +108,13 @@ func bare(ctx context.Context, dir string) error {
 				return errors.New("destination is not bare")
 			}
 			hasBare = true
+		case "receive.hiderefs":
+			hiddenRefs = append(hiddenRefs, v)
+		case "receive.denydeletes":
+			if v != "true" || denyDeletes {
+				return errors.New("invalid deletion policy")
+			}
+			denyDeletes = true
 		case "core.filemode", "core.ignorecase", "core.precomposeunicode", "core.logallrefupdates":
 			if v != "true" && v != "false" {
 				return errors.New("invalid bare config flag")
@@ -115,6 +125,13 @@ func bare(ctx context.Context, dir string) error {
 	}
 	if !hasBare {
 		return errors.New("bare repository required")
+	}
+	// A protected destination may hide all refs and unhide the granted ref.
+	// Preserve order: Git evaluates later hideRefs rules first.
+	if denyDeletes || len(hiddenRefs) != 0 {
+		if publicationRef == "" || !denyDeletes || !slices.Equal(hiddenRefs, []string{"refs/", "!" + publicationRef}) {
+			return errors.New("receive policy does not match publication grant")
+		}
 	}
 	return filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
@@ -160,10 +177,10 @@ func (b Broker) destination(ctx context.Context, g Grant) (string, string, error
 	if candidate == target || strings.HasPrefix(candidate, root+string(os.PathSeparator)) || strings.HasPrefix(root, candidate+string(os.PathSeparator)) {
 		return "", "", errors.New("candidate and publication stores must be separate")
 	}
-	if err := bare(ctx, target); err != nil {
+	if err := bare(ctx, target, g.Ref); err != nil {
 		return "", "", err
 	}
-	if err := bare(ctx, b.CandidateGitDir); err != nil {
+	if err := bare(ctx, b.CandidateGitDir, ""); err != nil {
 		return "", "", err
 	}
 	// Local branch names can also be symbolic refs. The grant authorizes only
