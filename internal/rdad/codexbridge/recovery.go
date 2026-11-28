@@ -14,6 +14,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/native"
 )
 
@@ -50,8 +51,9 @@ func (r Receiver) RecoverObservation(ctx context.Context, id, review string, pac
 	if r.Authorize == nil || r.engine() != "codex" || !slices.Contains(job.Capabilities, "worker:"+r.Worker) || !validDigest(r.CLISHA256) || r.CLIVersion == "" {
 		return errors.New("recovery requires the assigned Codex worker and operator grant")
 	}
-	if err = r.Authorize(ctx, job); err != nil {
-		return err
+	authorizationErr := r.Authorize(ctx, job)
+	if authorizationErr != nil && (!r.canRetainCost(job) || !errors.Is(authorizationErr, rdad.ErrConflict) && !errors.Is(authorizationErr, rdad.ErrForbidden)) {
+		return authorizationErr
 	}
 	dir, reservation, err := r.upstreamState(id)
 	if err != nil {
@@ -113,7 +115,10 @@ func (r Receiver) RecoverObservation(ctx context.Context, id, review string, pac
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return saveObservation(filepath.Join(root, "observation.json"), cli.Output)
+	if authorizationErr != nil {
+		return saveObservation(filepath.Join(root, "cost-observation.json"), cli.Output)
+	}
+	return r.retainOutput(ctx, job, root, cli.Output)
 }
 
 func checkFinalMessage(event []byte, finalSHA string, edits []native.Edit) error {

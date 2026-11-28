@@ -161,7 +161,7 @@ func TestUncertainCountNeverRepeated(t *testing.T) {
 	}
 	f := Forwarder{Counter: tool}
 	for _, raw := range []string{"original", "original", "altered"} {
-		if _, err := f.count(context.Background(), root, []byte(raw)); err == nil {
+		if _, err := f.count(context.Background(), root, []byte(raw), rdad.Dispatch{}); err == nil {
 			t.Fatal("unknown count accepted")
 		}
 	}

@@ -155,7 +155,7 @@ func (r Receiver) ClaimSend(ctx context.Context, id string, body []byte, counted
 		return empty, err
 	}
 	state := filepath.Join(dir, "upstream")
-	if err = os.Mkdir(state, 0700); err != nil {
+	if err = r.fenced(ctx, job, func() error { return os.Mkdir(state, 0700) }); err != nil {
 		return empty, fmt.Errorf("send already claimed or unavailable: %w", err)
 	}
 	if err = syncDir(dir); err != nil {

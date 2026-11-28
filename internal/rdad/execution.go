@@ -5,13 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 )
 
+// TryWorkerDelivery acquires the original transport's process-scoped lock.
+// While its response is being drained, ordinary process exit can precede
+// delivery of the validated stdout to the broker. A receiver crash releases it.
+func TryWorkerDelivery(brokerDir string) (*os.File, error) {
+	return lockWriter(filepath.Join(brokerDir, "delivery.lock"))
+}
+
 type WorkerObservation struct {
+	WorkerEnd    string `json:"workerEnd,omitempty"`
 	ExecutionID  string `json:"executionId"`
 	Generation   int    `json:"generation"`
 	Terminal     bool   `json:"terminal"`
@@ -59,7 +68,7 @@ func unresolvedOtherWorker(st *State, wp string) bool {
 			continue
 		}
 		for _, a := range work.Attempts {
-			if !a.Terminated && (a.State == "indeterminate" || a.State == "superseded" || a.State == "cancel_requested") {
+			if a.WorkerEnd != "" && a.Spent == nil || !a.Terminated && (a.State == "indeterminate" || a.State == "superseded" || a.State == "cancel_requested") {
 				return true
 			}
 		}
@@ -146,10 +155,30 @@ func (c *Controller) external(ctx context.Context, tx *writerTxn, st *State, wp,
 	return c.validateLease(st, wp, id, gen)
 }
 
+func (c *Controller) requiresWorkerEnd(wp string) bool {
+	p := c.spec(wp)
+	if p == nil {
+		return false
+	}
+	engine, _ := packageEngine(*p)
+	adapter, ok := c.Adapters[engine].(interface{ RequiresTerminalBeforeReassign() bool })
+	return ok && adapter.RequiresTerminalBeforeReassign()
+}
+
 func (c *Controller) recordObservation(st *State, wp string, obs WorkerObservation) error {
 	w, a, err := c.validateLease(st, wp, obs.ExecutionID, obs.Generation)
 	if err != nil {
 		return err
+	}
+	if obs.CandidateSHA != "" && a.CandidateSHA == "" && c.requiresWorkerEnd(wp) &&
+		(a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.WorkerEnd != "") {
+		return fmt.Errorf("%w: success for a fenced worker", ErrConflict)
+	}
+	if obs.WorkerEnd != "" && (obs.WorkerEnd != "terminated" && obs.WorkerEnd != "lost" || !obs.Terminal || obs.CandidateSHA != "" || a.CandidateSHA != "" || a.ReportedSHA != "") {
+		return ErrInvalid
+	}
+	if a.WorkerEnd != "" && (obs.CandidateSHA != "" || obs.WorkerEnd != "" && obs.WorkerEnd != a.WorkerEnd) {
+		return ErrConflict
 	}
 	if obs.CandidateSHA != "" && (!obs.Terminal || !gitSHA.MatchString(obs.CandidateSHA)) ||
 		obs.Units != nil && (!obs.Terminal || *obs.Units < 0 || *obs.Units > a.Reserved) {
@@ -163,6 +192,9 @@ func (c *Controller) recordObservation(st *State, wp string, obs WorkerObservati
 	}
 	if !obs.Terminal {
 		return nil
+	}
+	if obs.WorkerEnd != "" {
+		a.WorkerEnd = obs.WorkerEnd
 	}
 	releaseBrowser(st, wp, a, "builder", a.ID)
 	newTerminal := !a.Terminated
@@ -198,6 +230,16 @@ func (c *Controller) recordObservation(st *State, wp string, obs WorkerObservati
 		a.State = "verifying"
 		w.Reason = ""
 		w.BlockedKind = ""
+	} else if a.WorkerEnd != "" && w.State != "canceled" {
+		a.State = "stopped"
+		w.BlockedKind = "worker_stopped"
+		reason := "registered worker stopped; reconcile outstanding usage before reassignment"
+		if a.Spent != nil {
+			reason = "registered worker stopped; owner may reassign the approved revision"
+		}
+		if w.State != "blocked" || w.Reason != reason {
+			block(st, w, reason)
+		}
 	} else if (w.State == "building" || w.State == "reconciling") && a.CandidateSHA == "" {
 		a.State = "indeterminate"
 		w.BlockedKind = "unknown"
@@ -319,10 +361,13 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 			a.State = "canceled"
 		}
 	case "reassign":
-		if w.State != "building" && w.State != "reconciling" && w.BlockedKind != "unknown" {
+		if w.State != "building" && w.State != "reconciling" && w.BlockedKind != "unknown" && w.BlockedKind != "worker_stopped" {
 			return nil, ErrConflict
 		}
 		p := c.spec(wp)
+		if c.requiresWorkerEnd(wp) && (!a.Terminated || a.Spent == nil) {
+			return nil, fmt.Errorf("%w: prior registered worker termination and usage must be reconciled", ErrConflict)
+		}
 		ri := revisionIndex(*a)
 		rev := p.Attempts[ri]
 		if why := c.preflight(*p, w, len(w.Attempts), "reassign"); why != "" {

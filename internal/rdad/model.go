@@ -43,6 +43,7 @@ type Revision struct {
 }
 
 type Attempt struct {
+	WorkerEnd      string          `json:"workerEnd,omitempty"`
 	BrowserLease   *BrowserLease   `json:"browserLease,omitempty"`
 	ReportedSHA    string          `json:"reportedSHA,omitempty"` // a returned build result awaiting independent handle reconciliation
 	Revision       int             `json:"revision,omitempty"`    // one-based approved revision, independent of lease generation

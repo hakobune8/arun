@@ -105,6 +105,12 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 				continue
 			}
 			current := a == latest(w)
+			// Reassignment saves its new reservation before the next pump can publish the
+			// immutable job. Let the registered adapter Start that generation. A crash
+			// after publishing is safe because mailbox Start compares existing bytes.
+			if current && mayDispatch && w.State == "building" && a.State == "building" && a.Operation == "reassign" && c.requiresWorkerEnd(wp.ID) {
+				continue
+			}
 			driving := current && (w.State == "building" || w.State == "reconciling" || w.BlockedKind == "unknown")
 			obs, err := c.observeAttempt(ctx, wp.ID, *a)
 			absent := errors.Is(err, ErrWorkerAbsent)
@@ -145,6 +151,13 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 				}
 				w.BlockedKind = "authority"
 				block(st, w, why)
+			}
+			// A receipt written under the original lease can be collected after
+			// cancellation, even if no Pump saw it before the owner canceled.
+			// The adapter has validated its candidate and meter. Collect only
+			// terminality and cost; never advance the withdrawn candidate.
+			if obs.Terminal && c.requiresWorkerEnd(wp.ID) && (w.State == "cancel_requested" || w.State == "canceled" || !current || a.WorkerEnd != "") {
+				obs.CandidateSHA = ""
 			}
 			if err = c.recordObservation(st, wp.ID, obs); err != nil {
 				problem = errors.Join(problem, err)

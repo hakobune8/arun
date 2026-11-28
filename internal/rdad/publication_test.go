@@ -3,6 +3,7 @@
 package rdad
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -178,6 +179,11 @@ func TestPublicationCrashAfterRealPush(t *testing.T) {
 			if pub.Status != want || seen.SHA != refSHA || pub.ObservedSHA != refSHA || before != 1 || gateCount(st, "publication_dispatch") != 1 {
 				t.Fatalf("unexpected recovery %+v actual %+v", pub, seen)
 			}
+			if third {
+				requireConflictRecovery(t, pub, grant, outsider, p.Owner)
+			} else if pub.Recovery != nil {
+				t.Fatalf("published record has conflict instructions: %+v", pub)
+			}
 		})
 	}
 }
@@ -196,6 +202,72 @@ func (d *delayedPublication) Push(_ context.Context, _ publish.Grant, _, _ strin
 	}
 	d.dispatches++
 	return nil
+}
+
+func requireConflictRecovery(t *testing.T, pub *Publication, g PublicationGrant, observed, owner string) {
+	t.Helper()
+	if pub == nil || pub.Status != "conflict" || pub.PublicationGrant != g || pub.ObservedSHA != observed ||
+		pub.Recovery == nil || pub.Recovery.Owner != owner || !strings.Contains(pub.Recovery.ResumeCondition, "new publication grant") ||
+		!strings.Contains(pub.Recovery.ResumeCondition, "expected old commit") {
+		t.Fatalf("missing observed target or recovery action: %+v", pub)
+	}
+}
+
+func TestPublicationConflictReadbackForLegacyLedger(t *testing.T) {
+	p := testPlan()
+	g := PublicationGrant{Remote: "fixture.git", Ref: "refs/heads/review", ExpectedOld: publish.Absent}
+	p.Packages[0].Publication = &g
+	required := true
+	p.Packages[0].HumanGate = &required
+	p.Operations = append(p.Operations, "publish", "decide")
+	p.Delegates = []Delegation{
+		{WP: "first", Actor: "reviewer", Operations: []string{"view"}, Expires: p.Expires},
+		{WP: "second", Actor: "other", Operations: []string{"view"}, Expires: p.Expires},
+	}
+	c := fixtureController(t, filepath.Join(t.TempDir(), "phase"), p, fixtureBuild, passVerify)
+	b := &delayedPublication{ref: strings.Repeat("e", 40)}
+	c.Publisher = b
+	ctx := context.Background()
+	st, err := c.Start(ctx, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Decide(ctx, p.Owner, gateAnswer(st, "first", "approve")); err != nil {
+		t.Fatal(err)
+	}
+	st, err = c.Publish(ctx, "send", "first")
+	if !errors.Is(err, ErrConflict) || b.dispatches != 0 {
+		t.Fatalf("expected conflict before dispatch: %v, %d dispatches", err, b.dispatches)
+	}
+	pub := st.Work["first"].Publications["send"]
+	requireConflictRecovery(t, pub, g, b.ref, p.Owner)
+	// The historical ledger contains the broker's observation and no recovery fields.
+	pub.Recovery = nil
+	if err := c.save(st); err != nil {
+		t.Fatal(err)
+	}
+	ledgerPath := filepath.Join(c.dir, "phase.json")
+	before, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, actor := range []string{p.Owner, "reviewer", "other"} {
+		view, err := c.View(ctx, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if actor == "other" {
+			if view.Work["first"] != nil {
+				t.Fatal("publication escaped the authorized work package")
+			}
+			continue
+		}
+		requireConflictRecovery(t, view.Work["first"].Publications["send"], g, b.ref, p.Owner)
+	}
+	after, err := os.ReadFile(ledgerPath)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("reading legacy publication rewrote its history: %v", err)
+	}
 }
 
 func TestUnknownPublicationObservedAfterRevocation(t *testing.T) {

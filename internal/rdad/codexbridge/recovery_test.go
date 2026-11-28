@@ -8,15 +8,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hakobune8/arun/internal/rdad"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
-func TestOperatorRecoversOriginalCLIObservation(t *testing.T) {
+func TestOperatorRecoversOriginalCLIObservation(t *testing.T) { testOriginalCLIObservation(t, false) }
+func TestStoppedCodexSettlesOriginalUsageWithoutCandidate(t *testing.T) {
+	testOriginalCLIObservation(t, true)
+}
+func testOriginalCLIObservation(t *testing.T, stopped bool) {
 	r, job, out := setupReceiver(t)
 	ctx := context.Background()
+	if stopped {
+		r.Fence = func(_ context.Context, _ rdad.Dispatch, fn func() error) error { return fn() }
+	}
 	encode := func(x any) []byte {
 		b, err := json.Marshal(x)
 		if err != nil {
@@ -79,6 +88,63 @@ func TestOperatorRecoversOriginalCLIObservation(t *testing.T) {
 	cli["finalMessageSHA256"] = digest([]byte(final))
 	if err := r.RecoverObservation(ctx, testID, digest(nil), packet()); err == nil {
 		t.Fatal("accepted unreviewed packet")
+	}
+	if stopped {
+		dir := filepath.Join(r.Exchange, "broker", testID)
+		live := lifecycleResponse{Worker: r.Worker, ExecutionID: testID, Generation: job.Generation, JobSHA256: digest(rawJob), State: "live",
+			Binding: processBinding{"pod", 32, "431", r.CLISHA256}, ObservedAt: time.Now().UTC(), EvidenceSHA256: digest([]byte("physical live observation"))}
+		if err := recordJSON(filepath.Join(dir, "process-live.json"), live); err != nil {
+			t.Fatal(err)
+		}
+		end := live
+		end.State = "lost"
+		end.ObservedAt = time.Now().UTC()
+		end.EvidenceSHA256 = digest([]byte("physical terminal observation"))
+		if err := recordJSON(filepath.Join(dir, "process-end.json"), end); err != nil {
+			t.Fatal(err)
+		}
+		r.Authorize = func(context.Context, rdad.Dispatch) error { return rdad.ErrConflict }
+		r.Fence = func(context.Context, rdad.Dispatch, func() error) error { return rdad.ErrConflict }
+		if err := recover(); err != nil {
+			t.Fatal(err)
+		}
+		// No candidate callback or lease resurrection is necessary for accounting.
+		read := func() rdad.WorkerObservation {
+			obs, err := (LifecycleTool{}).Observe(ctx, r.Exchange, job, rawJob, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return obs
+		}
+		if obs := read(); !obs.Terminal || obs.Units != nil {
+			t.Fatal("unsettled gateway released reservation", obs)
+		}
+		zero, i, o := int64(0), int64(5), int64(2)
+		if err := r.RecordGateway(testID, GatewayReceipt{"gateway", &zero, &zero}); err == nil || read().Units != nil {
+			t.Fatal("discordant counters released reservation")
+		}
+		if err := r.RecordGateway(testID, GatewayReceipt{"gateway", &i, &o}); err != nil {
+			t.Fatal(err)
+		}
+		for j := 0; j < 2; j++ {
+			if err := recover(); err != nil {
+				t.Fatal(err)
+			}
+			obs := read()
+			if !obs.Terminal || obs.WorkerEnd != "lost" || obs.Units == nil || *obs.Units != 7 {
+				t.Fatal("lost original paid usage", obs)
+			}
+		}
+		if _, err := r.Receive(ctx, testID, nil); err == nil {
+			t.Fatal("released dead candidate")
+		}
+		if _, err := os.Stat(filepath.Join(r.Exchange, "results", testID+".json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("published candidate", err)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "observation.json")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("cost-only evidence entered staging", err)
+		}
+		return
 	}
 	for i := 0; i < 2; i++ {
 		if err := recover(); err != nil {

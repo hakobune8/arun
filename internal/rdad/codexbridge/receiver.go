@@ -84,7 +84,10 @@ type Receipt struct {
 	MeasurementSHA256 string `json:"measurementSHA256"`
 }
 
+type DispatchFence func(context.Context, rdad.Dispatch, func() error) error
+
 type Receiver struct {
+	Fence      DispatchFence
 	Finance    func(context.Context, SendReservation) (FinanceReceipt, error)
 	Engine     string
 	Authorize  func(context.Context, rdad.Dispatch) error
@@ -241,6 +244,36 @@ func (r Receiver) validate(job rdad.Dispatch, sha string, o Output) error {
 	return nil
 }
 
+// Existing installations use their original retained-result semantics. With a
+// lifecycle observer, the writer lock covers lease validation and the effect.
+func (r Receiver) fenced(ctx context.Context, job rdad.Dispatch, fn func() error) error {
+	if r.Fence == nil {
+		return fn()
+	}
+	return r.Fence(ctx, job, func() error {
+		path := filepath.Join(r.Exchange, "broker", job.Request.ExecutionID, "process-end.json")
+		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%w: worker already ended or unavailable", rdad.ErrConflict)
+		}
+		return fn()
+	})
+}
+
+func (r Receiver) retainOutput(ctx context.Context, job rdad.Dispatch, dir string, out Output) error {
+	err := r.fenced(ctx, job, func() error { return saveObservation(filepath.Join(dir, "observation.json"), out) })
+	if (errors.Is(err, rdad.ErrConflict) || errors.Is(err, rdad.ErrForbidden)) && r.canRetainCost(job) {
+		// This path is never read by Receive or by the candidate publication code.
+		// The CLI has already been validated against the original immutable job.
+		if costErr := saveObservation(filepath.Join(dir, "cost-observation.json"), out); costErr != nil {
+			return errors.Join(err, costErr)
+		}
+	}
+	return err
+}
+func (r Receiver) canRetainCost(job rdad.Dispatch) bool {
+	return r.Fence != nil && job.Engine == "codex" && slices.Contains(job.Capabilities, UpstreamMeter)
+}
+
 // Receive durably claims the execution before invoking deliver. Once a complete
 // output is recorded, retries can finish publication even after the grant ends.
 // A claim with no output represents an uncertain call and is never reissued.
@@ -312,6 +345,19 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		if err = publish(claim, []byte(sha)); err != nil {
 			return empty, err
 		}
+		var delivery *os.File
+		if r.Fence != nil {
+			delivery, err = rdad.TryWorkerDelivery(state)
+			if err != nil {
+				return empty, err
+			}
+			// Keep the output in flight until it is durably recorded, across any
+			// process-exit observation and the writer fence used by retainOutput.
+			defer delivery.Close()
+			if err = recordJSON(filepath.Join(state, "worker-identity.json"), receiverIdentity{Worker: r.Worker, ExecutableSHA256: r.CLISHA256, CLIVersion: r.CLIVersion}); err != nil {
+				return empty, err
+			}
+		}
 		if !time.Now().Before(job.Expires) {
 			return empty, errors.New("job grant expired")
 		}
@@ -335,7 +381,7 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		if err = r.validate(job, sha, o); err != nil {
 			return empty, err
 		}
-		if err = saveObservation(observation, o); err != nil {
+		if err = r.retainOutput(ctx, job, state, o); err != nil {
 			return empty, err
 		}
 	} else {
@@ -364,6 +410,29 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 			return empty, fmt.Errorf("waiting for upstream usage reconciliation: %w", err)
 		}
 	}
+	if r.Fence != nil {
+		var previous Receipt
+		err = loadJSON(filepath.Join(r.Exchange, "results", id+".json"), &previous)
+		if err == nil {
+			if previous.JobSHA256 != sha || !previous.Terminal || previous.MeasurementSHA256 != digest(saved) {
+				return empty, errors.New("inconsistent prior worker receipt")
+			}
+			return previous, nil
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			return empty, err
+		}
+	}
+	var receipt Receipt
+	err = r.fenced(ctx, job, func() error {
+		var err error
+		receipt, err = r.finish(ctx, id, sha, state, job, result, saved)
+		return err
+	})
+	return receipt, err
+}
+func (r Receiver) finish(ctx context.Context, id, sha, state string, job rdad.Dispatch, result savedOutput, saved []byte) (Receipt, error) {
+	var empty Receipt
 	candidate, files, err := r.stage(ctx, state, job, result)
 	if err != nil {
 		return empty, err

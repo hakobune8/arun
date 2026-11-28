@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/hakobune8/arun/internal/rdad"
 	"io"
 	"os"
 	"path/filepath"
@@ -58,11 +59,11 @@ type inputCount struct {
 
 // A crash between the exclusive claim and the persisted count is unresolved.
 // The counting endpoint may have seen the input already, so do not retry.
-func (f Forwarder) count(ctx context.Context, root string, body []byte) (int64, error) {
+func (f Forwarder) count(ctx context.Context, root string, body []byte, job rdad.Dispatch) (int64, error) {
 	state := filepath.Join(root, "upstream-count")
 	sha := digest(body)
 	var count inputCount
-	if err := os.Mkdir(state, 0700); err == nil {
+	if err := f.Receiver.fenced(ctx, job, func() error { return os.Mkdir(state, 0700) }); err == nil {
 		if err = syncDir(root); err != nil {
 			return 0, err
 		}

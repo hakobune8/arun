@@ -80,7 +80,7 @@ func (f Forwarder) stream(ctx context.Context, raw []byte, emit func([]byte) err
 	if err != nil || profile != f.ProfileSHA256 {
 		return errors.New("request differs from the operator-approved CLI profile")
 	}
-	count, err := f.count(ctx, root, body)
+	count, err := f.count(ctx, root, body, job)
 	if err != nil {
 		return err
 	}

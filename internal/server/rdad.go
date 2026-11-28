@@ -68,10 +68,10 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	}
 	c.Adapters = make(map[string]rdad.ExecutionAdapter)
 	if cfg.NativeDirectory != "" {
-		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native"}
+		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native", lifecycle: cfg.WorkerLifecycle["native"]}
 	}
 	if cfg.CodexDirectory != "" {
-		c.Adapters["codex"] = codexMailbox{directory: cfg.CodexDirectory, gitDir: adapter.GitDir()}
+		c.Adapters["codex"] = codexMailbox{directory: cfg.CodexDirectory, gitDir: adapter.GitDir(), lifecycle: cfg.WorkerLifecycle["codex"]}
 	}
 	c.Publisher = &publish.Broker{CandidateGitDir: adapter.GitDir(), RemoteRoot: filepath.Join(cfg.Directory, "remotes")}
 	if cfg.ProposalDirectory != "" {
@@ -125,7 +125,7 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
+		if !reflect.DeepEqual(current.WorkerLifecycle, cfg.WorkerLifecycle) || !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
@@ -136,7 +136,28 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 // The operator owns this exchange. The local broker consumes immutable jobs,
 // stages candidate commits in the protected Git store, and atomically publishes
 // a receipt under results/. Execution workers do not write these records.
-type codexMailbox struct{ directory, gitDir, engine string }
+type codexMailbox struct {
+	directory, gitDir, engine string
+	lifecycle                 *codexbridge.LifecycleTool
+}
+
+func (m codexMailbox) RequiresTerminalBeforeReassign() bool { return m.lifecycle != nil }
+
+// The terminal marker is published before updating the phase. This also closes
+// the dispatch window if the controller stops between those two writes.
+func (m codexMailbox) CheckProcessFence(id string) error {
+	if m.lifecycle == nil {
+		return nil
+	}
+	_, err := os.Lstat(filepath.Join(m.directory, "broker", id, "process-end.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("registered process already ended")
+	}
+	return err
+}
 
 func (m codexMailbox) engineName() string {
 	if m.engine == "" {
@@ -388,12 +409,18 @@ func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (r
 	if json.Unmarshal(jobBytes, &job) != nil || job.Engine != m.engineName() || job.WP != wp || job.Request.ExecutionID != a.ID || job.Request.Attempt != a.Number || job.Request.BaseSHA != a.BaseSHA || job.Generation != a.Generation || job.Reserved != a.Reserved {
 		return obs, errors.New("registered dispatch differs from saved attempt")
 	}
+	if m.lifecycle != nil && m.CheckProcessFence(a.ID) != nil {
+		return m.lifecycle.Observe(ctx, m.directory, job, jobBytes, a.State == "cancel_requested")
+	}
 	path, err := m.path("results", a.ID+".json")
 	if err != nil {
 		return obs, err
 	}
 	data, err := readWorkerRecord(path, 64<<10)
 	if errors.Is(err, os.ErrNotExist) {
+		if m.lifecycle != nil {
+			return m.lifecycle.Observe(ctx, m.directory, job, jobBytes, a.State == "cancel_requested")
+		}
 		return obs, nil
 	}
 	if err != nil {
@@ -462,7 +489,11 @@ func CodexReceiver(grantPath, worker, version, cliSHA string) (codexbridge.Recei
 		return codexbridge.Receiver{}, err
 	}
 	adapter := native.Adapter{SourceRepo: cfg.Repository, StoreDir: filepath.Join(cfg.Directory, "native")}
-	return codexbridge.Receiver{Exchange: cfg.CodexDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLIVersion: version, CLISHA256: cliSHA, Authorize: c.CheckDispatch}, nil
+	var fence codexbridge.DispatchFence
+	if cfg.WorkerLifecycle["codex"] != nil {
+		fence = c.WithDispatchFence
+	}
+	return codexbridge.Receiver{Fence: fence, Exchange: cfg.CodexDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLIVersion: version, CLISHA256: cliSHA, Authorize: c.CheckDispatch}, nil
 }
 
 // NativeReceiver selects the worker and binary installed for the Native exchange.
@@ -492,7 +523,11 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 		return codexbridge.Receiver{}, err
 	}
 	adapter := native.Adapter{SourceRepo: cfg.Repository, StoreDir: filepath.Join(cfg.Directory, "native")}
-	return codexbridge.Receiver{Engine: "native", Exchange: cfg.NativeDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLISHA256: binarySHA, Authorize: func(ctx context.Context, job rdad.Dispatch) error {
+	var fence codexbridge.DispatchFence
+	if cfg.WorkerLifecycle["native"] != nil {
+		fence = c.WithDispatchFence
+	}
+	return codexbridge.Receiver{Fence: fence, Engine: "native", Exchange: cfg.NativeDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLISHA256: binarySHA, Authorize: func(ctx context.Context, job rdad.Dispatch) error {
 		current, err := readWorkerRecord(path, 64<<10)
 		if err != nil || !bytes.Equal(raw, current) {
 			return errors.New("Native registration changed before dispatch")

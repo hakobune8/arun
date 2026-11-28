@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/codexbridge"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
@@ -20,16 +21,17 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
-	IndependentVerifier *verifylink.Config   `json:"independentVerifier,omitempty"`
-	NativeDirectory     string               `json:"nativeDirectory,omitempty"`
-	CodexDirectory      string               `json:"codexDirectory,omitempty"`
-	StartKey            string               `json:"startKey,omitempty"`
-	ProposalDirectory   string               `json:"proposalDirectory,omitempty"`
-	EvidencePolicy      verify.StoragePolicy `json:"evidencePolicy,omitempty"`
-	OutputsDirectory    string               `json:"outputsDirectory,omitempty"`
-	Repository          string               `json:"repository"`
-	Directory           string               `json:"directory"`
-	Plan                rdad.Plan            `json:"plan"`
+	WorkerLifecycle     map[string]*codexbridge.LifecycleTool `json:"workerLifecycle,omitempty"`
+	IndependentVerifier *verifylink.Config                    `json:"independentVerifier,omitempty"`
+	NativeDirectory     string                                `json:"nativeDirectory,omitempty"`
+	CodexDirectory      string                                `json:"codexDirectory,omitempty"`
+	StartKey            string                                `json:"startKey,omitempty"`
+	ProposalDirectory   string                                `json:"proposalDirectory,omitempty"`
+	EvidencePolicy      verify.StoragePolicy                  `json:"evidencePolicy,omitempty"`
+	OutputsDirectory    string                                `json:"outputsDirectory,omitempty"`
+	Repository          string                                `json:"repository"`
+	Directory           string                                `json:"directory"`
+	Plan                rdad.Plan                             `json:"plan"`
 }
 
 func rdadWithin(path, parent string) bool {
@@ -107,6 +109,20 @@ func readRDADConfig(path string) (rdadConfig, error) {
 			}
 		}
 		roots = append(roots, *sidecar)
+	}
+	for engine, tool := range config.WorkerLifecycle {
+		if tool == nil || engine != "native" && engine != "codex" || engine == "native" && config.NativeDirectory == "" || engine == "codex" && config.CodexDirectory == "" {
+			return config, errors.New("invalid registered lifecycle observer")
+		}
+		resolved, err := rdadRealPath(tool.Executable)
+		if err != nil || filepath.Clean(tool.Executable) != resolved || !isWorkerDigest(tool.SHA256) {
+			return config, errors.New("invalid lifecycle observer executable or pin")
+		}
+		for _, root := range roots {
+			if rdadWithin(resolved, root) {
+				return config, errors.New("lifecycle observer must be installed outside build and exchange directories")
+			}
+		}
 	}
 	if config.EvidencePolicy.LimitBytes < 0 || config.EvidencePolicy.LimitBytes > verify.DefaultLimit || config.EvidencePolicy.MinFreeBytes < 0 {
 		return config, errors.New("invalid evidence budget")

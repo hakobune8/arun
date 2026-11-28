@@ -598,8 +598,23 @@ func (c *Controller) dispatchSpec(engine string, wp Package, w *Work, a *Attempt
 	}, nil
 }
 
-// CheckDispatch rechecks a queued execution against the current grant and
-// saved reservation immediately before a broker releases the job to a worker.
+// WithDispatchFence serializes a registered-worker side effect with cancellation and recovery.
+func (c *Controller) WithDispatchFence(ctx context.Context, job Dispatch, fn func() error) error {
+	if fn == nil {
+		return ErrInvalid
+	}
+	lock, err := c.gateWriter(ctx)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err = c.CheckDispatch(ctx, job); err != nil {
+		return err
+	}
+	return fn()
+}
+
+// CheckDispatch rechecks the queued execution against the current grant and saved reservation.
 func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -628,6 +643,11 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
 	}
 	if engine != job.Engine || !namedWorker(*wp, engine) || c.Adapters[engine] == nil {
 		return fmt.Errorf("%w: adapter binding has changed", ErrConflict)
+	}
+	if registered, ok := c.Adapters[engine].(interface{ CheckProcessFence(string) error }); ok {
+		if err := registered.CheckProcessFence(a.ID); err != nil {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
 	}
 	edits, err := c.editsFor(*wp, *a)
 	if err != nil {

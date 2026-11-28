@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -18,19 +19,47 @@ type PublicationBroker interface {
 	Push(context.Context, publish.Grant, string, string, *os.File, func() error) error
 }
 
+// PublicationRecovery describes the new authorization required after a terminal publication conflict.
+type PublicationRecovery struct {
+	Owner           string `json:"owner"`
+	ResumeCondition string `json:"resumeCondition"`
+}
+
+func conflictRecovery(owner string) *PublicationRecovery {
+	return &PublicationRecovery{
+		Owner:           owner,
+		ResumeCondition: "Review the remote ref and reconcile the competing change. Authorize a new publication grant with the reviewed ref and expected old commit before publishing again.",
+	}
+}
+
 // The intent binds one execution generation and one expected ref value before a
 // transport can be launched. Observations describe the actual remote, including
 // when a controller was restarted without receiving the previous command result.
 type Publication struct {
 	PublicationGrant
-	ExecutionID    string `json:"executionId"`
-	Generation     int    `json:"generation"`
-	CandidateSHA   string `json:"candidateSHA"`
-	ManifestSHA256 string `json:"manifestSHA256"`
-	RemoteID       string `json:"remoteId"`
-	Status         string `json:"status"`
-	ObservedSHA    string `json:"observedSHA,omitempty"`
-	Reason         string `json:"reason,omitempty"`
+	ExecutionID    string               `json:"executionId"`
+	Generation     int                  `json:"generation"`
+	CandidateSHA   string               `json:"candidateSHA"`
+	ManifestSHA256 string               `json:"manifestSHA256"`
+	RemoteID       string               `json:"remoteId"`
+	Status         string               `json:"status"`
+	ObservedSHA    string               `json:"observedSHA,omitempty"`
+	Reason         string               `json:"reason,omitempty"`
+	Recovery       *PublicationRecovery `json:"recovery,omitempty"`
+}
+
+// Older ledgers already contain the broker's observation. Add the grant owner's
+// recovery instructions to the authorized view without changing that observation.
+func publicationView(records map[string]*Publication, owner string) map[string]*Publication {
+	view := maps.Clone(records)
+	for key, record := range records {
+		if record != nil && record.Status == "conflict" && record.Recovery == nil {
+			copy := *record
+			copy.Recovery = conflictRecovery(owner)
+			view[key] = &copy
+		}
+	}
+	return view
 }
 
 func (c *Controller) Publish(ctx context.Context, key, wpID string) (*State, error) {
@@ -103,6 +132,9 @@ func (c *Controller) publicationResult(st *State, w *Work, key, status, observed
 	p := w.Publications[key]
 	if p.Status != status || p.ObservedSHA != observed || p.Reason != reason {
 		p.Status, p.ObservedSHA, p.Reason = status, observed, reason
+		if status == "conflict" {
+			p.Recovery = conflictRecovery(c.plan.Owner)
+		}
 		st.event("publication-broker", w.ID, "publication_"+status, key+" "+reason)
 		if err := c.save(st); err != nil {
 			return err

@@ -30,8 +30,14 @@ type Attempt = {
   verification?: Verification; rechecks?: Verification[]
 }
 type Check = { attempt: Attempt; recheck: number; result: Verification }
+type Publication = {
+  status: string; remote: string; ref: string; expectedOld: string; observedSHA?: string
+  executionId: string; candidateSHA: string; reason?: string
+  recovery?: { owner: string; resumeCondition: string }
+}
 type Work = {
   id: string; state: string; reason?: string; blockedKind?: string; requestId?: string; attempts?: Attempt[]
+  publications?: Record<string, Publication>
   recovery?: { owner: string; targetOS: string }
 }
 type BrowserObservation = {
@@ -98,6 +104,28 @@ function explain(err: unknown, t: T): string {
     return [String(err.status), hints[err.status], err.message].filter(Boolean).join(' · ')
   }
   return t('The server response could not be confirmed.', 'サーバーの応答を確認できませんでした。')
+}
+
+function PublicationConflict({ operation, record, t }: { operation: string; record: Publication; t: T }) {
+  const absent = '0000000000000000000000000000000000000000'
+  const commit = (value?: string) => value === absent ? t('Ref absent', 'ref なし') : value || t('Unavailable', '記録なし')
+  const condition = record.recovery?.resumeCondition
+  const standardCondition = 'Review the remote ref and reconcile the competing change. Authorize a new publication grant with the reviewed ref and expected old commit before publishing again.'
+  return <section data-testid="rdad-publication-conflict" className="min-w-0 rounded-os border border-amber-os p-3">
+    <h3 className="font-semibold text-amber-os">{t('Publication conflict', '公開の競合')}</h3>
+    <dl className="mt-3 grid min-w-0 gap-3 sm:grid-cols-2">
+      <Item name={t('Remote', '公開先')}>{record.remote}</Item>
+      <Item name={t('Target ref', '対象 ref')}><code>{record.ref}</code></Item>
+      <Item name={t('Expected old commit', '公開前の想定コミット')}><code>{commit(record.expectedOld)}</code></Item>
+      <Item name={t('Observed remote commit', '競合時に観測したコミット')}><code>{commit(record.observedSHA)}</code></Item>
+      <Item name={t('Candidate commit', '候補コミット')}><code>{record.candidateSHA}</code></Item>
+      <Item name={t('Publication operation', '公開操作')}><code>{operation}</code></Item>
+      <Item name={t('Recovery owner', '再開担当者')}>{record.recovery?.owner || t('Unavailable', '記録なし')}</Item>
+      <Item name={t('Resume condition', '再開条件')}>{condition === standardCondition
+        ? t(condition, '対象 ref を確認して競合した変更を調整してください。再度公開するには、確認した ref と公開前の想定コミットを指定した新しい公開権限を承認してください。')
+        : condition || t('Unavailable', '記録なし')}</Item>
+    </dl>
+  </section>
 }
 
 function TargetView({ target, t }: { target: Target; t: T }) {
@@ -389,6 +417,8 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
               {t('Dispatch resumes after the requirement above is met.', '上記の実行条件を満たすと配車を再開します。')}
             </p>}
           </>}
+          {Object.entries(work.publications ?? {}).filter(([, record]) => record.status === 'conflict').map(([operation, record]) =>
+            <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts attempts={attempts} checks={checks} t={t} />
           {request && <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} t={t} />}
