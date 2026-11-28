@@ -37,9 +37,36 @@ func (c *Controller) publicationHold(st *State, wpID string) string {
 	return ""
 }
 
+// Recovery must consult the same engine that owns the saved execution.
+func (c *Controller) observes(wp string) bool {
+	spec := c.spec(wp)
+	if spec == nil {
+		return false
+	}
+	engine, err := packageEngine(*spec)
+	return err != nil || engine != "native" || c.Reconcile != nil
+}
+
+func (c *Controller) observeAttempt(ctx context.Context, wp string, a Attempt) (WorkerObservation, error) {
+	engine, err := packageEngine(*c.spec(wp))
+	if err != nil {
+		return WorkerObservation{}, err
+	}
+	if engine == "native" {
+		return c.Reconcile(ctx, wp, a)
+	}
+	if adapter := c.Adapters[engine]; adapter != nil {
+		return adapter.Observe(ctx, wp, a)
+	}
+	return WorkerObservation{}, errors.New("recorded execution adapter unavailable")
+}
+
 func (c *Controller) pendingObservations(st *State) bool {
 	for _, w := range st.Work {
-		if c.Reconcile != nil {
+		if c.IndependentVerifierKey != "" && w.State == "verifying" {
+			return true
+		}
+		if c.observes(w.ID) {
 			for _, a := range w.Attempts {
 				if !a.Terminated || a.Spent == nil {
 					return true
@@ -58,12 +85,12 @@ func (c *Controller) pendingObservations(st *State) bool {
 // The adapter is polled for every outstanding handle. A superseded lease may
 // still own a reservation even after the current generation was accepted.
 func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch bool) (bool, error) {
-	if c.Reconcile == nil {
-		return false, nil
-	}
 	dirty := false
 	var problem error
 	for _, wp := range c.plan.Packages {
+		if !c.observes(wp.ID) {
+			continue
+		}
 		w := st.Work[wp.ID]
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
@@ -72,7 +99,7 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			}
 			current := a == latest(w)
 			driving := current && (w.State == "building" || w.State == "reconciling" || w.BlockedKind == "unknown")
-			obs, err := c.Reconcile(ctx, wp.ID, *a)
+			obs, err := c.observeAttempt(ctx, wp.ID, *a)
 			absent := errors.Is(err, ErrWorkerAbsent)
 			canDispatch := mayDispatch && c.authority("build", "verify") == ""
 			if absent {

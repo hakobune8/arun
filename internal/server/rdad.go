@@ -4,7 +4,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,18 +16,25 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/codexbridge"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/publish"
 	"github.com/hakobune8/arun/internal/rdad/verify"
+	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
 func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
+	if err := cfg.checkVerifier(); err != nil {
+		return nil, err
+	}
 	store := filepath.Join(cfg.Directory, "controller")
 	artifacts := filepath.Join(cfg.Directory, "evidence")
 	engines := filepath.Join(cfg.Directory, "native")
@@ -41,9 +51,23 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	check := func(ctx context.Context, approved verify.Contract, in verify.Request) (verify.Result, error) {
 		return verify.RunWithPolicy(ctx, adapter.GitDir(), artifacts, approved, in, cfg.OutputsDirectory, cfg.EvidencePolicy)
 	}
+	var remote *verifylink.Client
+	if cfg.IndependentVerifier != nil {
+		remote = &verifylink.Client{Config: *cfg.IndependentVerifier, GitDir: adapter.GitDir(), Store: filepath.Join(artifacts, "independent"), Policy: cfg.EvidencePolicy}
+		check = func(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+			result, err := remote.Run(ctx, contract, req)
+			if err != nil {
+				return result, fmt.Errorf("%w: %v", rdad.ErrVerifierPending, err)
+			}
+			return result, nil
+		}
+	}
 	c, err := rdad.Open(store, cfg.Plan, adapter.Build, check)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.CodexDirectory != "" {
+		c.Adapters = map[string]rdad.ExecutionAdapter{"codex": codexMailbox{directory: cfg.CodexDirectory, gitDir: adapter.GitDir()}}
 	}
 	c.Publisher = &publish.Broker{CandidateGitDir: adapter.GitDir(), RemoteRoot: filepath.Join(cfg.Directory, "remotes")}
 	if cfg.ProposalDirectory != "" {
@@ -83,17 +107,310 @@ func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
 	c.CheckEvidence = func(ctx context.Context, contract verify.Contract, in verify.Request, id string) error {
 		return verify.CheckEvidence(ctx, artifacts, contract, in, id)
 	}
+	if remote != nil {
+		c.IndependentVerifierKey = remote.Config.PublicKey
+		c.IndependentVerifierOS = remote.Config.TargetOS
+		c.CheckEvidence = remote.Check
+	}
 	c.CurrentPlan = func() (rdad.Plan, error) {
 		current, err := readRDADConfig(s.rdadPath)
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
+		if !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
 	}
 	return c, nil
+}
+
+// The operator owns this exchange. The local broker consumes immutable jobs,
+// stages candidate commits in the protected Git store, and atomically publishes
+// a receipt under results/. Execution workers do not write these records.
+type codexMailbox struct{ directory, gitDir string }
+
+type codexRegistration struct {
+	Worker       string    `json:"worker"`
+	Engine       string    `json:"engine"`
+	Protocol     int       `json:"protocol"`
+	OS           string    `json:"os"`
+	Capabilities []string  `json:"capabilities"`
+	Expires      time.Time `json:"expires"`
+}
+
+func (m codexMailbox) path(subdir, name string) (string, error) {
+	dir := m.directory
+	if subdir != "" {
+		dir = filepath.Join(dir, subdir)
+	}
+	for _, p := range []string{m.directory, dir} {
+		info, err := os.Lstat(p)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return "", errors.New("Codex exchange directory unavailable or not private")
+		}
+	}
+	if filepath.Base(name) != name || name == "." || name == ".." {
+		return "", errors.New("invalid worker record name")
+	}
+	return filepath.Join(dir, name), nil
+}
+
+func readWorkerRecord(path string, limit int64) ([]byte, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > limit {
+		return nil, errors.New("invalid worker record")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errors.New("worker record changed while opening")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if int64(len(data)) > limit {
+		return nil, errors.New("worker record exceeds limit")
+	}
+	return data, err
+}
+
+func (m codexMailbox) Check(wp rdad.Package, contract verify.Contract) error {
+	path, err := m.path("", "worker.json")
+	if err != nil {
+		return err
+	}
+	data, err := readWorkerRecord(path, 64<<10)
+	if err != nil {
+		return errors.New("Codex worker registration unavailable")
+	}
+	var r codexRegistration
+	if json.Unmarshal(data, &r) != nil || r.Protocol != 1 || r.Engine != "codex" || r.Worker == "" || !time.Now().Before(r.Expires) {
+		return errors.New("Codex worker registration invalid or expired")
+	}
+	if r.OS != contract.TargetOS {
+		return errors.New("Codex worker OS differs from required OS")
+	}
+	if !slices.Contains(wp.Capabilities, "worker:"+r.Worker) {
+		return errors.New("Codex worker identity differs from grant")
+	}
+	if !slices.Contains(r.Capabilities, "isolated") {
+		return errors.New("Codex worker isolation unavailable")
+	}
+	for _, cap := range wp.Capabilities {
+		switch {
+		case cap == "engine:codex", cap == "worker:"+r.Worker, cap == "os:"+r.OS, strings.HasPrefix(cap, "verifier:"):
+		case strings.HasPrefix(cap, "worker:"), strings.HasPrefix(cap, "os:"), !slices.Contains(r.Capabilities, cap):
+			return fmt.Errorf("Codex worker lacks %s", cap)
+		}
+	}
+	for _, dir := range []string{"jobs", "results"} {
+		if _, err := m.path(dir, "check"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Publish the complete envelope once. A concurrent replay may observe the
+// same bytes, but can never replace a job already visible to the broker.
+func (m codexMailbox) Start(ctx context.Context, job rdad.Dispatch) error {
+	dest, err := m.path("jobs", job.Request.ExecutionID+".json")
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(job)
+	if err != nil {
+		return err
+	}
+	if len(data) > maxDispatchBytes {
+		return errors.New("Codex dispatch exceeds limit")
+	}
+	checkExisting := func() error {
+		saved, err := readWorkerRecord(dest, maxDispatchBytes)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(data, saved) {
+			return errors.New("Codex execution ID already binds another input")
+		}
+		return nil
+	}
+	if err := checkExisting(); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir := filepath.Dir(dest)
+	tmp, err := os.CreateTemp(dir, ".job-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err = tmp.Write(data); err == nil {
+		err = tmp.Sync()
+	}
+	err = errors.Join(err, tmp.Close())
+	if err != nil {
+		return err
+	}
+	if err = m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
+		return err
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(job.Expires) {
+		return errors.New("Codex dispatch grant expired")
+	}
+	if err = os.Link(tmp.Name(), dest); errors.Is(err, os.ErrExist) {
+		return checkExisting()
+	} else if err != nil {
+		return err
+	}
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+const maxDispatchBytes = 16 << 20
+
+// The receipt identifies an object, but only the protected repository can
+// establish its parent and the paths modified by the worker.
+func (m codexMailbox) checkCandidate(ctx context.Context, req native.Request, candidate string, boundRef bool) error {
+	if len(candidate) != 40 {
+		return errors.New("invalid Codex candidate SHA")
+	}
+	if _, err := hex.DecodeString(candidate); err != nil {
+		return errors.New("invalid Codex candidate SHA")
+	}
+	git := func(limit int, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir", m.gitDir}, args...)...)
+		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
+		out, err := cmd.StdoutPipe()
+		if err != nil {
+			return nil, err
+		}
+		if err = cmd.Start(); err != nil {
+			return nil, err
+		}
+		buf, readErr := io.ReadAll(io.LimitReader(out, int64(limit)+1))
+		out.Close()
+		if err = errors.Join(readErr, cmd.Wait()); err != nil {
+			return nil, err
+		}
+		if len(buf) > limit {
+			return nil, errors.New("Codex candidate exceeds its approved scope")
+		}
+		return buf, nil
+	}
+	if boundRef {
+		ref, err := git(41, "rev-parse", "--verify", "refs/arun/codex/"+req.ExecutionID)
+		if err != nil || string(ref) != candidate+"\n" {
+			return errors.New("Codex candidate differs from the recorded execution ref")
+		}
+	}
+	parents, err := git(82, "rev-list", "--parents", "-1", candidate, "--")
+	if err != nil || string(parents) != candidate+" "+req.BaseSHA+"\n" {
+		return errors.New("Codex candidate is not a direct child of the assigned base")
+	}
+	allowed := map[string]bool{}
+	limit := 0
+	for _, edit := range req.Edits {
+		allowed[edit.Path] = true
+		limit += len(edit.Path) + 1
+	}
+	paths, err := git(limit, "diff-tree", "--no-commit-id", "--no-renames", "-r", "--name-only", "-z", req.BaseSHA, candidate, "--")
+	if err != nil {
+		return err
+	}
+	for _, path := range bytes.Split(bytes.TrimSuffix(paths, []byte{0}), []byte{0}) {
+		if len(path) > 0 && !allowed[string(path)] {
+			return errors.New("Codex candidate changed an unapproved path")
+		}
+	}
+	return nil
+}
+
+func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (rdad.WorkerObservation, error) {
+	obs := rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}
+	if err := ctx.Err(); err != nil {
+		return obs, err
+	}
+	jobPath, err := m.path("jobs", a.ID+".json")
+	if err != nil {
+		return obs, err
+	}
+	jobBytes, err := readWorkerRecord(jobPath, maxDispatchBytes)
+	if err != nil {
+		return obs, err
+	}
+	var job rdad.Dispatch
+	if json.Unmarshal(jobBytes, &job) != nil || job.WP != wp || job.Request.ExecutionID != a.ID || job.Request.Attempt != a.Number || job.Request.BaseSHA != a.BaseSHA || job.Generation != a.Generation || job.Reserved != a.Reserved {
+		return obs, errors.New("Codex dispatch differs from saved attempt")
+	}
+	path, err := m.path("results", a.ID+".json")
+	if err != nil {
+		return obs, err
+	}
+	data, err := readWorkerRecord(path, 64<<10)
+	if errors.Is(err, os.ErrNotExist) {
+		return obs, nil
+	}
+	if err != nil {
+		return obs, err
+	}
+	var receipt struct {
+		MeasurementSHA256 string `json:"measurementSHA256"`
+		JobSHA256         string `json:"jobSHA256"`
+		Terminal          bool   `json:"terminal"`
+		CandidateSHA      string `json:"candidateSHA"`
+		Units             *int64 `json:"units"`
+	}
+	if json.Unmarshal(data, &receipt) != nil || receipt.JobSHA256 != fmt.Sprintf("%x", sha256.Sum256(jobBytes)) || (receipt.Units != nil && *receipt.Units < 0) {
+		return obs, errors.New("Codex result does not match its dispatch")
+	}
+	if slices.Contains(job.Capabilities, "meter:tokens") && receipt.Units != nil {
+		measured, err := codexbridge.ReadTokenMeasurement(m.directory, a.ID, receipt.JobSHA256, receipt.MeasurementSHA256)
+		if err != nil || measured != *receipt.Units {
+			return obs, errors.New("Codex token meter differs from the protected observation")
+		}
+	}
+	if receipt.Terminal && receipt.CandidateSHA != "" {
+		if err := m.checkCandidate(ctx, job.Request, receipt.CandidateSHA, receipt.MeasurementSHA256 != ""); err != nil {
+			return obs, err
+		}
+	}
+	if a.CandidateSHA != "" && receipt.CandidateSHA != "" && receipt.CandidateSHA != a.CandidateSHA {
+		return obs, errors.New("Codex terminal candidate changed")
+	}
+	obs.Terminal, obs.CandidateSHA, obs.Units = receipt.Terminal, receipt.CandidateSHA, receipt.Units
+	return obs, nil
+}
+
+// CodexReceiver resolves the installed broker paths from the same owner grant
+// as the ordinary server. The downstream transport never receives these paths.
+func CodexReceiver(grantPath, worker, version, cliSHA string) (codexbridge.Receiver, error) {
+	cfg, err := readRDADConfig(grantPath)
+	if err != nil {
+		return codexbridge.Receiver{}, err
+	}
+	if cfg.CodexDirectory == "" {
+		return codexbridge.Receiver{}, errors.New("Codex exchange unavailable")
+	}
+	s := &Server{rdadPath: grantPath}
+	c, err := s.rdadController(cfg)
+	if err != nil {
+		return codexbridge.Receiver{}, err
+	}
+	adapter := native.Adapter{SourceRepo: cfg.Repository, StoreDir: filepath.Join(cfg.Directory, "native")}
+	return codexbridge.Receiver{Exchange: cfg.CodexDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLIVersion: version, CLISHA256: cliSHA, Authorize: c.CheckDispatch}, nil
 }
 
 // Only an unopened phase may initialize its native handle store. After a restart

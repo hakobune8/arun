@@ -14,18 +14,21 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/verify"
+	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
-	StartKey          string               `json:"startKey,omitempty"`
-	ProposalDirectory string               `json:"proposalDirectory,omitempty"`
-	EvidencePolicy    verify.StoragePolicy `json:"evidencePolicy,omitempty"`
-	OutputsDirectory  string               `json:"outputsDirectory,omitempty"`
-	Repository        string               `json:"repository"`
-	Directory         string               `json:"directory"`
-	Plan              rdad.Plan            `json:"plan"`
+	IndependentVerifier *verifylink.Config   `json:"independentVerifier,omitempty"`
+	CodexDirectory      string               `json:"codexDirectory,omitempty"`
+	StartKey            string               `json:"startKey,omitempty"`
+	ProposalDirectory   string               `json:"proposalDirectory,omitempty"`
+	EvidencePolicy      verify.StoragePolicy `json:"evidencePolicy,omitempty"`
+	OutputsDirectory    string               `json:"outputsDirectory,omitempty"`
+	Repository          string               `json:"repository"`
+	Directory           string               `json:"directory"`
+	Plan                rdad.Plan            `json:"plan"`
 }
 
 func rdadWithin(path, parent string) bool {
@@ -85,7 +88,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		return config, errors.New("keep the grant, candidate repository and storage separate")
 	}
 	roots := []string{config.Directory, config.Repository, path}
-	for _, sidecar := range []*string{&config.OutputsDirectory, &config.ProposalDirectory} {
+	for _, sidecar := range []*string{&config.OutputsDirectory, &config.ProposalDirectory, &config.CodexDirectory} {
 		if *sidecar == "" {
 			continue
 		}
@@ -99,7 +102,7 @@ func readRDADConfig(path string) (rdadConfig, error) {
 		}
 		for _, other := range roots {
 			if rdadWithin(*sidecar, other) || rdadWithin(other, *sidecar) {
-				return config, errors.New("publisher, proposal, grant, repository and state must be separate")
+				return config, errors.New("worker, publisher, proposal, grant, repository and state must be separate")
 			}
 		}
 		roots = append(roots, *sidecar)
@@ -107,5 +110,38 @@ func readRDADConfig(path string) (rdadConfig, error) {
 	if config.EvidencePolicy.LimitBytes < 0 || config.EvidencePolicy.LimitBytes > verify.DefaultLimit || config.EvidencePolicy.MinFreeBytes < 0 {
 		return config, errors.New("invalid evidence budget")
 	}
+	if err := config.checkVerifier(); err != nil {
+		return config, err
+	}
 	return config, nil
+}
+
+func (cfg rdadConfig) checkVerifier() error {
+	key := ""
+	if cfg.IndependentVerifier != nil {
+		if err := cfg.IndependentVerifier.Validate(); err != nil {
+			return err
+		}
+		key = cfg.IndependentVerifier.PublicKey
+		for _, src := range append([]string{cfg.IndependentVerifier.Executable}, cfg.IndependentVerifier.Args...) {
+			if filepath.IsAbs(src) && (rdadWithin(src, cfg.Repository) || rdadWithin(src, cfg.Directory)) {
+				return errors.New("verifier transport must be installed outside the repository and run storage")
+			}
+		}
+	}
+	for _, wp := range cfg.Plan.Packages {
+		count := 0
+		for _, cap := range wp.Capabilities {
+			if strings.HasPrefix(cap, "verifier:") {
+				if key == "" || cap != "verifier:"+key {
+					return errors.New("independent verifier differs from grant")
+				}
+				count++
+			}
+		}
+		if key != "" && (count != 1 || wp.Contract.TargetOS != cfg.IndependentVerifier.TargetOS) {
+			return errors.New("package must pin the installed verifier and target OS")
+		}
+	}
+	return nil
 }

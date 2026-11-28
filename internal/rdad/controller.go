@@ -20,9 +20,60 @@ import (
 type BuildFunc func(context.Context, native.Request) (string, error)
 type VerifyFunc func(context.Context, verify.Contract, verify.Request) (verify.Result, error)
 
+// ExecutionAdapter dispatches to a worker named by the approved package.
+type ExecutionAdapter interface {
+	Check(Package, verify.Contract) error
+	Start(context.Context, Dispatch) error
+	Observe(context.Context, string, Attempt) (WorkerObservation, error)
+}
+
+// Dispatch is the stable input of one execution. An adapter must accept a
+// duplicate only when both the execution ID and the complete input agree.
+type Dispatch struct {
+	Protocol       int            `json:"protocol"`
+	Engine         string         `json:"engine"`
+	TargetOS       string         `json:"targetOS"`
+	Meter          string         `json:"meter,omitempty"`
+	Goal           string         `json:"goal"`
+	Phase          string         `json:"phase"`
+	WP             string         `json:"wp"`
+	PlanSHA256     string         `json:"planSHA256"`
+	ContractSHA256 string         `json:"contractSHA256"`
+	Generation     int            `json:"generation"`
+	Reserved       int64          `json:"reserved"`
+	Expires        time.Time      `json:"expires"`
+	Capabilities   []string       `json:"capabilities"`
+	Request        native.Request `json:"request"`
+}
+
+// packageEngine preserves the local Native default used by existing plans.
+func packageEngine(wp Package) (string, error) {
+	engine := ""
+	for _, capability := range wp.Capabilities {
+		if !strings.HasPrefix(capability, "engine:") {
+			continue
+		}
+		name := strings.TrimPrefix(capability, "engine:")
+		if name == "" || engine != "" {
+			return "", errors.New("package requires exactly one execution engine")
+		}
+		engine = name
+	}
+	if engine == "" {
+		engine = "native"
+	}
+	return engine, nil
+}
+
+// ErrVerifierPending leaves the built candidate available for redelivery.
+var ErrVerifierPending = errors.New("waiting for independent verification")
+
 type Controller struct {
-	WakeEvidence func(verify.Contract, verify.Request) (string, error)
-	Proposals    *ProposalStore
+	IndependentVerifierKey string
+	IndependentVerifierOS  string
+	Adapters               map[string]ExecutionAdapter
+	WakeEvidence           func(verify.Contract, verify.Request) (string, error)
+	Proposals              *ProposalStore
 	// Reconcile observes a saved execution without starting it. Only a proven
 	// absence permits redispatch; uncertainty retains both the lease and budget.
 	Reconcile func(context.Context, string, Attempt) (WorkerObservation, error)
@@ -233,20 +284,53 @@ func (c *Controller) preflight(wp Package, work *Work, n int, operation string) 
 	if why := c.authority(ops...); why != "" {
 		return why
 	}
+	targetOS := currentContract(wp, work).TargetOS
+	independent := c.IndependentVerifierKey != "" && targetOS == c.IndependentVerifierOS
+	acceptedPin := "verifier:" + c.IndependentVerifierKey
+	pinCount := 0
+	for _, cap := range wp.Capabilities {
+		if strings.HasPrefix(cap, "verifier:") {
+			if !independent || cap != acceptedPin {
+				return "independent verifier pin mismatch"
+			}
+			pinCount++
+		}
+	}
+	if c.IndependentVerifierKey != "" && pinCount != 1 {
+		return "independent verifier not pinned for target OS"
+	}
+	engine, err := packageEngine(wp)
+	if err != nil {
+		return err.Error()
+	}
+	if engine != "native" {
+		adapter := c.Adapters[engine]
+		if adapter == nil {
+			return "execution adapter unavailable: " + engine
+		}
+		if err := adapter.Check(wp, currentContract(wp, work)); err != nil {
+			return err.Error()
+		}
+		return c.authority(ops...)
+	}
 	if !c.supported() {
 		return "isolated Native worker unavailable on " + c.hostOS
 	}
-	if targetOS := currentContract(wp, work).TargetOS; targetOS != c.hostOS {
+	if targetOS != c.hostOS && !(independent && slices.Contains(wp.Capabilities, "build-os:"+c.hostOS)) {
 		return "no worker for required OS " + targetOS
 	}
 	for _, cap := range wp.Capabilities {
 		switch cap {
-		case "native", "isolated", "filesystem", "os:" + c.hostOS:
+		case "native", "engine:native", "isolated", "filesystem", "os:" + c.hostOS:
+		case acceptedPin, "build-os:" + c.hostOS:
+			if !independent {
+				return "independent verifier required for " + cap
+			}
 		default:
 			return "missing capability " + cap
 		}
 	}
-	return ""
+	return c.authority(ops...)
 }
 
 func (c *Controller) available(st *State) int64 { return c.ledger(st).Remaining }
@@ -310,6 +394,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 	}
 	// Reconsider a proposal only once per pump; stalled submissions must not spin.
 	probed := map[string]bool{}
+	waiting := map[string]bool{}
 	for {
 		var selected *Package
 		for i := range c.plan.Packages {
@@ -323,7 +408,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				}
 				return st, nil
 			}
-			if w.State == "building" || w.State == "verifying" {
+			if w.State == "building" || w.State == "verifying" && !waiting[wp.ID] {
 				selected = wp
 				break
 			}
@@ -449,14 +534,96 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			dirty = false
 		}
 		if err := c.advance(ctx, st, *selected, w, tx); err != nil {
+			if errors.Is(err, ErrVerifierPending) {
+				waiting[selected.ID] = true
+				continue
+			}
 			return nil, err
 		}
 	}
 }
 
+func (c *Controller) dispatchSpec(engine string, wp Package, w *Work, a *Attempt, req native.Request) (Dispatch, error) {
+	approved := currentContract(wp, w)
+	contractSHA, err := verify.ContractDigest(approved)
+	if err != nil {
+		return Dispatch{}, err
+	}
+	return Dispatch{
+		Protocol: 1, Engine: engine, TargetOS: approved.TargetOS, Meter: wp.Attempts[revisionIndex(*a)].Meter,
+		Goal: c.plan.Goal, Phase: c.plan.Phase, WP: wp.ID, PlanSHA256: c.planSHA, ContractSHA256: contractSHA,
+		Generation: a.Generation, Reserved: a.Reserved, Expires: c.plan.Expires, Capabilities: wp.Capabilities, Request: req,
+	}, nil
+}
+
+// CheckDispatch rechecks a queued execution against the current grant and
+// saved reservation immediately before a broker releases the job to a worker.
+func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if why := c.authority("build", "verify"); why != "" {
+		return fmt.Errorf("%w: %s", ErrForbidden, why)
+	}
+	state, err := c.Snapshot()
+	if err != nil {
+		return err
+	}
+	wp, w := c.spec(job.WP), state.Work[job.WP]
+	if wp == nil || w == nil || len(w.Attempts) == 0 || w.State != "building" && w.State != "reconciling" {
+		return fmt.Errorf("%w: no pending worker lease", ErrConflict)
+	}
+	a := latest(w)
+	if a.Terminated || a.ID != job.Request.ExecutionID || a.Generation != job.Generation {
+		return fmt.Errorf("%w: execution lease has changed", ErrConflict)
+	}
+	engine, err := packageEngine(*wp)
+	if err != nil {
+		return err
+	}
+	if engine != job.Engine || c.Adapters[engine] == nil {
+		return fmt.Errorf("%w: adapter binding has changed", ErrConflict)
+	}
+	edits, err := c.editsFor(*wp, *a)
+	if err != nil {
+		return err
+	}
+	expected, err := c.dispatchSpec(engine, *wp, w, a, native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: edits})
+	if err != nil {
+		return err
+	}
+	want, err := fingerprint(expected)
+	if err != nil {
+		return err
+	}
+	got, err := fingerprint(job)
+	if err != nil {
+		return err
+	}
+	if want != got {
+		return fmt.Errorf("%w: queued job differs from its approved inputs", ErrConflict)
+	}
+	if why := c.preflight(*wp, w, a.Number-1, a.Operation); why != "" {
+		return fmt.Errorf("%w: %s", ErrForbidden, why)
+	}
+	if why := c.dependencyEvidence(ctx, *wp, state); why != "" {
+		return fmt.Errorf("%w: %s", ErrForbidden, why)
+	}
+	return nil
+}
+
 func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work, tx *writerTxn) error {
 	a := latest(w)
-	if why := c.preflight(wp, w, a.Number-1, a.Operation); why != "" {
+	engine, selectionErr := packageEngine(wp)
+	var why string
+	if selectionErr != nil {
+		why = selectionErr.Error()
+	} else if w.State == "verifying" && engine != "native" {
+		why = c.authority("verify")
+	} else {
+		why = c.preflight(wp, w, a.Number-1, a.Operation)
+	}
+	if why != "" {
 		a.State = "blocked"
 		block(st, w, why)
 		return c.save(st)
@@ -480,7 +647,26 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 		req := native.Request{BaseSHA: a.BaseSHA, ExecutionID: a.ID, Attempt: a.Number, Edits: edits}
 		var sha string
 		var buildErr error
-		w, a, err = c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) { sha, buildErr = c.build(child, req) })
+		var adapter ExecutionAdapter
+		var job Dispatch
+		if engine != "native" {
+			adapter = c.Adapters[engine]
+			job, err = c.dispatchSpec(engine, wp, w, a, req)
+			if err != nil {
+				return err
+			}
+		}
+		w, a, err = c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) {
+			if why := c.authority("build", "verify"); why != "" {
+				buildErr = errors.New(why)
+				return
+			}
+			if adapter != nil {
+				buildErr = adapter.Start(child, job)
+				return
+			}
+			sha, buildErr = c.build(child, req)
+		})
 		if err != nil {
 			return err
 		}
@@ -488,8 +674,8 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 		if valid {
 			a.ReportedSHA = sha
 		}
-		if c.Reconcile != nil {
-			obs, readErr := c.Reconcile(context.WithoutCancel(ctx), wp.ID, *a)
+		if c.observes(wp.ID) {
+			obs, readErr := c.observeAttempt(context.WithoutCancel(ctx), wp.ID, *a)
 			if readErr == nil && obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation && (!valid || obs.CandidateSHA == sha) {
 				if err = c.recordObservation(st, wp.ID, obs); err != nil {
 					return err
@@ -497,6 +683,12 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 				return c.save(st)
 			}
 			if a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.Terminated {
+				return c.save(st)
+			}
+			if engine != "native" && buildErr == nil && readErr == nil && !obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation {
+				a.State, w.State = "reconciling", "reconciling"
+				w.Reason = "waiting for " + engine + " worker result"
+				w.BlockedKind = ""
 				return c.save(st)
 			}
 			a.State = "indeterminate"
@@ -539,9 +731,21 @@ func (c *Controller) advance(ctx context.Context, st *State, wp Package, w *Work
 	if err != nil {
 		return err
 	}
-	a.Verification = &result
+	pending := errors.Is(checkErr, ErrVerifierPending)
+	if !pending {
+		a.Verification = &result
+	}
 	if latest(w) != a || w.State != "verifying" {
 		return c.save(st)
+	}
+	if pending {
+		if w.Reason != checkErr.Error() {
+			w.Reason = checkErr.Error()
+			if err := c.save(st); err != nil {
+				return err
+			}
+		}
+		return checkErr
 	}
 	if checkErr != nil {
 		block(st, w, "verification evidence unavailable")
