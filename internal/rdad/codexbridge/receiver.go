@@ -335,11 +335,7 @@ func (r Receiver) Receive(ctx context.Context, id string, deliver func(context.C
 		if err = r.validate(job, sha, o); err != nil {
 			return empty, err
 		}
-		saved, err := json.Marshal(savedOutput{time.Now().UTC(), o})
-		if err != nil {
-			return empty, err
-		}
-		if err = publish(observation, saved); err != nil {
+		if err = saveObservation(observation, o); err != nil {
 			return empty, err
 		}
 	} else {

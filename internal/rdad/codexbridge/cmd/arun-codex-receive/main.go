@@ -31,7 +31,8 @@ func run() error {
 	version := flag.String("cli-version", "", "approved CLI version banner")
 	id := flag.String("execution", "", "approved execution ID")
 	timeout := flag.Duration("timeout", 2*time.Minute, "maximum transport duration")
-	mode := flag.String("mode", "receive", "receive, serve upstream loopback, or record gateway usage")
+	mode := flag.String("mode", "receive", "receive, recover, serve, profile, gateway, or gateway-exception")
+	review := flag.String("review-sha256", "", "operator-reviewed digest of the exact evidence packet on stdin")
 	port := flag.Uint("port", 0, "TLS loopback port for the pinned CLI")
 	cert := flag.String("cert", "", "trusted loopback TLS certificate")
 	tlsKey := flag.String("tls-key", "", "trusted loopback TLS key")
@@ -76,6 +77,16 @@ func run() error {
 	}
 	switch *mode {
 	case "receive":
+	case "recover", "gateway-exception":
+		const maxPacket = 16 << 20
+		packet, err := io.ReadAll(io.LimitReader(os.Stdin, maxPacket+1))
+		if err != nil || len(packet) > maxPacket {
+			return errors.New("invalid operator evidence packet")
+		}
+		if *mode == "recover" {
+			return r.RecoverObservation(ctx, *id, *review, packet)
+		}
+		return r.RecordGatewayException(ctx, *id, *review, packet)
 	case "gateway":
 		var g codexbridge.GatewayReceipt
 		buf, err := io.ReadAll(io.LimitReader(os.Stdin, 65537))

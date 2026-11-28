@@ -213,6 +213,37 @@ func (r Receiver) RecordProvider(id, requestSHA, gatewayID string, event []byte)
 	if err != nil {
 		return err
 	}
+	if requestSHA != s.RequestSHA256 {
+		return errors.New("provider request differs from send reservation")
+	}
+	p, err := providerCompletion(requestSHA, gatewayID, event)
+	if err != nil {
+		return err
+	}
+	summary := filepath.Join(dir, "provider.json")
+	terminal := filepath.Join(dir, "terminal.sha256")
+	var previous ProviderReceipt
+	if err := loadJSON(summary, &previous); err == nil {
+		if previous != p {
+			return errors.New("provider replay differs from recorded completion")
+		}
+		// Older senders recorded only the summary. A replay cannot establish
+		// the digest of an event which was never pinned by the original sender.
+		if _, err := readRecord(terminal); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := publish(terminal, []byte(digest(event))); err != nil {
+		return err
+	}
+	return recordJSON(summary, p)
+}
+
+func providerCompletion(requestSHA, gatewayID string, event []byte) (ProviderReceipt, error) {
 	var ev struct {
 		Type     string
 		Response struct {
@@ -227,14 +258,14 @@ func (r Receiver) RecordProvider(id, requestSHA, gatewayID string, event []byte)
 			}
 		}
 	}
-	if len(event) > maxRecord || json.Unmarshal(event, &ev) != nil || ev.Type != "response.completed" || ev.Response.Status != "completed" || ev.Response.ID == "" || gatewayID == "" || len(gatewayID) > 512 || requestSHA != s.RequestSHA256 {
-		return errors.New("provider completion does not match send")
+	if len(event) > maxRecord || json.Unmarshal(event, &ev) != nil || ev.Type != "response.completed" || ev.Response.Status != "completed" || ev.Response.ID == "" || gatewayID == "" || len(gatewayID) > 512 || !validDigest(requestSHA) {
+		return ProviderReceipt{}, errors.New("provider completion does not match send")
 	}
 	u := ev.Response.Usage
 	if u.Input == nil || u.Output == nil || u.Total == nil || u.Details.Cached == nil || *u.Input <= 0 || *u.Output < 0 || *u.Details.Cached < 0 || *u.Details.Cached > *u.Input || *u.Total < *u.Input || *u.Total-*u.Input != *u.Output {
-		return errors.New("invalid provider usage")
+		return ProviderReceipt{}, errors.New("invalid provider usage")
 	}
-	return recordJSON(filepath.Join(dir, "provider.json"), ProviderReceipt{requestSHA, ev.Response.ID, gatewayID, Usage{*u.Input, *u.Output, *u.Details.Cached}})
+	return ProviderReceipt{requestSHA, ev.Response.ID, gatewayID, Usage{*u.Input, *u.Output, *u.Details.Cached}}, nil
 }
 
 // RecordGateway retains the gateway's own counters, including explicit zeros.
@@ -272,14 +303,13 @@ func (r Receiver) reconciled(id, sha string, cli Output) (Output, error) {
 		return cli, err
 	}
 	var p ProviderReceipt
-	var g GatewayReceipt
 	if err = loadJSON(filepath.Join(dir, "provider.json"), &p); err != nil {
 		return cli, err
 	}
-	if err = loadJSON(filepath.Join(dir, "gateway.json"), &g); err != nil {
+	if err = checkGatewayMeasurement(dir, s, p, cli); err != nil {
 		return cli, err
 	}
-	if sha != s.JobSHA256 || p.RequestSHA256 != s.RequestSHA256 || p.Usage.Input != s.Input || p.Usage.Output > s.MaxOutput || p.Usage != cli.Usage || p.GatewayRequestID == "" || p.GatewayRequestID != g.RequestID || g.Input == nil || g.Output == nil || *g.Input != p.Usage.Input || *g.Output != p.Usage.Output {
+	if sha != s.JobSHA256 || p.RequestSHA256 != s.RequestSHA256 || p.Usage.Input != s.Input || p.Usage.Output > s.MaxOutput || p.Usage != cli.Usage || p.GatewayRequestID == "" {
 		return cli, errors.New("upstream and CLI accounting differ")
 	}
 	cli.ProviderUsage = p.Usage
