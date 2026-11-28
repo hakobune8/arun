@@ -160,6 +160,23 @@ func currentContract(wp Package, w *Work) verify.Contract {
 	return contractAt(wp, *w.ContractIndex)
 }
 
+// CurrentVerification identifies the latest observation under the package's
+// current approved contract, including independent rechecks.
+func CurrentVerification(wp Package, w *Work) (verify.Contract, *verify.Result, verify.Request, bool) {
+	if len(w.Attempts) == 0 {
+		return verify.Contract{}, nil, verify.Request{}, false
+	}
+	idx := 0
+	if w.ContractIndex != nil {
+		idx = *w.ContractIndex
+	}
+	if idx < 0 || idx > len(wp.RecheckContracts) {
+		return verify.Contract{}, nil, verify.Request{}, false
+	}
+	res, req := currentObservation(&w.Attempts[len(w.Attempts)-1])
+	return contractAt(wp, idx), res, req, res != nil
+}
+
 // Records preceding the WP-level cursor counted observations within each
 // attempt. Recover the furthest authorized contract actually reached, even
 // when a later build began under the earlier implementation's fallback.

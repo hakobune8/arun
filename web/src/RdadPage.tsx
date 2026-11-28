@@ -34,7 +34,14 @@ type Work = {
   id: string; state: string; reason?: string; blockedKind?: string; requestId?: string; attempts?: Attempt[]
   recovery?: { owner: string; targetOS: string }
 }
+type BrowserObservation = {
+  commit: string; artifactSHA256: string; image: string; verifierSHA256: string
+  os: string; arch: string; browser: string; browserVersion: string; status: string; receiptSHA256: string
+  executionID?: string; manifestSHA256?: string; checks: { name: string; status: string }[]
+}
+type Comparison = { initial?: BrowserObservation; candidate?: BrowserObservation }
 type Phase = {
+  comparisons?: Record<string, Comparison>
   goal: string; phase: string; planVersion: string; planSHA256: string
   work: Record<string, Work>; requests?: Record<string, Gate>
   events?: { sequence: number; at: string; wp?: string; actor: string; action: string; reason?: string; requestId?: string; targetSHA256?: string; decision?: Action; outcome?: string }[]
@@ -239,6 +246,37 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
   </div>
 }
 
+function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) {
+  return <section data-testid="rdad-browser-comparison" className="grid min-w-0 gap-2">
+    <h3 className="text-sm font-semibold">{t('Browser verification', 'ブラウザ検証')}</h3>
+    <div className="grid min-w-0 gap-3 md:grid-cols-2">
+      {(['initial', 'candidate'] as const).map(role => {
+        const observation = comparison[role]
+        return <section key={role} data-testid={'rdad-browser-' + role} className="grid min-w-0 content-start gap-2 rounded-os border border-line p-3">
+          <h4 className="text-sm font-medium">{role === 'initial' ? t('Initial version', '初期版') : t('Candidate version', '修正候補')}</h4>
+          {observation ? <>
+            <dl className="grid min-w-0 gap-2">
+              <Item name={t('Result', '検証結果')}>{observation.status}</Item>
+              <Item name="Commit"><code>{observation.commit}</code></Item>
+              <Item name={t('Distribution artifact SHA-256', '配布物 SHA-256')}><code>{observation.artifactSHA256}</code></Item>
+              <Item name={t('Browser', 'ブラウザ')}>{observation.browser} {observation.browserVersion}</Item>
+              <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{observation.os} / {observation.arch}</Item>
+              <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image}</code></Item>
+              <Item name={t('Verifier SHA-256', '検証器 SHA-256')}><code>{observation.verifierSHA256}</code></Item>
+              <Item name={t('Verification receipt SHA-256', '検証記録 SHA-256')}><code>{observation.receiptSHA256}</code></Item>
+              {observation.executionID && <Item name={t('Execution ID', '実行 ID')}><code>{observation.executionID}</code></Item>}
+              {observation.manifestSHA256 && <Item name={t('Verification manifest SHA-256', '検証マニフェスト SHA-256')}><code>{observation.manifestSHA256}</code></Item>}
+            </dl>
+            <h5 className="text-xs text-soft">{t('Checks', '条件別結果')}</h5>
+            <dl className="grid min-w-0 gap-1">{observation.checks.map(check =>
+              <div key={check.name} className="flex justify-between gap-2 break-words text-sm"><dt>{check.name}</dt><dd>{check.status}</dd></div>)}</dl>
+          </> : <p className="text-sm text-soft">{t('Verification evidence unavailable.', '検証記録を確認できません。')}</p>}
+        </section>
+      })}
+    </div>
+  </section>
+}
+
 function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[]; t: T }) {
   return <details data-testid="rdad-verification-history" className="min-w-0 rounded-os border border-line p-3">
     <summary className="cursor-pointer text-sm font-medium">{t('Verification history', '検証履歴')} ({checks.length})</summary>
@@ -322,6 +360,7 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
       {!phase && <p className={panel}>{t('This phase has not started.', 'この Phase は開始前です。')}</p>}
       {phase && Object.values(phase.work).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
+        const comparison = phase.comparisons?.[work.id]
         const attempts = work.attempts ?? []
         const checks = checksFor(attempts)
         const current = request && checks.find(({ result }) => !!result.manifest_sha256
@@ -350,6 +389,7 @@ export default function RdadPage({ language }: { language: 'ja' | 'en' }) {
               {t('Dispatch resumes after the requirement above is met.', '上記の実行条件を満たすと配車を再開します。')}
             </p>}
           </>}
+          {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts attempts={attempts} checks={checks} t={t} />
           {request && <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} t={t} />}
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">

@@ -665,6 +665,10 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		}
 	case "state":
 		state, err = c.View(r.Context(), user.Login)
+		if err == nil {
+			_ = json.NewEncoder(w).Encode(comparisonState{state, browserComparisons(s.rdadPath, cfg, state)})
+			return
+		}
 	case "decide":
 		var answer rdad.Answer
 		if err := rdadJSON(r, w, &answer); err != nil {
