@@ -1,7 +1,8 @@
 # Web UI Testing Guide
 
-This guide provides step-by-step instructions for testing all features
-of the ARUN Web UI at `https://arun.hakobune8.com`.
+This guide covers the ARUN 1.x Orchestrate Web UI at `https://arun.hakobune8.com`.
+For the isolated Linux and browser checks used by the ARUN 2.0 Pilot, see
+[ARUN 2.0 validation](arun-2.0-validation.md).
 
 For release regression checks, see the repeatable orchestration eval suite in
 [Orchestration Evals](orchestration-evals.md). The default evals run without

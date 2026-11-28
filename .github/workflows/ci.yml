@@ -41,9 +41,13 @@ jobs:
         working-directory: web
         run: npx playwright install chromium
 
-      - name: Responsive smoke
+      - name: Run and Orchestrate responsive smoke
         working-directory: web
         run: npm run smoke
+
+      - name: ARUN 2.0 RDAD decision navigation
+        working-directory: web
+        run: node scripts/rdad-pilot-e2e.mjs
 
   lint:
     permissions:
@@ -91,6 +95,9 @@ jobs:
 
       - name: Test
         run: go test ./... -v -count=1 -coverprofile=coverage.out
+
+      - name: ARUN 2.0 worker lifecycle fixtures
+        run: python3 -B -m unittest discover -s internal/rdad/kubelifecycle/tests
 
       - name: Orchestration eval suite
         run: go test ./internal/evals -v -count=1

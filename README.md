@@ -9,6 +9,10 @@
 
 **A Go runtime for autonomous coding agents.**
 
+This page covers the released **ARUN 1.x** runtime, CLI and Orchestrate Web UI.
+For **ARUN 2.0** development, start with the RDAD specification, accepted
+Pilot scope and local setup in the [ARUN 2.0 guide](docs/arun-2.0.md).
+
 > Define agents. Run agents. Scale agents.
 
 *Write Agents by defining them, not by implementing them.*
@@ -209,6 +213,13 @@ pr_body.md        # Pull request body draft
 
 ## Documentation
 
+### ARUN 2.0 development
+
+- [2.0 specification and Pilot status](docs/arun-2.0.md)
+- [2.0 validation environments and checks](docs/arun-2.0-validation.md)
+
+### ARUN 1.x runtime and operations
+
 - [Quick Start](docs/quickstart.md) — Get up and running in 5 minutes
 - [Deployment](docs/deployment.md) — Kubernetes deployment via Helm
 - [Product Rename and Repository Transfer Plan](docs/product-rename-migration-plan.md) — v1.5.0 transfer scope, rename risks, compatibility, and staged migration
@@ -270,6 +281,9 @@ publish a new immutable chart release.
   implementation-heavy scrum hardening, and changes since v1.4.0.
 
 ## Roadmap
+
+The milestones below track the 1.x runtime. The ARUN 2.0 phase criteria
+are recorded in [RFC-458-r1, §15](docs/arun-2.0-rfc.md).
 
 ### Near Term
 - [x] Repository transfer and ARUN rename foundation.
