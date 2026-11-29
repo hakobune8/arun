@@ -2,13 +2,24 @@
 
 2026-11-29 起案。Beta の目的は、ARUN 2.0 を通常の開発経路として使えるようにし、独立した環境へ新規導入できる状態で 1.x の提供を終えること。オーナー方針により、運用環境の 1.x → 2.0 移行と 2.0 → 1.x 切戻しは対象外とし、CLI・API・設定・保存形式の破壊的変更を許容する。
 
+## 新しいチャットで始める作業
+
+2026-11-29 引継ぎ。**次の Goal は Beta RFC v0.1 をレビューし、オーナーが受入範囲を判断できるようにすること。** B1〜B6 はすべて検証前。最初に [RFC v0.1 の条件と選択肢](arun-2.0-beta-rfc.md) を読み、影響を調べる際には [暫定の予備設計・実装計画と開始時の検査](arun-2.0-beta-plan.md) を使う。人が迷わず判断できる UI と、運用環境で世代間の移行・切戻しを行わない方針はオーナーが指定した。2.0 自身の復旧については、RFC #458 §15 を踏まえた受入条件案 B5 をレビューする。
+
+| 引継ぎ項目 | 現在地と次の操作 |
+|---|---|
+| 作業場所と基点 | この Mac の `hakobune8/arun-2.0-beta` worktree、ローカルブランチ `design/arun-2.0-beta`。引継ぎメッセージの SHA と `git rev-parse HEAD`、`git status --short --branch` を照合する。計画を作り始めた基点は `4cbb7578`、製品の基点は `eafed1f3`。Beta 計画はローカルの Git に保存してある。 |
+| Phase の索引と権限 | オーナーが専用 Issue 1件の公開を承認し、[#460](https://github.com/hakobune8/arun/issues/460) に受入条件案を登録した。次の担当は資料・コードの確認、既存のローカル検査、計画案の修正と提示を進められる。Beta の実装・外部モデル予算・push・マージ・配布を許可する判断は未了。 |
+| 最初の判断 | **RFC v0.1、オーナーのレビュー待ち**。推奨は Linux/Web を最初の製品実証範囲にする案。デスクトップ実機を加える案の影響と、B1 の初見利用者、B5 の独立した運用者が必要になる点を示し、採択・修正・見送りの判断を求める。今回の Issue 作成の承認と対象を取り違えない。 |
+| 判断後の再開 | 決定した版・条件・判断者・時点・次の許可範囲を索引に結び付ける。修正なら理由と影響する条件を新版に記録する。採択後は PD の Contract Gate、続いて IP の Plan Gate に進む。対象 WP の環境・予算・許可範囲が決まってから実装する。 |
+
 ## 出発点と追跡先
 
 | 対象 | Beta での扱い |
 |---|---|
 | RFC #458 | 採択済みの設計の正本。§3 では 1.x の一括置換を対象外とし、§13 は段階移行と破壊的変更の選択肢、§15 は Production Readiness を定めている。Beta RFC には §13 からの差分として、新規導入と 1.x 廃止を選んだ理由・影響を記録する。§15 の復元・復旧は 2.0 自身を対象とする。[採択済み RFC](arun-2.0-rfc.md) |
 | MVP・Pilot | MVP は `f851e75`、Pilot の受入版は `6ea639fc`。全6 WP・P1〜P8 の判断と初回失敗を含む証拠を引き継ぐ。Beta の開発基点は受入後の修正を含む `eafed1f3`。CI 6ジョブ成功時のツリーを変更前の比較に使う。[Pilot 受入記録](arun-2.0.md)・[基点の CI](https://github.com/hakobune8/arun/actions/runs/46204375296) |
-| Issue と PR | [#458](https://github.com/hakobune8/arun/issues/458) は設計、[Draft PR #459](https://github.com/hakobune8/arun/pull/459) は MVP・Pilot のレビューを担う。Beta は Phase 全体を追う Issue を1件とし、受入条件・WP・判断・検証への索引を置く案。Beta の統合候補は #459 の履歴を含む別ブランチから `main` 向けにレビューし、統合後に #459 と最終 PR の関係を記録する。 |
+| Issue と PR | [#458](https://github.com/hakobune8/arun/issues/458) は設計、[Draft PR #459](https://github.com/hakobune8/arun/pull/459) は MVP・Pilot のレビューを担う。Beta は [Tracking Issue #460](https://github.com/hakobune8/arun/issues/460) で受入条件・WP・判断・検証を追う。Beta の統合候補は #459 の履歴を含む別ブランチから `main` 向けにレビューし、統合後に #459 と最終 PR の関係を記録する。 |
 
 ## RDAD v0.4 draft の適用
 
@@ -57,4 +68,4 @@
 2. **提供する環境。** Pilot の製品実証は Linux/arm64 と Firefox。Windows・macOS の Go CI とは検証対象が異なる。Beta でネイティブデスクトップ対応を掲げる場合は対象 OS・SDK を指定し、独立した環境で修正前後の実アプリを起動する。最小案は Linux/Web を先に提供し、デスクトップ実証の扱いを明記すること。[検証環境](arun-2.0-validation.md)
 3. **マージと配布のタイミング。** 現行設定は `main` の更新で GHCR の `latest` と短縮 SHA のイメージを公開する。Chart の変更を含む場合は Helm の配布処理も起動し、`v*` タグはリリース処理を起動する。推奨案は、Beta 中に配布条件を明示的なリリース操作に寄せて検証し、Beta 受入後の `main` 統合と利用者への配布を個別に判断できるようにすること。既存の 1.x 環境が `latest` を再取得する場合は、破壊的変更を含む 2.0 が意図せず起動し得る。配布前に 1.x の利用者へ固定タグまたは digest を案内する。[Docker](../.github/workflows/docker.yml)・[Helm](../.github/workflows/chart.yml)・[Release](../.github/workflows/release.yml)
 
-最初の成果物は Beta RFC の初稿と、1.x の CLI・API・Web・履歴それぞれについて「利用者の操作／2.0 での操作または提供終了／非互換の影響／確認方法」を並べた表とする。Web の欄には上記の画面・操作の採否と、2.0 の初期画面から判断までの流れを含める。これを基に対象環境と廃止範囲を決めると、実装と検証の見積りを置ける。
+レビュー用の受入条件 B1〜B6 と旧操作の差分表は [Beta RFC v0.1](arun-2.0-beta-rfc.md) にまとめた。対象環境と操作の採否が決まった項目から、[暫定計画の WP](arun-2.0-beta-plan.md) に見積りと担当を割り当てる。
