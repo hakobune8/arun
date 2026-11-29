@@ -21,6 +21,7 @@ import (
 
 	"time"
 
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -73,7 +74,7 @@ func (c *Client) pack(ctx context.Context, commit string) ([]byte, error) {
 	}
 	git := func(input []byte, limit int64, args ...string) ([]byte, error) {
 		// #nosec G204 -- rev-list takes the validated object ID; pack-objects reads IDs from stdin.
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir", c.GitDir}, args...)...)
+		cmd := exec.CommandContext(ctx, gittool.CommandName(), append([]string{"--no-replace-objects", "--git-dir", c.GitDir}, args...)...)
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
 		cmd.Stdin = bytes.NewReader(input)
 		return limitedOutput(cmd, limit)

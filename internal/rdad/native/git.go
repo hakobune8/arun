@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 )
 
 // Adapter's directories are configured by the controller. The worker never receives them.
@@ -23,7 +25,7 @@ type Adapter struct {
 func (a Adapter) GitDir() string { return filepath.Join(a.StoreDir, "candidates.git") }
 
 func gitEnv() []string {
-	return []string{"HOME=" + os.DevNull, "LC_ALL=C",
+	return []string{"PATH=" + gittool.SearchPath(), "HOME=" + os.DevNull, "LC_ALL=C",
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0",
 		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_LITERAL_PATHSPECS=1",
 		"GIT_AUTHOR_NAME=ARUN Native", "GIT_AUTHOR_EMAIL=native@arun.invalid",
@@ -34,9 +36,8 @@ func gitEnv() []string {
 func gitCommand(ctx context.Context, moreEnv []string, args ...string) *exec.Cmd {
 	fixed := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false", "-c", "gc.auto=0", "-c", "protocol.allow=never"}
 	// #nosec G204 -- Git comes from a system installation; callers construct bounded Git operations.
-	cmd := exec.CommandContext(ctx, gitBinary(), append(fixed, args...)...)
+	cmd := exec.CommandContext(ctx, gittool.Installed(), append(fixed, args...)...)
 	cmd.Env = append(gitEnv(), moreEnv...)
-	cmd.Env = append(cmd.Env, "PATH="+gitSearchPath())
 	return cmd
 }
 

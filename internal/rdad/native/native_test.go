@@ -10,6 +10,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/gittool"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestMain(m *testing.M) {
@@ -56,6 +59,30 @@ func TestWorkerFailsClosed(t *testing.T) {
 	}
 }
 
+func TestExistingGitStorePermissions(t *testing.T) {
+	for _, subdir := range []string{".", "objects", "refs"} {
+		t.Run(subdir, func(t *testing.T) {
+			ctx := context.Background()
+			a := Adapter{StoreDir: filepath.Join(rdadtest.PrivateTempDir(t), "store")}
+			if err := a.Prepare(ctx); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(a.GitDir(), subdir)
+			setOtherStoreAccess(t, path, false)
+			if err := a.Prepare(ctx); err != nil {
+				t.Fatalf("reopen read-only Git directory: %v", err)
+			}
+			setOtherStoreAccess(t, path, true)
+			if err := a.Prepare(ctx); err == nil {
+				t.Error("reopened a Git directory writable by other users")
+			}
+			if _, err := a.ObserveHandle(ctx, "sample"); err == nil {
+				t.Error("observed a handle in a Git directory writable by other users")
+			}
+		})
+	}
+}
+
 func TestDisposableNative(t *testing.T) {
 	if err := checkSupport(context.Background()); err != nil {
 		if os.Getenv("ARUN_REQUIRE_NATIVE_TEST") == "1" {
@@ -67,7 +94,7 @@ func TestDisposableNative(t *testing.T) {
 	run := func(args ...string) string {
 		t.Helper()
 		// #nosec G204 -- fixed Git fixture commands in a temporary repository.
-		cmd := exec.Command(gitBinary(), args...)
+		cmd := exec.Command(gittool.Installed(), args...)
 		cmd.Dir = source
 		cmd.Env = gitEnv()
 		out, err := cmd.CombinedOutput()

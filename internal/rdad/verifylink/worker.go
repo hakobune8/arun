@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
@@ -192,9 +193,10 @@ func importCommit(ctx context.Context, repo, oid string, pack []byte) error {
 		format = "sha256"
 	}
 	git := func(input io.Reader, args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", args...)
+		// #nosec G204 -- import uses fixed Git operations, a verifier-created repository and a validated hexadecimal object ID.
+		cmd := exec.CommandContext(ctx, gittool.CommandName(), args...)
 		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "LC_ALL=C", "HOME=/nonexistent",
-			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_REPLACE_OBJECTS=1"}
+			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1"}
 		cmd.Stdin = input
 		return cmd.Output()
 	}

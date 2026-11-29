@@ -119,7 +119,7 @@ func (c *Controller) proposed(wp *Package, index int, base string) (string, erro
 		if !bytes.Equal(b, raw) {
 			return "", errors.New("proposal receipt mismatch")
 		}
-		return id, nil
+		return id, protectedfs.SyncParent(dest)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
@@ -146,6 +146,7 @@ func (c *Controller) proposed(wp *Package, index int, base string) (string, erro
 		if readErr != nil || !bytes.Equal(previous, raw) {
 			return "", errors.New("proposal receipt mismatch")
 		}
+		return id, protectedfs.SyncParent(dest)
 	}
 	return id, nil
 }

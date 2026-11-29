@@ -27,14 +27,16 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/codexbridge"
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/publish"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
-//nolint:gocritic // The long-lived authorization callback must retain the installed config snapshot.
-func (s *Server) rdadController(cfg rdadConfig) (*rdad.Controller, error) {
+func (s *Server) rdadController(
+	cfg rdadConfig, //nolint:gocritic // The authorization callback retains this installed configuration snapshot.
+) (*rdad.Controller, error) {
 	if err := cfg.checkVerifier(); err != nil {
 		return nil, err
 	}
@@ -226,8 +228,10 @@ func readWorkerRecord(path string, limit int64) ([]byte, error) {
 	return data, err
 }
 
-//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
-func (m codexMailbox) Check(wp rdad.Package, contract verify.Contract) error {
+func (m codexMailbox) Check(
+	wp rdad.Package, //nolint:gocritic // ExecutionAdapter passes this snapshot by value.
+	contract verify.Contract,
+) error {
 	if slices.Contains(wp.Capabilities, codexbridge.UpstreamMeter) && !slices.Contains(wp.Capabilities, "meter:tokens") {
 		return errors.New("upstream Codex worker requires a token reservation")
 	}
@@ -275,9 +279,10 @@ func (m codexMailbox) Check(wp rdad.Package, contract verify.Contract) error {
 
 // Publish the complete envelope once. A concurrent replay may observe the
 // same bytes, but can never replace a job already visible to the broker.
-//
-//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
-func (m codexMailbox) Start(ctx context.Context, job rdad.Dispatch) error {
+func (m codexMailbox) Start(
+	ctx context.Context,
+	job rdad.Dispatch, //nolint:gocritic // ExecutionAdapter passes this snapshot by value.
+) error {
 	if job.Engine != m.engineName() {
 		return errors.New("worker exchange engine differs from job")
 	}
@@ -346,7 +351,7 @@ func (m codexMailbox) checkCandidate(ctx context.Context, req native.Request, ca
 	}
 	git := func(limit int, args ...string) ([]byte, error) {
 		// #nosec G204 -- Git operations are fixed here; object IDs are checked and worker paths come from the owner grant.
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--no-replace-objects", "--git-dir", m.gitDir}, args...)...)
+		cmd := exec.CommandContext(ctx, gittool.CommandName(), append([]string{"--no-replace-objects", "--git-dir", m.gitDir}, args...)...)
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1"}
 		out, err := cmd.StdoutPipe()
 		if err != nil {
@@ -393,8 +398,10 @@ func (m codexMailbox) checkCandidate(ctx context.Context, req native.Request, ca
 	return int64(bytes.Count(paths, []byte{0})), nil
 }
 
-//nolint:gocritic // The ExecutionAdapter contract passes a value snapshot across this boundary.
-func (m codexMailbox) Observe(ctx context.Context, wp string, a rdad.Attempt) (rdad.WorkerObservation, error) {
+func (m codexMailbox) Observe(
+	ctx context.Context, wp string,
+	a rdad.Attempt, //nolint:gocritic // ExecutionAdapter passes this snapshot by value.
+) (rdad.WorkerObservation, error) {
 	obs := rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}
 	if err := ctx.Err(); err != nil {
 		return obs, err

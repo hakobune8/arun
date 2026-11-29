@@ -59,7 +59,7 @@ func workerCommand(ctx context.Context, exe, scratch, tree, canary string) (*exe
 	defer image.Close()
 	for _, prog := range image.Progs {
 		if prog.Type == elf.PT_INTERP {
-			return nil, errors.New("Linux isolation requires a statically linked worker binary")
+			return nil, errors.New("worker binary must be statically linked for Linux isolation")
 		}
 	}
 	parent, err := namespaces()

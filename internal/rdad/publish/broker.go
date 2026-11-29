@@ -11,9 +11,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"slices"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 )
 
 const Absent = "0000000000000000000000000000000000000000"
@@ -52,18 +53,8 @@ type Broker struct {
 	RemoteRoot      string
 }
 
-func gitPath() string {
-	const clt = "/Library/Developer/CommandLineTools/usr/bin/git"
-	if runtime.GOOS == "darwin" {
-		if info, err := os.Stat(clt); err == nil && info.Mode().IsRegular() {
-			return clt
-		}
-	}
-	return "/usr/bin/git"
-}
-
 func command(ctx context.Context, dir string, args ...string) *exec.Cmd {
-	git := gitPath()
+	git := gittool.Installed()
 	fixed := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "gc.auto=0", "-c", "protocol.allow=never", "-c", "protocol.file.allow=always", "-c", "push.followTags=false"}
 	cmd := exec.CommandContext(ctx, git, append(fixed, args...)...)
 	cmd.Dir = dir

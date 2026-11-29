@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
@@ -498,7 +499,7 @@ func (r *Receiver) stage(ctx context.Context, state string, job *rdad.Dispatch, 
 	env := []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=file", "GIT_TERMINAL_PROMPT=0", "GIT_INDEX_FILE=" + filepath.Join(tmp, "index"), "GIT_AUTHOR_NAME=ARUN " + label + " Bridge", "GIT_COMMITTER_NAME=ARUN " + label + " Bridge", "GIT_AUTHOR_EMAIL=bridge@arun.invalid", "GIT_COMMITTER_EMAIL=bridge@arun.invalid", "GIT_AUTHOR_DATE=" + stamp, "GIT_COMMITTER_DATE=" + stamp, "GIT_LITERAL_PATHSPECS=1"}
 	git := func(input string, args ...string) (string, error) {
 		// #nosec G204 -- This function constructs the Git plumbing calls below; transport is local and pathspecs are literal.
-		cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", r.GitDir, "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
+		cmd := exec.CommandContext(ctx, gittool.CommandName(), append([]string{"--git-dir", r.GitDir, "-c", "core.hooksPath=" + os.DevNull, "-c", "commit.gpgsign=false"}, args...)...)
 		cmd.Env = env
 		cmd.Stdin = strings.NewReader(input)
 		buf, err := cmd.Output()

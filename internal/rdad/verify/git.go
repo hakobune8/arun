@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/gittool"
 )
 
 // All commands and options are fixed by the verifier. No filters, hooks,
@@ -29,7 +31,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 func (s gitSource) git(ctx context.Context, limit int, args ...string) ([]byte, error) {
 	base := []string{"--no-pager", "--literal-pathspecs", "-C", s.repo}
 	// #nosec G204 -- callers supply fixed Git operations, validated object IDs and literal paths after "--".
-	cmd := exec.CommandContext(ctx, "git", append(base, args...)...)
+	cmd := exec.CommandContext(ctx, gittool.CommandName(), append(base, args...)...)
 	cmd.Env = []string{"LANG=C", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + os.DevNull, "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0"}
 	if root := os.Getenv("SystemRoot"); root != "" {
 		cmd.Env = append(cmd.Env, "SystemRoot="+root)

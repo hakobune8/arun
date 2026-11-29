@@ -17,7 +17,7 @@ func protected(_ string, info os.FileInfo, private bool) bool {
 
 func install(temp, target string) error { return os.Link(temp, target) }
 
-func claimDirectory(_ string, path string) error {
+func claimDirectory(_, path string) error {
 	if err := os.Mkdir(path, 0o700); err != nil {
 		return err
 	}

@@ -2,5 +2,6 @@
 
 package rdadtest
 
-// testing.T.TempDir creates the root with mode 0700.
-func protectRoot(string) error { return nil }
+import "os"
+
+func protectRoot(root string) error { return os.Chmod(root, 0o700) }

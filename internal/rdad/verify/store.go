@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 type store struct {
@@ -29,7 +31,7 @@ func privateDir(path string) error {
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) {
+	if !info.IsDir() || !protectedfs.Private(path, info) {
 		return errors.New("verifier requires a private, dedicated directory")
 	}
 	return nil
@@ -291,11 +293,10 @@ func putOnce(dir, name string, data []byte) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	// Link publishes without replacing an existing immutable destination.
-	if err = os.Link(tmp, filepath.Join(dir, name)); err != nil {
+	if err = protectedfs.Publish(tmp, filepath.Join(dir, name)); err != nil {
 		return fmt.Errorf("commit evidence object: %w", err)
 	}
-	if err := os.Remove(tmp); err != nil {
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return syncDir(dir)

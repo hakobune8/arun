@@ -1,8 +1,6 @@
 package native
 
 import (
-	"github.com/hakobune8/arun/internal/rdad/protectedfs"
-
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -13,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 type Observation struct {
@@ -81,7 +81,11 @@ func (a Adapter) healthy(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if !f.IsDir() || path == a.StoreDir && !protectedfs.Private(path, f) {
+		checkAccess := protectedfs.WriteProtected
+		if path == a.StoreDir {
+			checkAccess = protectedfs.Private
+		}
+		if !f.IsDir() || !checkAccess(path, f) {
 			return errors.New("invalid native store")
 		}
 	}

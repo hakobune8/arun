@@ -7,15 +7,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestBehaviorContractRequiresProtectedReport(t *testing.T) {
 	repo, dir, c, r := fixture(t)
 	ctx := context.Background()
-	out := t.TempDir()
-	if err := os.Chmod(out, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	out := rdadtest.PrivateTempDir(t)
 	if err := os.Mkdir(filepath.Join(out, "blobs"), 0o700); err != nil {
 		t.Fatal(err)
 	}

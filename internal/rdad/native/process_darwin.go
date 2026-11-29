@@ -32,6 +32,7 @@ func platformAvailable() bool {
 }
 
 func workerCommand(ctx context.Context, exe, scratch, tree, canary string) (*exec.Cmd, error) {
+	// #nosec G204 -- the fixed sandbox runs this executable with a fixed profile and a broker-created scratch directory.
 	cmd := exec.CommandContext(ctx, "/usr/bin/sandbox-exec", "-D", "WORKER="+exe, "-D", "SCRATCH="+scratch, "-p", workerProfile, exe, WorkerArg)
 	cmd.Dir = tree
 	cmd.Env = []string{"HOME=" + scratch, "TMPDIR=" + scratch, "ARUN_HOME=" + filepath.Join(scratch, "state"),

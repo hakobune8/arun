@@ -6,15 +6,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestIndependentBuildOutputsChangeAtTheSameCommit(t *testing.T) {
 	repo, dir, c, r := fixture(t)
 	c.Conditions[0].SHA256 = hash([]byte("Pass"))
-	out := t.TempDir()
-	if err := os.Chmod(out, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	out := rdadtest.PrivateTempDir(t)
 	blobs := filepath.Join(out, "blobs")
 	if err := os.Mkdir(blobs, 0o700); err != nil {
 		t.Fatal(err)
