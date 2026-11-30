@@ -1,0 +1,60 @@
+# ARUN 2.0 Final WP-01 モデル疎通
+
+`arun model-preflight` の通常モードは従来どおりローカルの無課金 fixture を使う。`--approved-gateway` は Rancher Desktop の信頼された接続部から、運用者が指定した `stapis-k3s` の HTTPS エンドポイントへ固定のユーザーメッセージ `Reply with OK.` を1回送る。モデル出力と請求明細をそれぞれ記録し、所管者と運用者が承認した環境別 Goal の予算を使う。[予算契約](arun-2.0-final-pd.md)・[WP-01 の完了条件](arun-2.0-final-ip.md)
+
+## 承認と初期設置
+
+運用者はモデル別名、実際に応答するモデル、専用資格、対象の Goal・契約・実行 ID、両者の承認と失効時刻を照合する。課金の発生する全バックエンドについて、プロンプトを含む入力・生成上限、再試行とフォールバックを含む最大試行数1、上流での実行時間上限、該当する場合の割当 GPU 時間上限を確認する。入力・出力の単価、固定費などの適用条件、独立した請求明細の取得元も確認する。未確認の上限・単価や、この単価式で支出を制限できない経路では送信を保留する。クライアントのタイムアウトだけでは上流の作業時間を制限できない。
+
+この環境・Goal の全実行に同じ永続ディレクトリを1つ割り当てる。信頼された運用者・接続部だけにアクセスを認め、Builder の実行領域から切り離す。Linux ではディレクトリを 0700、内部のファイルを 0600 にする。親ディレクトリ、ロックファイル、永続ボリュームの配置も保護する。
+
+| ファイル | 運用者が設置する内容 |
+| --- | --- |
+| `model-preflight-grant.json` | 下表に従う承認済みの JSON オブジェクト。資格そのものは記入しない。 |
+| `model-preflight-controls.evidence` | 運用者が確認した、この期限・資格・モデル経路で有効な上流の設定と明細照合方法の記録。根拠となる設定版・取得時刻・担当者を含める。機密情報を除いた64 KiB以内の記録を固定する。 |
+| `model-preflight-ledger.json` | 初回だけ `{"policySHA256":"","calls":[]}` を設置する。初回の送信前に接続部が実際の grant digest と予約を書き込む。以後は同じ台帳・ロックを引き継ぐ。消失時は保護コピーと上流の実績を照合して復元する。空の台帳でやり直すと既払いの利用を見落とす。 |
+
+grant のキーは次のとおり。SHA-256 は小文字の16進64桁を使う。
+
+| キー | 値 |
+| --- | --- |
+| `environment`, `workPackage`, `provider` | この経路では `rancher-desktop`、`WP-01`、`stapis-k3s`。 |
+| `directory`, `goal`, `executions` | この永続ディレクトリの絶対パス、Goal ID、承認された固有の実行 ID の配列。再実行も承認された別 ID と同じ残額を使う。 |
+| `owner`, `operator`, `contractSHA256`, `expires` | 記名した所管者、環境運用者、承認済み契約の digest、RFC3339 の失効時刻。 |
+| `endpoint`, `model`, `resolvedModel`, `keyFile` | HTTPS の完全な `/v1/chat/completions` URL、送信する別名、応答で確認する実モデル名（別名と同じなら省略可）、専用キーをマウントした絶対パス。 |
+| `maxCalls`, `maxTokens`, `maxSeconds` | 試行数、入出力トークン合計、時間（秒）の Goal 上限。PD の最大4回・64,000トークン・3,600秒の範囲で実際に認めた量。 |
+| `inputTokenCap`, `outputTokenCap`, `timeoutSeconds` | 1回分の最大入力・出力トークン・所要秒数。 |
+| `pricing` | `currency`（3文字）、`version`、`source`、Goal 金額上限 `maxCostMicros`、100万トークン当たりの上限単価 `inputMicrosPerMillion`・`outputMicrosPerMillion`。入力・出力の各欄はキャッシュ読取・書込などを含む全課金区分を覆う値とし、料金が加算される場合はその合算を覆う。項目別単価と適用条件は根拠に残す。金額は通貨の百万分の一単位で非負整数。無償と確認できた項目は明示的に0とする。 |
+| `pricing.gpuMode` | 入出力単価に計算資源を含む場合は `not_applicable` として GPU 欄を省略する。別計測は `separate` とし、1時間当たりの `gpuMicrosPerHour`、1回とGoal全体の割当ミリ秒上限 `gpuCallMillisCap`・`gpuGoalMillisCap` を加える。共有 GPU は実際の割当比で按分し、トークン単価に含まれる費用を重ねない。 |
+| `controls` | 運用者が確認した設定の `source`、上記根拠ファイルの `evidenceSHA256`、上流が実効的に制限する `inputTokenCap`、`outputTokenCap`、`timeoutSeconds`、`maxAttempts`（1）。GPU 別計測時は同じ単位で `gpuCallMillisCap` も指定する。 |
+| `billingSource`, `billingCorrelation` | 独立明細または期間集計の出典名と照合方法。`period_only` は共有上流の期間比較だけが可能な場合に使い、個別の金額予約を維持する。`execution_policy` は上流監査に残った `X-ARUN-Execution-ID` と `X-ARUN-Policy-SHA256` を明細に結べる場合に使う。`exclusive_credential` は実行専用の資格を使い、計測開始・終了と他の利用0件を確認できる場合に使う。 |
+
+送信前に運用者が上流の設定・単価・明細取得方法を検証してから、上記の根拠を設置する。接続部は根拠の digest と grant の上限を照合し、予算残高をロックして予約する。実行中に上流の構成や単価が変わったら新規受付を止める。WP-03 で同じ Goal の資金を引き継ぐ際は、WP-01 の実績と未確定分を含めて承認済みの契約版に移す。
+
+## 送信と明細の照合
+
+1. 信頼された接続部で `arun model-preflight --approved-gateway --directory "$goal_dir" --execution "$execution_id"` を実行する。資格はマウントしたファイルから読む。送信前に呼出・トークン・時間・金額・対象 GPU を永続化する。再起動後も同じ実行 ID で照会できる。
+2. `connectivity` が `confirmed` なら承認したモデルの有効な応答を受け取れた。`failed` は確認済み応答に有効な生成がなく、`unknown` は応答を確認できない状態。`observation` に時刻とは別の実行経過ミリ秒、HTTP ステータス、観測できたゲートウェイ呼出 ID・応答モデル・完了 ID・利用量を記録する。実行開始の基準は `reservedAt`。`estimatedCostMicros` は確認済みの使用量に上限単価を適用した見積額。
+3. `accounting: actual_cost_unknown` では、疎通が成功しても全額の予約を維持する。運用者は課金側の明細・監査記録と、必要なら計測開始・終了、同期間に同じ請求単位を利用した他者の有無を調べる。取得できた証拠の種類を次表に従って選ぶ。専用の LiteLLM 仮想キーを持っていても、その上流の共用アカウントで他の利用があれば期間差額を1実行へ配賦できない。
+4. 機密情報を除いた独立出典を同じディレクトリに `model-preflight-bill-<実行ID>-<出典のSHA256>.evidence` として保存する。下表の正規化記録を同じ場所に保存し、同じコマンドに `--billing-record bill.json` を加える。正規化記録は運用者が出典から作成する。特定版の LiteLLM 明細 API は前提にしていない。
+
+| `attribution` | 認める根拠と予約 |
+| --- | --- |
+| `period_comparison` | 期間集計との参考比較。`windowStart` と `windowEnd` に計測範囲を RFC3339 で記録する。計算値と一致しても `comparison` に記録し、個別実額は不明、金額予約は維持する。 |
+| `individual` | 上流で当該実行に対応付けられる一意な明細。完了 ID またはゲートウェイ呼出 ID で観測した応答と照合できれば、その ID を用いて実額を記録する。 |
+| `attributed_window` | `exclusive_credential` を承認した場合に、実際の上流請求単位も一つの実行に限られたことが確認できる閉じた期間の明細。`windowStart`、`windowEnd`、請求側で確認した排他性の出典 `upstreamIsolationRef` が必要。他の実行に使った計測窓と重複すると精算を保留する。 |
+
+| 正規化記録のキー | 確認する値 |
+| --- | --- |
+| `executionId`, `policySHA256`, `lineId`, `evidenceSHA256` | 元の実行、予約した grant の digest、出典内の独立明細または期間記録の一意な ID、出典ファイルの digest。 |
+| `source`, `tariffVersion`, `currency`, `amountMicros` | grant の `billingSource`、適用単価版、通貨、該当する個別額または期間全体の額。通貨の百万分の一より細かい出典の額は証拠に原値を残し、台帳用の整数は切り上げる。 |
+| `completionId`, `gatewayCallId`, `inputTokens`, `outputTokens` | 個別明細と応答を照合した完了 ID またはゲートウェイ呼出 ID を記入する。請求側の入出力トークン数は取得できた項目だけを記入し、応答の実測と照合する。期間集計から1実行分の数値を作らない。 |
+| `gpuMillis`, `elapsedMillis` | GPU 別計測時に取得できた割当 GPU ミリ秒と、独立に取得できた実行時間（正のミリ秒）。承認モデルの応答を完了まで確認できた場合は接続部の経過時間を利用できる。独立に計測した上流の実行時間もある場合は両方を残し、大きい方を時間残高から引く。 |
+
+個別の金額を精算できても、使用量や上流応答の喪失後の時間が欠測なら `accounting: usage_incomplete` となる。元の予約のうち未確認の項目を維持し、新規送信を保留する。後から既存明細の欠測値を確定できたら、確定済みの明細 ID・金額を保ち、追加の根拠を別の digest で保存して同じコマンドで照合できる。利用0は出典で確認できた時だけ明示する。
+
+`settled` は疎通と精算を両方確認できた状態。`no_completion` と `completion_unknown` では精算できた場合も疎通成功を計上しない。`over_budget` と `route_mismatch` は根拠を保存して新規送信を停止する。欠測と実測の件数は別々に数える。
+
+## Pilot と Beta の比較基準
+
+Pilot では全10件の応答の利用量からモデル費を 0.10836140 USD と推計した。うち9件で推計と専用キーの日次差額が一致し、その合計は 0.08368140 USD だった。10件とも個別請求を確認できず、1,680円の予約を保持した。比較対象の6件すべてが一致した部分も同じ扱いとした。Beta WP-02 では模擬計量の2案件で実績3単位・1単位、予約残0を検証した。Final の疎通・実額・欠測もそれぞれ区別して示す。[Pilot の受入記録](arun-2.0.md)・[Beta WP-02 の検証記録](arun-2.0-beta-plan.md)

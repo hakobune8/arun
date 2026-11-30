@@ -1,0 +1,655 @@
+package rdad
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/hex"
+	"errors"
+	"math"
+	"math/big"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+)
+
+// These are operator-normalized limits backed by the pinned, protected evidence.
+// They describe effective server-side limits across all backends for this key
+// and route. A client timeout or a sampled token count cannot establish them.
+type gatewayControls struct {
+	Source           string `json:"source"`
+	EvidenceSHA256   string `json:"evidenceSHA256"`
+	InputTokenCap    int    `json:"inputTokenCap"`
+	OutputTokenCap   int    `json:"outputTokenCap"`
+	TimeoutSeconds   int    `json:"timeoutSeconds"`
+	MaxAttempts      int    `json:"maxAttempts"`
+	GPUCallMillisCap *int64 `json:"gpuCallMillisCap,omitempty"`
+}
+
+type gatewayGrant struct {
+	preflightPolicy
+	Directory          string          `json:"directory"`
+	WorkPackage        string          `json:"workPackage"`
+	Executions         []string        `json:"executions"`
+	Owner              string          `json:"owner"`
+	Operator           string          `json:"operator"`
+	ContractSHA256     string          `json:"contractSHA256"`
+	Provider           string          `json:"provider"`
+	KeyFile            string          `json:"keyFile"`
+	ResolvedModel      string          `json:"resolvedModel,omitempty"`
+	BillingCorrelation string          `json:"billingCorrelation"`
+	BillingSource      string          `json:"billingSource"`
+	Controls           gatewayControls `json:"controls"`
+	Pricing            probePricing    `json:"pricing"`
+}
+
+func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) error {
+	if g.Directory != dir || filepath.Clean(dir) != dir || g.WorkPackage != "WP-01" || g.Environment != "rancher-desktop" ||
+		!identifier.MatchString(g.Goal) || !gatewayModelName.MatchString(g.Model) || (g.ResolvedModel != "" && !gatewayModelName.MatchString(g.ResolvedModel)) ||
+		g.Expires.IsZero() || strings.TrimSpace(g.Owner) == "" || strings.TrimSpace(g.Operator) == "" || !sha256Text.MatchString(g.ContractSHA256) ||
+		(g.BillingCorrelation != "exclusive_credential" && g.BillingCorrelation != "execution_policy" && g.BillingCorrelation != "period_only") ||
+		strings.TrimSpace(g.BillingSource) == "" || len(g.Executions) > g.MaxCalls || !slices.Contains(g.Executions, execution) {
+		return errors.New("expected a named WP-01 Rancher Desktop grant for this directory, goal and execution")
+	}
+	seen := map[string]bool{}
+	for _, id := range g.Executions {
+		if !identifier.MatchString(id) || seen[id] {
+			return errors.New("invalid approved execution list")
+		}
+		seen[id] = true
+	}
+	if err := g.validateCeilings(); err != nil {
+		return err
+	}
+	if err := gateway.validate(); err != nil {
+		return err
+	}
+	if err := g.Pricing.validate(); err != nil {
+		return err
+	}
+	c := g.Controls
+	if strings.TrimSpace(c.Source) == "" || !sha256Text.MatchString(c.EvidenceSHA256) || c.MaxAttempts != 1 ||
+		c.InputTokenCap < 1 || c.InputTokenCap > g.InputTokenCap || c.OutputTokenCap < 1 || c.OutputTokenCap > g.OutputTokenCap ||
+		c.TimeoutSeconds < 1 || c.TimeoutSeconds > g.TimeoutSeconds {
+		return errors.New("upstream limits must bound this fixed request, response, deadline and all attempts")
+	}
+	gpu := g.Pricing.GPUCallMillisCap
+	if (gpu == nil) != (c.GPUCallMillisCap == nil) || (gpu != nil && (*c.GPUCallMillisCap < 0 || *c.GPUCallMillisCap > *gpu)) {
+		return errors.New("missing or conflicting upstream allocated GPU limit")
+	}
+	return nil
+}
+
+func verifyProbeEvidence(directory, name, digest string) error {
+	b, err := privateProbeBytes(filepath.Join(directory, name), maxProbeFileBytes)
+	if err != nil || len(b) == 0 {
+		return errors.New("private probe evidence unavailable")
+	}
+	sum := sha256.Sum256(b)
+	if hex.EncodeToString(sum[:]) != digest {
+		return errors.New("private probe evidence digest mismatch")
+	}
+	return nil
+}
+
+type gatewayTokens struct {
+	Input  *int    `json:"inputTokens,omitempty"`
+	Output *int    `json:"outputTokens,omitempty"`
+	Total  *uint64 `json:"totalTokens,omitempty"`
+}
+
+// No generated text, upstream error body, key or HTTP request is persisted.
+type gatewayObservation struct {
+	HTTPStatus    int            `json:"httpStatus,omitempty"`
+	GatewayCallID string         `json:"gatewayCallId,omitempty"`
+	CompletionID  string         `json:"completionId,omitempty"`
+	Model         string         `json:"model,omitempty"`
+	Usage         *gatewayTokens `json:"usage,omitempty"`
+	ElapsedMillis int64          `json:"elapsedMillis"`
+	Determinate   bool           `json:"determinate"`
+	Usable        bool           `json:"usable"`
+}
+
+// A record is installed in the grant directory by its authenticated operator
+// after inspecting an independent, correlated upstream billing or meter line.
+type gatewayBilling struct {
+	ExecutionID          string     `json:"executionId"`
+	PolicySHA256         string     `json:"policySHA256"`
+	Attribution          string     `json:"attribution"`
+	UpstreamIsolationRef string     `json:"upstreamIsolationRef,omitempty"`
+	WindowStart          *time.Time `json:"windowStart,omitempty"`
+	WindowEnd            *time.Time `json:"windowEnd,omitempty"`
+	EvidenceSHA256       string     `json:"evidenceSHA256"`
+	LineID               string     `json:"lineId"`
+	Source               string     `json:"source"`
+	TariffVersion        string     `json:"tariffVersion"`
+	Currency             string     `json:"currency"`
+	GatewayCallID        string     `json:"gatewayCallId,omitempty"`
+	CompletionID         string     `json:"completionId,omitempty"`
+	Input                *int       `json:"inputTokens"`
+	Output               *int       `json:"outputTokens"`
+	AmountMicros         *big.Int   `json:"amountMicros"`
+	GPUMillis            *int64     `json:"gpuMillis,omitempty"`
+	ElapsedMillis        *int64     `json:"elapsedMillis,omitempty"`
+}
+
+func (b *gatewayBilling) matches(g *gatewayGrant, call *probeCall, digest string) bool {
+	if b.ExecutionID != call.Execution || b.PolicySHA256 != digest || !identifier.MatchString(b.LineID) || !sha256Text.MatchString(b.EvidenceSHA256) || b.Source != g.BillingSource ||
+		b.TariffVersion != g.Pricing.Version || b.Currency != g.Pricing.Currency || b.AmountMicros == nil || b.AmountMicros.Sign() < 0 ||
+		(b.Input != nil && *b.Input < 0) || (b.Output != nil && *b.Output < 0) || (b.CompletionID != "" && !identifier.MatchString(b.CompletionID)) || (b.GatewayCallID != "" && !identifier.MatchString(b.GatewayCallID)) ||
+		(g.Pricing.GPUCallMillisCap == nil && b.GPUMillis != nil) || (b.GPUMillis != nil && *b.GPUMillis < 0) ||
+		(b.ElapsedMillis != nil && *b.ElapsedMillis <= 0) {
+		return false
+	}
+	o := call.Observation
+	switch b.Attribution {
+	case "individual":
+		if b.WindowStart != nil || b.WindowEnd != nil || b.UpstreamIsolationRef != "" {
+			return false
+		}
+		// Either identifier can join to an independent line. A declared
+		// identifier cannot contradict the corresponding observed value.
+		matched := o != nil && ((o.CompletionID != "" && b.CompletionID == o.CompletionID) || (o.GatewayCallID != "" && b.GatewayCallID == o.GatewayCallID))
+		if !matched && (g.BillingCorrelation != "execution_policy" || (o != nil && (o.CompletionID != "" || o.GatewayCallID != ""))) {
+			return false
+		}
+
+	case "attributed_window", "period_comparison":
+		if call.ReservedAt == nil || b.WindowStart == nil || b.WindowEnd == nil || b.WindowStart.After(*call.ReservedAt) ||
+			!b.WindowEnd.After(*b.WindowStart) || b.WindowEnd.Before(*call.ReservedAt) {
+			return false
+		}
+		if o != nil && b.WindowEnd.Sub(*call.ReservedAt).Milliseconds() < o.ElapsedMillis {
+			return false
+		}
+		if b.Attribution == "period_comparison" {
+			return true
+		}
+		if g.BillingCorrelation != "exclusive_credential" || strings.TrimSpace(b.UpstreamIsolationRef) == "" {
+			return false
+		}
+		if b.ElapsedMillis != nil && b.WindowEnd.Sub(*call.ReservedAt).Milliseconds() < *b.ElapsedMillis {
+			return false
+		}
+	default:
+		return false
+	}
+	if o == nil {
+		return true
+	}
+	if (b.CompletionID != "" && o.CompletionID != "" && b.CompletionID != o.CompletionID) || (b.GatewayCallID != "" && o.GatewayCallID != "" && b.GatewayCallID != o.GatewayCallID) {
+		return false
+	}
+	u := o.Usage
+	if u == nil {
+		return true
+	}
+	if b.Input != nil && u.Input != nil && *b.Input != *u.Input {
+		return false
+	}
+	if b.Output != nil && u.Output != nil && *b.Output != *u.Output {
+		return false
+	}
+	input, output := u.Input, u.Output
+	if b.Input != nil {
+		input = b.Input
+	}
+	if b.Output != nil {
+		output = b.Output
+	}
+	return input == nil || output == nil || u.agrees(*input, *output)
+}
+
+func (u *gatewayTokens) agrees(input, output int) bool {
+	if input < 0 || output < 0 {
+		return false
+	}
+	return u.Total == nil || *u.Total == uint64(input)+uint64(output)
+}
+
+// Keep previously observed facts immutable while allowing a later operator
+// record to fill missing counters. Its new provenance digest is retained.
+func (b *gatewayBilling) extends(old *gatewayBilling) bool {
+	prior := *b
+	prior.EvidenceSHA256 = old.EvidenceSHA256
+	if old.Input == nil {
+		prior.Input = nil
+	}
+	if old.Output == nil {
+		prior.Output = nil
+	}
+	if old.ElapsedMillis == nil {
+		prior.ElapsedMillis = nil
+	}
+	if old.GPUMillis == nil {
+		prior.GPUMillis = nil
+	}
+	return reflect.DeepEqual(&prior, old)
+}
+
+func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execution, digest string) *gatewayObservation {
+	start := time.Now()
+	obs := new(gatewayObservation)
+	defer func() { obs.ElapsedMillis = max(1, (time.Since(start) + time.Millisecond - 1).Milliseconds()) }()
+	ctx, cancel := context.WithDeadline(ctx, minTime(start.Add(time.Duration(g.TimeoutSeconds)*time.Second), g.Expires))
+	defer cancel()
+	resp, err := gateway.send(ctx, g.Model, execution, digest, g.OutputTokenCap)
+	if err != nil {
+		return obs
+	}
+	defer resp.Body.Close()
+	obs.HTTPStatus = resp.StatusCode
+
+	for name, want := range map[string]string{"X-ARUN-Execution-ID": execution, "X-ARUN-Policy-SHA256": digest} {
+		if values := resp.Header.Values(name); len(values) != 0 && (len(values) != 1 || values[0] != want) {
+			return obs
+		}
+	}
+	if values := resp.Header.Values("X-LiteLLM-Call-ID"); len(values) == 1 && identifier.MatchString(values[0]) {
+		obs.GatewayCallID = values[0]
+	}
+	wire, err := readProbeResponse(resp.Body)
+	if err != nil {
+		return obs
+	}
+	if identifier.MatchString(wire.ID) {
+		obs.CompletionID = wire.ID
+	}
+	if gatewayModelName.MatchString(wire.Model) {
+		obs.Model = wire.Model
+	}
+	u := wire.Usage
+	if u != nil {
+		usage := &gatewayTokens{Total: u.Total}
+		if u.Input != nil && *u.Input >= 0 {
+			usage.Input = u.Input
+		}
+		if u.Output != nil && *u.Output >= 0 {
+			usage.Output = u.Output
+		}
+		if usage.Input != nil || usage.Output != nil || usage.Total != nil {
+			obs.Usage = usage
+		}
+	}
+	expected := g.expectedModel()
+	obs.Determinate = obs.CompletionID != "" && obs.Model == expected
+	obs.Usable = obs.Determinate && wire.usable(resp.StatusCode)
+	return obs
+}
+
+func (g *gatewayGrant) expectedModel() string {
+	if g.ResolvedModel != "" {
+		return g.ResolvedModel
+	}
+	return g.Model
+}
+
+func minTime(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+type gatewayBalance struct {
+	probeBalance
+	cost           int64
+	gpu            int64
+	pending        bool
+	routeViolation string
+}
+
+// Each unknown dimension keeps its original reservation. A billing period
+// comparison never participates in the debit calculation.
+type gatewayUsage struct {
+	input, output *int
+	millis, gpu   *int64
+	tariff        *big.Int
+}
+
+func (g *gatewayGrant) usage(c *probeCall) gatewayUsage {
+	var m gatewayUsage
+	o := c.Observation
+	if o != nil {
+		if o.Usage != nil {
+			m.input, m.output = o.Usage.Input, o.Usage.Output
+		}
+		if o.Determinate {
+			m.millis = &o.ElapsedMillis
+		}
+	}
+	b := c.Billing
+	if b != nil {
+		if b.Input != nil {
+			m.input = b.Input
+		}
+		if b.Output != nil {
+			m.output = b.Output
+		}
+		if b.ElapsedMillis != nil {
+			v := *b.ElapsedMillis
+			if o != nil {
+				v = max(v, o.ElapsedMillis)
+			}
+			m.millis = &v
+		}
+		m.gpu = b.GPUMillis
+	}
+	if m.input != nil && m.output != nil && (o == nil || o.Usage == nil || o.Usage.agrees(*m.input, *m.output)) {
+		m.tariff, _ = g.Pricing.estimate(*m.input, *m.output, m.gpu)
+	}
+	return m
+}
+
+func (l *probeLedger) gatewayBalance(g *gatewayGrant, reserve int64) (gatewayBalance, error) {
+	left := gatewayBalance{probeBalance: probeBalance{tokens: g.MaxTokens, millis: int64(g.MaxSeconds) * 1000}, cost: *g.Pricing.MaxCostMicros}
+	gpuCap := int64(0)
+	if g.Pricing.GPUCallMillisCap != nil {
+		gpuCap, left.gpu = *g.Pricing.GPUCallMillisCap, *g.Pricing.GPUGoalMillisCap
+	}
+	if len(l.Calls) > g.MaxCalls {
+		return left, ErrInvalid
+	}
+	seenExecutions, seenLines, billedCompletions := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var windowEnd *time.Time
+	var priorCall *probeCall
+	var priorElapsed int64
+	for i := range l.Calls {
+		c := &l.Calls[i]
+		if c.ReservedAt == nil || c.ReservedAt.IsZero() || !slices.Contains(g.Executions, c.Execution) || seenExecutions[c.Execution] || c.Receipt != nil || c.NoCompletion {
+			return left, ErrInvalid
+		}
+		seenExecutions[c.Execution] = true
+		if windowEnd != nil && c.ReservedAt.Before(*windowEnd) {
+			return left, errors.New("another execution falls inside an attributed billing window")
+		}
+		if c.Comparison != nil && (c.Comparison.Attribution != "period_comparison" || !c.Comparison.matches(g, c, l.Policy)) {
+			return left, ErrInvalid
+		}
+		b, o := c.Billing, c.Observation
+		if o != nil && (o.ElapsedMillis <= 0 || (o.CompletionID != "" && !identifier.MatchString(o.CompletionID)) || (o.Model != "" && !gatewayModelName.MatchString(o.Model))) {
+			return left, ErrInvalid
+		}
+		if b != nil {
+			if b.Attribution == "period_comparison" || !b.matches(g, c, l.Policy) || seenLines[b.LineID] {
+				return left, ErrInvalid
+			}
+			id := b.CompletionID
+			if o != nil && o.CompletionID != "" {
+				id = o.CompletionID
+			}
+			if id != "" && billedCompletions[id] {
+				return left, ErrInvalid
+			}
+			billedCompletions[id], seenLines[b.LineID] = true, true
+			if b.Attribution == "attributed_window" {
+				if (windowEnd != nil && b.WindowStart.Before(*windowEnd)) || (priorCall != nil && b.WindowStart.Sub(*priorCall.ReservedAt).Milliseconds() < priorElapsed) {
+					return left, errors.New("upstream attribution windows overlap")
+				}
+				windowEnd = b.WindowEnd
+			}
+		}
+		m := g.usage(c)
+		input, output, millis, gpu, cost := g.InputTokenCap, g.OutputTokenCap, int64(g.TimeoutSeconds)*1000, gpuCap, big.NewInt(reserve)
+		if b != nil {
+			cost = b.AmountMicros
+		}
+		if m.input != nil {
+			input = *m.input
+		}
+		if m.output != nil {
+			output = *m.output
+		}
+		if m.millis != nil {
+			millis = *m.millis
+		}
+		if m.gpu != nil {
+			gpu = *m.gpu
+		}
+		if input < 0 || output < 0 || millis < 0 {
+			return left, ErrInvalid
+		}
+		if b == nil || m.tariff == nil || m.millis == nil {
+			left.pending = true
+			if b == nil {
+				input = max(input, g.InputTokenCap)
+				output = max(output, g.OutputTokenCap)
+				millis = max(millis, int64(g.TimeoutSeconds)*1000)
+				gpu = max(gpu, gpuCap)
+			}
+		}
+		excess := input > g.InputTokenCap || output > g.OutputTokenCap || millis > int64(g.TimeoutSeconds)*1000 || gpu > gpuCap || cost.Cmp(big.NewInt(reserve)) > 0 ||
+			input > left.tokens || output > left.tokens-input || millis > left.millis || gpu > left.gpu || cost.Cmp(big.NewInt(left.cost)) > 0
+		if b != nil {
+			excess = excess || (m.tariff != nil && b.AmountMicros.Cmp(m.tariff) > 0) || (b.ElapsedMillis != nil && *b.ElapsedMillis > int64(g.Controls.TimeoutSeconds)*1000) ||
+				(b.GPUMillis != nil && *b.GPUMillis > *g.Controls.GPUCallMillisCap)
+		}
+		excess = excess || (m.input != nil && *m.input > g.Controls.InputTokenCap) || (m.output != nil && *m.output > g.Controls.OutputTokenCap)
+		if o != nil {
+			excess = excess || o.ElapsedMillis > int64(g.TimeoutSeconds)*1000
+			if o.Usage != nil && o.Usage.Total != nil {
+				total := *o.Usage.Total
+				excess = excess || total > math.MaxInt || int(total) > g.Controls.InputTokenCap+g.Controls.OutputTokenCap
+			}
+			if o.Model != "" && o.Model != g.expectedModel() && left.routeViolation == "" {
+				left.routeViolation = c.Execution
+			}
+		}
+		if excess && left.overrunExecution == "" {
+			left.overrunExecution = c.Execution
+		}
+		priorCall, priorElapsed = c, millis
+		left.tokens -= min(left.tokens, input)
+		left.tokens -= min(left.tokens, output)
+		left.millis -= min(left.millis, millis)
+		left.gpu -= min(left.gpu, gpu)
+		if cost.Cmp(big.NewInt(left.cost)) >= 0 {
+			left.cost = 0
+		} else {
+			left.cost -= cost.Int64()
+		}
+	}
+	return left, nil
+}
+
+var errAwaitingBilling = errors.New("usage or independent billing remains outstanding; reservation retained")
+
+func gatewayResult(g *gatewayGrant, digest, execution string, left gatewayBalance, call *probeCall, reserve int64) (PreflightResult, error) {
+	r := PreflightResult{Environment: g.Environment, Execution: execution, Policy: digest, Currency: g.Pricing.Currency, OverrunExecution: left.overrunExecution, RouteViolationExecution: left.routeViolation}
+	if call == nil {
+		if left.overrunExecution != "" {
+			r.Status = "blocked_by_overrun"
+			return r, errProbeOverrun
+		}
+		if left.routeViolation != "" {
+			r.Status = "blocked_by_route"
+			return r, errors.New("confirmed model differs from the approved route; new calls blocked")
+		}
+		return r, nil
+	}
+	r.Observation, r.Billing, r.Comparison, r.ReservedAt = call.Observation, call.Billing, call.Comparison, call.ReservedAt
+	r.Connectivity = "unknown"
+	if o := call.Observation; o != nil && o.Determinate {
+		r.Connectivity = "failed"
+		if o.Usable {
+			r.Connectivity = "confirmed"
+		}
+	}
+	m := g.usage(call)
+	if m.tariff != nil {
+		r.EstimatedCostMicros = m.tariff.String()
+	}
+	r.Accounting = "reconciled"
+	if call.Billing == nil {
+		r.Accounting, r.Status = "actual_cost_unknown", "awaiting_billing"
+		r.ReservedTokens, r.ReservedMillis = g.InputTokenCap+g.OutputTokenCap, int64(g.TimeoutSeconds)*1000
+		r.ReservedCostMicros, r.ReservedGPUMillis = &reserve, g.Pricing.GPUCallMillisCap
+	} else {
+		r.NoCompletion = r.Connectivity != "confirmed" && (r.Connectivity == "failed" || (m.input != nil && *m.input == 0) || (m.output != nil && *m.output == 0))
+		if m.tariff == nil || m.millis == nil {
+			r.Accounting = "usage_incomplete"
+			if m.input == nil {
+				r.ReservedTokens += g.InputTokenCap
+			}
+			if m.output == nil {
+				r.ReservedTokens += g.OutputTokenCap
+			}
+			if m.millis == nil {
+				r.ReservedMillis = int64(g.TimeoutSeconds) * 1000
+			}
+			if m.gpu == nil {
+				r.ReservedGPUMillis = g.Pricing.GPUCallMillisCap
+			}
+		}
+	}
+	switch {
+	case left.overrunExecution == execution:
+		r.Status = "over_budget"
+		return r, errProbeOverrun
+	case left.routeViolation == execution:
+		r.Status = "route_mismatch"
+		return r, errors.New("observed response model differs from approved route")
+	case call.Billing == nil:
+		return r, errAwaitingBilling
+	case r.Accounting == "usage_incomplete":
+		r.Status = "awaiting_usage"
+		return r, errAwaitingBilling
+	case r.NoCompletion:
+		r.Status = "no_completion"
+		return r, errors.New("billing reconciled; no usable model completion")
+	case r.Observation == nil || !r.Observation.Usable:
+		r.Status = "completion_unknown"
+		return r, errors.New("billing reconciled; model completion unconfirmed")
+	default:
+		r.Status = "settled"
+		return r, nil
+	}
+}
+
+// ModelGatewayPreflight is the explicit, single-writer WP-01 real-model entry.
+// The same persistent ledger is used for every allowed execution in this goal.
+func ModelGatewayPreflight(ctx context.Context, directory, execution, billingFile string) (PreflightResult, error) {
+	return modelGatewayPreflight(ctx, directory, execution, billingFile, nil)
+}
+
+func modelGatewayPreflight(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool) (PreflightResult, error) {
+	var empty PreflightResult
+	lock, err := lockProbeState(directory, execution)
+	if err != nil {
+		return empty, err
+	}
+	defer lock.Close()
+	var g gatewayGrant
+	if err := readPreflight(filepath.Join(directory, "model-preflight-grant.json"), &g); err != nil {
+		return empty, err
+	}
+	gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
+	if err := g.validate(directory, execution, gateway); err != nil {
+		return empty, err
+	}
+	digest, err := fingerprint(g)
+	if err != nil {
+		return empty, err
+	}
+	path := filepath.Join(directory, "model-preflight-ledger.json")
+	var ledger probeLedger
+	// At most four bounded billing records are retained. JSON escaping when
+	// re-encoding operator source text can expand each input byte sixfold.
+	if err := readProbeFile(path, 4*7*maxProbeFileBytes, &ledger); err != nil {
+		return empty, errors.New("existing private goal ledger required")
+	}
+	if ledger.Policy == "" && ledger.Calls != nil && len(ledger.Calls) == 0 {
+		ledger.Policy = digest
+	}
+	if ledger.Policy != digest || ledger.Calls == nil {
+		return empty, errors.New("goal ledger does not match the approved grant")
+	}
+	reserve, err := g.Pricing.reservation(g.InputTokenCap, g.OutputTokenCap)
+	if err != nil {
+		return empty, err
+	}
+	left, err := ledger.gatewayBalance(&g, reserve)
+	if err != nil {
+		return empty, err
+	}
+	var call *probeCall
+	for i := range ledger.Calls {
+		if ledger.Calls[i].Execution == execution {
+			call = &ledger.Calls[i]
+			break
+		}
+	}
+	result, statusErr := gatewayResult(&g, digest, execution, left, call, reserve)
+	if billingFile != "" {
+		if call == nil || !filepath.IsLocal(billingFile) || filepath.Base(billingFile) != billingFile {
+			return result, errors.New("expected reserved execution and private billing record filename in the grant directory")
+		}
+		var bill gatewayBilling
+		if err := readPreflight(filepath.Join(directory, billingFile), &bill); err != nil {
+			return result, err
+		}
+		if !bill.matches(&g, call, digest) || (bill.WindowEnd != nil && bill.WindowEnd.After(time.Now())) {
+			return result, errors.New("independent record conflicts with reservation or observation")
+		}
+		target := &call.Billing
+		if bill.Attribution == "period_comparison" {
+			target = &call.Comparison
+		}
+		if prior := *target; prior != nil {
+			if reflect.DeepEqual(prior, &bill) {
+				return result, statusErr
+			}
+			if target == &call.Comparison || !bill.extends(prior) {
+				return result, errors.New("independent record conflicts with stored evidence")
+			}
+			// Additional evidence must add an actual missing measurement.
+			enriched := (prior.Input == nil && bill.Input != nil) || (prior.Output == nil && bill.Output != nil) || (prior.ElapsedMillis == nil && bill.ElapsedMillis != nil) || (prior.GPUMillis == nil && bill.GPUMillis != nil)
+			if !enriched {
+				return result, errors.New("changed evidence does not add a missing measurement")
+			}
+			call.BillingProofs = append(call.BillingProofs, prior.EvidenceSHA256)
+		}
+		if err := verifyProbeEvidence(directory, "model-preflight-bill-"+execution+"-"+bill.EvidenceSHA256+".evidence", bill.EvidenceSHA256); err != nil {
+			return result, err
+		}
+		*target = &bill
+	} else {
+		if call != nil || statusErr != nil {
+			return result, statusErr
+		}
+		if err := ctx.Err(); err != nil {
+			return empty, err
+		}
+		if left.pending || len(ledger.Calls) >= g.MaxCalls || left.tokens < g.InputTokenCap+g.OutputTokenCap || left.millis < int64(g.TimeoutSeconds)*1000 ||
+			left.cost < reserve || (g.Pricing.GPUCallMillisCap != nil && left.gpu < *g.Pricing.GPUCallMillisCap) ||
+			!time.Now().Add(time.Duration(g.TimeoutSeconds)*time.Second).Before(g.Expires) {
+			return empty, errors.New("gateway probe held by an outstanding execution, expiry or insufficient goal budget")
+		}
+		if err := verifyProbeEvidence(directory, "model-preflight-controls.evidence", g.Controls.EvidenceSHA256); err != nil {
+			return empty, err
+		}
+		if _, err := mountedGatewayBearer(g.KeyFile); err != nil {
+			return empty, err
+		}
+		now := time.Now().UTC()
+		ledger.Calls = append(ledger.Calls, probeCall{Execution: execution, ReservedAt: &now})
+		call = &ledger.Calls[len(ledger.Calls)-1]
+		if _, err := ledger.gatewayBalance(&g, reserve); err != nil {
+			return empty, err
+		}
+		if err := ledger.save(path); err != nil {
+			return empty, err
+		}
+		call.Observation = g.observe(ctx, gateway, execution, digest)
+	}
+	left, err = ledger.gatewayBalance(&g, reserve)
+	if err != nil {
+		return result, err
+	}
+	if err := ledger.save(path); err != nil {
+		return result, err
+	}
+	return gatewayResult(&g, digest, execution, left, call, reserve)
+}

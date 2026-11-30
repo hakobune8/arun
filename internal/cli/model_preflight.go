@@ -2,17 +2,26 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/spf13/cobra"
 )
 
 func init() {
-	var directory, execution, receipt string
+	var directory, execution, receipt, billing string
+	var gateway bool
 	cmd := &cobra.Command{
 		Use:   "model-preflight",
-		Short: "Exercise a metered model request against an operator's local test fixture",
-		Long: `Send the fixed message "Reply with OK." to an unbilled loopback fixture.
+		Short: "Check a model connection under a protected goal budget",
+		Long: `With --approved-gateway, send one fixed WP-01 request under a separately installed
+Rancher Desktop/stapis-k3s grant. A protected upstream control record, mounted
+credential, operator-approved prices and one shared persistent goal ledger are
+required. The response records observed usage. Reconcile a separate protected
+operator billing record using --billing-record even after a successful response.
+See docs/arun-2.0-model-preflight.md for installation and reconciliation.
+
+Without --approved-gateway, send the fixed message "Reply with OK." to an unbilled loopback fixture.
 The operator installs model-preflight-policy.json in the private state directory.
 Every execution shares this directory's pinned policy, call, token and time budgets.
 Retry with the same execution ID to read its result. A lost response holds the
@@ -33,10 +42,19 @@ The fixture returns the model, a completion choice, its unique ID and token usag
 For a lost response, reconcile its independently recorded local observation with
 executionId, policySHA256 (sent as headers), receiptId, explicit inputTokens and
 outputTokens, and elapsedMillis. Keep the directory and files private.
-This entry point uses no cluster or production model credential.`,
+The loopback mode uses no cluster or production model credential.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			result, err := rdad.ModelPreflight(cmd.Context(), directory, execution, receipt)
+			if (gateway && receipt != "") || (!gateway && billing != "") {
+				return errors.New("--receipt is for the fixture and --billing-record requires --approved-gateway")
+			}
+			var result rdad.PreflightResult
+			var err error
+			if gateway {
+				result, err = rdad.ModelGatewayPreflight(cmd.Context(), directory, execution, billing)
+			} else {
+				result, err = rdad.ModelPreflight(cmd.Context(), directory, execution, receipt)
+			}
 			if result.Status != "" {
 				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
 					return writeErr
@@ -45,8 +63,10 @@ This entry point uses no cluster or production model credential.`,
 			return err
 		},
 	}
-	cmd.Flags().StringVar(&directory, "directory", "", "Absolute path to an existing private fixture directory")
+	cmd.Flags().StringVar(&directory, "directory", "", "Absolute path to the private persistent state directory for this goal")
 	cmd.Flags().StringVar(&execution, "execution", "", "Stable execution ID for this probe")
 	cmd.Flags().StringVar(&receipt, "receipt", "", "Private fixture receipt to reconcile a reserved execution")
+	cmd.Flags().BoolVar(&gateway, "approved-gateway", false, "Use the separately approved WP-01 Rancher Desktop gateway grant")
+	cmd.Flags().StringVar(&billing, "billing-record", "", "Private independently sourced billing record filename in the gateway grant directory")
 	rootCmd.AddCommand(cmd)
 }

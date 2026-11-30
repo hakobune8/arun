@@ -19,8 +19,8 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
-// ModelPreflight only speaks to an operator-installed, unbilled local fixture.
-// It deliberately has no route to the model used by either acceptance cluster.
+// The historical fixture policy has a stable JSON fingerprint. The approved
+// gateway grant embeds the same per-goal ceilings and has its own fingerprint.
 type preflightPolicy struct {
 	Environment    string    `json:"environment"`
 	Goal           string    `json:"goal"`
@@ -49,10 +49,14 @@ func (p *preflightPolicy) validate() error {
 	if p.Environment != "local-fixture" || !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Model) || p.Expires.IsZero() {
 		return errors.New("expected an identified local fixture, goal, model and expiry")
 	}
+	return p.validateCeilings()
+}
+
+func (p *preflightPolicy) validateCeilings() error {
 	if p.MaxCalls < 1 || p.MaxCalls > 4 || p.MaxTokens < 1 || p.MaxTokens > 64000 || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
 		p.InputTokenCap < 1 || p.InputTokenCap > p.MaxTokens || p.OutputTokenCap < 1 || p.OutputTokenCap > p.MaxTokens-p.InputTokenCap ||
 		p.TimeoutSeconds < 1 || p.TimeoutSeconds > p.MaxSeconds {
-		return errors.New("invalid local probe budget or per-call reservation")
+		return errors.New("invalid probe budget or per-call reservation")
 	}
 	return nil
 }
@@ -89,9 +93,14 @@ func (r *ProbeReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type probeCall struct {
-	Execution    string        `json:"executionId"`
-	Receipt      *ProbeReceipt `json:"receipt,omitempty"`
-	NoCompletion bool          `json:"noCompletion,omitempty"`
+	Execution     string              `json:"executionId"`
+	ReservedAt    *time.Time          `json:"reservedAt,omitempty"`
+	Comparison    *gatewayBilling     `json:"comparison,omitempty"`
+	BillingProofs []string            `json:"priorBillingEvidence,omitempty"`
+	Receipt       *ProbeReceipt       `json:"receipt,omitempty"`
+	NoCompletion  bool                `json:"noCompletion,omitempty"`
+	Observation   *gatewayObservation `json:"observation,omitempty"`
+	Billing       *gatewayBilling     `json:"billing,omitempty"`
 }
 
 type probeLedger struct {
@@ -99,17 +108,28 @@ type probeLedger struct {
 	Calls  []probeCall `json:"calls"`
 }
 
-// PreflightResult contains only fixture usage. Its evidence cannot settle a live invoice.
+// PreflightResult distinguishes a model response from independently accounted usage.
 type PreflightResult struct {
-	Environment      string        `json:"environment"`
-	Execution        string        `json:"executionId"`
-	Policy           string        `json:"policySHA256"`
-	Status           string        `json:"status"`
-	ReservedTokens   int           `json:"reservedTokens"`
-	ReservedMillis   int64         `json:"reservedMillis"`
-	Receipt          *ProbeReceipt `json:"receipt,omitempty"`
-	OverrunExecution string        `json:"overrunExecutionId,omitempty"`
-	NoCompletion     bool          `json:"noCompletion,omitempty"`
+	Environment             string              `json:"environment"`
+	Execution               string              `json:"executionId"`
+	Policy                  string              `json:"policySHA256"`
+	Status                  string              `json:"status"`
+	ReservedTokens          int                 `json:"reservedTokens"`
+	ReservedMillis          int64               `json:"reservedMillis"`
+	Receipt                 *ProbeReceipt       `json:"receipt,omitempty"`
+	ReservedAt              *time.Time          `json:"reservedAt,omitempty"`
+	Connectivity            string              `json:"connectivity,omitempty"`
+	Accounting              string              `json:"accounting,omitempty"`
+	Comparison              *gatewayBilling     `json:"comparison,omitempty"`
+	RouteViolationExecution string              `json:"routeViolationExecutionId,omitempty"`
+	OverrunExecution        string              `json:"overrunExecutionId,omitempty"`
+	NoCompletion            bool                `json:"noCompletion,omitempty"`
+	Observation             *gatewayObservation `json:"observation,omitempty"`
+	Billing                 *gatewayBilling     `json:"billing,omitempty"`
+	ReservedCostMicros      *int64              `json:"reservedCostMicros,omitempty"`
+	ReservedGPUMillis       *int64              `json:"reservedGpuMillis,omitempty"`
+	EstimatedCostMicros     string              `json:"estimatedCostMicros,omitempty"`
+	Currency                string              `json:"currency,omitempty"`
 }
 
 func (r *PreflightResult) settle(call *probeCall, overrun string) error {
@@ -128,15 +148,38 @@ func (r *PreflightResult) settle(call *probeCall, overrun string) error {
 	}
 }
 
-func readPreflight(path string, v any) error {
+const maxProbeFileBytes = 64 << 10
+
+func privateProbeBytes(path string, maxBytes int64) ([]byte, error) {
 	st, err := os.Lstat(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if !st.Mode().IsRegular() || !protectedfs.Private(path, st) || st.Size() > 64<<10 {
-		return fmt.Errorf("expected a private regular probe file: %s", filepath.Base(path))
+	if !st.Mode().IsRegular() || !protectedfs.Private(path, st) || st.Size() > maxBytes {
+		return nil, fmt.Errorf("expected a private regular probe file: %s", filepath.Base(path))
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !os.SameFile(st, info) {
+		return nil, errors.New("private probe file changed during open")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil || int64(len(b)) > maxBytes {
+		return nil, errors.New("could not read bounded probe file")
+	}
+	return b, nil
+}
+
+func readPreflight(path string, v any) error {
+	return readProbeFile(path, maxProbeFileBytes, v)
+}
+
+func readProbeFile(path string, limit int64, v any) error {
+	data, err := privateProbeBytes(path, limit)
 	if err != nil {
 		return err
 	}
@@ -194,7 +237,7 @@ func (l *probeLedger) balance(p *preflightPolicy) (probeBalance, error) {
 		return probeBalance{}, ErrInvalid
 	}
 	for _, c := range l.Calls {
-		if !identifier.MatchString(c.Execution) || seenExecutions[c.Execution] {
+		if c.ReservedAt != nil || c.Comparison != nil || len(c.BillingProofs) != 0 || c.Observation != nil || c.Billing != nil || !identifier.MatchString(c.Execution) || seenExecutions[c.Execution] {
 			return probeBalance{}, ErrInvalid
 		}
 		seenExecutions[c.Execution] = true
@@ -223,19 +266,38 @@ func (l *probeLedger) balance(p *preflightPolicy) (probeBalance, error) {
 	return left, nil
 }
 
+func lockProbeState(directory, execution string) (io.Closer, error) {
+	if !filepath.IsAbs(directory) || !identifier.MatchString(execution) {
+		return nil, errors.New("absolute private directory and execution ID required")
+	}
+	info, err := os.Lstat(directory)
+	if err != nil || !info.IsDir() || !protectedfs.Private(directory, info) {
+		return nil, errors.New("expected an existing private probe directory")
+	}
+	return lockWriter(filepath.Join(directory, "model-preflight.lock"))
+}
+
+func loadProbeLedger(path, policy string) (probeLedger, error) {
+	var ledger probeLedger
+	if err := readPreflight(path, &ledger); errors.Is(err, os.ErrNotExist) {
+		ledger.Policy = policy
+	} else if err != nil {
+		return ledger, err
+	} else if len(ledger.Calls) == 0 {
+		return ledger, errors.New("invalid empty probe ledger")
+	}
+	if ledger.Policy != policy {
+		return ledger, errors.New("saved probe budget belongs to a different policy")
+	}
+	return ledger, nil
+}
+
 // ModelPreflight durably reserves the shared fixture budget before its only send.
 // On restart or an ambiguous result, another invocation can only read or reconcile
 // that execution. The operator can supply a protected receipt from the local fixture.
 func ModelPreflight(ctx context.Context, directory, execution, receiptFile string) (PreflightResult, error) {
 	result := PreflightResult{Environment: "local-fixture", Execution: execution}
-	if !filepath.IsAbs(directory) || !identifier.MatchString(execution) {
-		return result, errors.New("absolute private directory and execution ID required")
-	}
-	info, err := os.Lstat(directory)
-	if err != nil || !info.IsDir() || !protectedfs.Private(directory, info) {
-		return result, errors.New("expected an existing private probe directory")
-	}
-	lock, err := lockWriter(filepath.Join(directory, "model-preflight.lock"))
+	lock, err := lockProbeState(directory, execution)
 	if err != nil {
 		return result, err
 	}
@@ -252,16 +314,9 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 		return result, err
 	}
 	path := filepath.Join(directory, "model-preflight-ledger.json")
-	var ledger probeLedger
-	if err := readPreflight(path, &ledger); errors.Is(err, os.ErrNotExist) {
-		ledger.Policy = result.Policy
-	} else if err != nil {
+	ledger, err := loadProbeLedger(path, result.Policy)
+	if err != nil {
 		return result, err
-	} else if len(ledger.Calls) == 0 {
-		return result, errors.New("invalid empty probe ledger")
-	}
-	if ledger.Policy != result.Policy {
-		return result, errors.New("saved probe budget belongs to a different policy")
 	}
 	left, err := ledger.balance(&p)
 	if err != nil {
@@ -371,18 +426,8 @@ func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*
 			return nil, errors.New("fixture response identity does not match the reserved probe; reservation retained")
 		}
 	}
-	var wire struct {
-		ID      string          `json:"id"`
-		Model   string          `json:"model"`
-		Choices json.RawMessage `json:"choices"`
-		Usage   *struct {
-			Input  *int    `json:"prompt_tokens"`
-			Output *int    `json:"completion_tokens"`
-			Total  *uint64 `json:"total_tokens"`
-		} `json:"usage"`
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
-	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &wire) != nil || wire.Model != p.Model || wire.Usage == nil {
+	wire, err := readProbeResponse(resp.Body)
+	if err != nil || wire.Model != p.Model || wire.Usage == nil {
 		return nil, errors.New("incomplete probe response; reservation retained")
 	}
 	u := wire.Usage
@@ -397,6 +442,31 @@ func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*
 	receipt := &ProbeReceipt{ExecutionID: execution, PolicySHA256: policy, ReceiptID: wire.ID, InputTokens: input, OutputTokens: output, ElapsedMillis: elapsed}
 	// Usage and generation are independent. A refused or filtered completion
 	// can carry authoritative usage even when it has no usable text.
+	usable := input > 0 && output > 0 && wire.usable(resp.StatusCode)
+	return &probeCall{Execution: execution, Receipt: receipt, NoCompletion: !usable}, nil
+}
+
+type probeResponse struct {
+	ID      string          `json:"id"`
+	Model   string          `json:"model"`
+	Choices json.RawMessage `json:"choices"`
+	Usage   *struct {
+		Input  *int    `json:"prompt_tokens"`
+		Output *int    `json:"completion_tokens"`
+		Total  *uint64 `json:"total_tokens"`
+	} `json:"usage"`
+}
+
+func readProbeResponse(body io.Reader) (*probeResponse, error) {
+	data, err := io.ReadAll(io.LimitReader(body, maxProbeFileBytes+1))
+	var wire probeResponse
+	if err != nil || len(data) > maxProbeFileBytes || json.Unmarshal(data, &wire) != nil {
+		return nil, errors.New("invalid model response")
+	}
+	return &wire, nil
+}
+
+func (wire *probeResponse) usable(status int) bool {
 	var choices []struct {
 		Message struct {
 			Content string `json:"content"`
@@ -404,7 +474,6 @@ func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*
 		} `json:"message"`
 		FinishReason string `json:"finish_reason"`
 	}
-	usable := resp.StatusCode == http.StatusOK && input > 0 && output > 0 && json.Unmarshal(wire.Choices, &choices) == nil &&
-		len(choices) > 0 && strings.TrimSpace(choices[0].Message.Content) != "" && choices[0].Message.Refusal == "" && choices[0].FinishReason != "content_filter"
-	return &probeCall{Execution: execution, Receipt: receipt, NoCompletion: !usable}, nil
+	return status == http.StatusOK && json.Unmarshal(wire.Choices, &choices) == nil && len(choices) > 0 &&
+		strings.TrimSpace(choices[0].Message.Content) != "" && choices[0].Message.Refusal == "" && choices[0].FinishReason != "content_filter"
 }
