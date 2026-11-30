@@ -9,9 +9,15 @@
 
 **A Go runtime for autonomous coding agents.**
 
-This page covers the released **ARUN 1.x** runtime, CLI and Orchestrate Web UI.
-For **ARUN 2.0** development, start with the RDAD specification, accepted
-Pilot scope and local setup in the [ARUN 2.0 guide](docs/arun-2.0.md).
+## ARUN 2.0 Beta on Linux
+
+Install the Beta package in a fresh environment, register two projects, and start a Phase from the Web UI. [Linux/Web installation guide](docs/arun-2.0-install.md)
+
+ARUN 1.x intake and routine maintenance will end on the day ARUN 2.0 becomes generally available. The calendar date is pending. [Draft end-of-support notice](docs/arun-1.x-end-of-support.md) · [2.0 design and Pilot history](docs/arun-2.0.md)
+
+## ARUN 1.x
+
+The commands, Orchestrate Web UI, Helm examples and reference material below cover the released 1.x runtime. Use the matching 1.x checkout for its configuration files. [1.x source and instructions](https://github.com/hakobune8/arun/tree/v1.6.0)
 
 > Define agents. Run agents. Scale agents.
 

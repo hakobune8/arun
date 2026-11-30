@@ -15,7 +15,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -269,48 +268,6 @@ func (s *Server) handleScheduleTemplates(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	_ = json.NewEncoder(w).Encode(builtInScheduledWorkflowTemplates(s.agentReg)) //nolint:errcheck // best-effort response
-}
-
-func (s *Server) startScheduler() {
-	s.schedulerMu.Lock()
-	defer s.schedulerMu.Unlock()
-	if s.schedulerCancel != nil {
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.schedulerCancel = cancel
-	go s.schedulerLoop(ctx)
-}
-
-func (s *Server) stopScheduler() {
-	s.schedulerMu.Lock()
-	cancel := s.schedulerCancel
-	s.schedulerCancel = nil
-	s.schedulerMu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-}
-
-func (s *Server) schedulerLoop(ctx context.Context) {
-	s.runDueSchedules(time.Now().UTC(), "missed")
-	s.runAutomaticStorageCleanup("startup")
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-	lastCleanup := time.Now().UTC()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			now = now.UTC()
-			s.runDueSchedules(now, "scheduled")
-			if now.Sub(lastCleanup) >= 6*time.Hour {
-				s.runAutomaticStorageCleanup("scheduled")
-				lastCleanup = now
-			}
-		}
-	}
 }
 
 func (s *Server) runDueSchedules(now time.Time, reason string) {

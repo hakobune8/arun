@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -321,22 +320,6 @@ func (s *Server) handleStorageCleanup(w http.ResponseWriter, r *http.Request, us
 	}
 	_ = appendAuditEvent(&auditEvent{Actor: actorLogin(user), Action: "storage.cleanup", Target: "storage", Outcome: outcome, Message: fmt.Sprintf("selected=%d archived=%d deleted=%d skipped=%d", result.Summary.Selected, result.Summary.Archived, result.Summary.Deleted, result.Summary.Skipped)}) //nolint:errcheck // best-effort audit
 	_ = json.NewEncoder(w).Encode(result)                                                                                                                                                                                                                                                               //nolint:errcheck // best-effort response
-}
-
-func (s *Server) runAutomaticStorageCleanup(reason string) {
-	policy, err := readStoragePolicy()
-	if err != nil {
-		slog.Warn("read storage policy failed", "error", err)
-		return
-	}
-	result, err := runStorageCleanup(context.Background(), storageCleanupRequest{DryRun: false, Policy: &policy})
-	if err != nil {
-		slog.Warn("automatic storage cleanup failed", "reason", reason, "error", err)
-		return
-	}
-	if result.Summary.Selected > 0 {
-		_ = appendAuditEvent(&auditEvent{Actor: "system", Action: "storage.cleanup.automatic", Target: "storage", Outcome: auditOutcomeSuccess, Message: fmt.Sprintf("reason=%s selected=%d archived=%d deleted=%d skipped=%d", reason, result.Summary.Selected, result.Summary.Archived, result.Summary.Deleted, result.Summary.Skipped)}) //nolint:errcheck // best-effort audit
-	}
 }
 
 func runStorageCleanup(ctx context.Context, req storageCleanupRequest) (*storageCleanupResult, error) {

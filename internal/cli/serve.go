@@ -17,8 +17,8 @@ package cli
 
 import (
 	"context"
-	"fmt"
-	"os"
+	"errors"
+	"net/http"
 	"os/signal"
 	"syscall"
 
@@ -30,13 +30,9 @@ var servePort int
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
-	Short: "Start the ARUN Web UI server",
-	Run: func(cmd *cobra.Command, args []string) {
-		if err := runServe(); err != nil {
-			fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-			os.Exit(1)
-		}
-	},
+	Short: "Start the 2.0 project Web UI",
+	Args:  cobra.NoArgs,
+	RunE:  func(cmd *cobra.Command, _ []string) error { return runServe(cmd.Context()) },
 }
 
 func init() {
@@ -44,21 +40,24 @@ func init() {
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 }
 
-func runServe() error {
+func runServe(parent context.Context) error {
+	ctx, stop := signal.NotifyContext(parent, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	srv := server.NewServer(servePort)
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	go func() {
-		<-sigCh
-		fmt.Println("\nShutting down...")
-		_ = srv.Shutdown(ctx) //nolint:errcheck // best-effort shutdown
-		cancel()
-	}()
-
-	return srv.Start()
+	serving := make(chan error, 1)
+	go func() { serving <- srv.Start() }()
+	select {
+	case err := <-serving:
+		return err
+	case <-ctx.Done():
+		stop()
+		if err := srv.Shutdown(context.Background()); err != nil {
+			return err
+		}
+		err := <-serving
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	}
 }

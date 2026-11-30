@@ -2,6 +2,8 @@
 
 ARUN 2.0 は、作業契約、実行権限、予算、独立検証、人の判断をサーバーで管理する。ARUN Native と Codex はその契約に基づいて作業する。2026年11月29日に RFC-458-r1 §15 の Pilot を受け入れた。対象は単一リポジトリでの開発と検証で、製品リリースや本番配備には別の判断が必要になる。
 
+Beta を新しく使う方は、Linux 用パッケージの導入、案件の登録、最初の Phase の開始までを導入手順で確認できます。[Linux/Web 導入手順](arun-2.0-install.md)・[1.x 提供終了の告知案](arun-1.x-end-of-support.md)
+
 ## RFC #458 と実装 PR #459
 
 [Issue #458](https://github.com/hakobune8/arun/issues/458) は、ARUN 2.0 の設計と段階別の受入条件を定めた RFC-458-r1 の記録。RFC の採択後、MVP と Pilot はそれぞれの契約と判断を経て進んだ。[Draft PR #459](https://github.com/hakobune8/arun/pull/459) は、そのうち MVP・Pilot までの実装、仕様への入口、回帰試験を `main` 向けにレビューする場である。Pilot の受入基点は下表の commit に固定し、PR 上での互換性修正はその後の変更として追跡する。Production Readiness とリリースには後続の判断が必要になる。
@@ -16,7 +18,7 @@ ARUN 2.0 は、作業契約、実行権限、予算、独立検証、人の判�
 | レビュー用の環境構築と、ローカルで再実行できるテスト | [2.0 の検証手順](arun-2.0-validation.md) |
 | v1.x の Run／Orchestrate、CLI、既存のデプロイ手順 | [1.x の運用・機能ガイド](../README.md#documentation)・[v1.6.0 のリリース記録](release-v1.6.0.md) |
 
-2.0 の RDAD 画面は構成済みの Phase について、WP ごとの担当・実行世代・予算・検証結果・判断対象を表示する。従来の Run／Orchestrate の履歴と操作は従来の画面から参照できる。既存の Run を開く操作で 2.0 の WP を承認することはできない。[ローカル操作](arun-2.0-local.md)・[1.x の Orchestrator](orchestrator.md)
+2.0 の RDAD 画面は構成済みの Phase について、WP ごとの担当・実行世代・予算・検証結果・判断対象を表示する。Beta の案件一覧からは案件ごとの証拠と判断履歴を開ける。1.x の Run／Orchestrate は旧版の運用資料に記載している。[ローカル操作](arun-2.0-local.md)・[1.x の Orchestrator](orchestrator.md)
 
 ## MVP から Pilot へ
 

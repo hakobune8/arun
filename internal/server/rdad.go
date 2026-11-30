@@ -912,10 +912,3 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	}
 	rdadStateResponse(w, state, err)
 }
-
-func rdadAddress(port int, enabled bool) string {
-	if enabled {
-		return fmt.Sprintf("127.0.0.1:%d", port)
-	}
-	return fmt.Sprintf(":%d", port)
-}

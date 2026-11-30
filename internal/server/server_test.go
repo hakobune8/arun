@@ -52,8 +52,8 @@ func TestServer_ServerAddr(t *testing.T) {
 	if s.server == nil {
 		t.Fatal("http.Server is nil")
 	}
-	if s.server.Addr != ":9999" {
-		t.Errorf("Addr = %q, want %q", s.server.Addr, ":9999")
+	if s.server.Addr != "127.0.0.1:9999" {
+		t.Errorf("Addr = %q, want %q", s.server.Addr, "127.0.0.1:9999")
 	}
 }
 
@@ -157,7 +157,7 @@ func TestServer_HealthEndpoint(t *testing.T) {
 
 func TestServer_AgentsEndpoint_ReturnsList(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	assertArrayLen(t, w.Body.Bytes(), 15)
@@ -165,7 +165,7 @@ func TestServer_AgentsEndpoint_ReturnsList(t *testing.T) {
 
 func TestServer_AgentsEndpoint_GoBackendExists(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents", nil)
 	var agents []map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &agents); err != nil {
@@ -191,7 +191,7 @@ func TestServer_AgentsEndpoint_GoBackendExists(t *testing.T) {
 
 func TestServer_AgentsEndpoint_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents?uiLanguage=ja", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	var agents []map[string]interface{}
@@ -218,14 +218,14 @@ func TestServer_AgentsEndpoint_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
 
 func TestServer_SearchEndpoint_NoQuery(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/search", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_SearchEndpoint_WithQuery(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/search?q=test", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	assertArrayLen(t, w.Body.Bytes(), 0)
@@ -233,7 +233,7 @@ func TestServer_SearchEndpoint_WithQuery(t *testing.T) {
 
 func TestServer_RepositoryMemoryLifecycle(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	createBody := []byte(`{"repo":"owner/repo","baseBranch":"main","type":"validation","content":"Run go test ./...","status":"pending"}`)
 	w := serveRequest(s, "POST", "/api/repository-memory", createBody)
@@ -343,7 +343,7 @@ func TestRepositoryMemory_PlanningContextAndProposals(t *testing.T) {
 
 func TestServer_RepositoryGuidelineLifecycle(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	createBody := []byte(`{"repo":"owner/repo","baseBranch":"main","title":"Server APIs","type":"architecture","content":"Place handlers under internal/server.","required":true}`)
 	w := serveRequest(s, "POST", "/api/repository-guidelines", createBody)
@@ -524,7 +524,7 @@ func TestRepositoryContextSearch_ScopesSourcesByRepository(t *testing.T) {
 
 func TestServer_SearchEndpoint_RepositoryContext(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	store, err := repositoryMemoryStore()
 	if err != nil {
 		t.Fatal(err)
@@ -653,7 +653,7 @@ func TestRepositoryContextSearch_KubernetesLogsRedact(t *testing.T) {
 
 func TestServer_RunsEndpoint_ReturnsEmptyList(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	// Should return [] not null
@@ -665,7 +665,7 @@ func TestServer_RunsEndpoint_ReturnsEmptyList(t *testing.T) {
 
 func TestServer_CreateRun_MissingAgent(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"task":"test task"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -673,7 +673,7 @@ func TestServer_CreateRun_MissingAgent(t *testing.T) {
 
 func TestServer_CreateRun_MissingTask(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"go-backend"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -681,7 +681,7 @@ func TestServer_CreateRun_MissingTask(t *testing.T) {
 
 func TestServer_CreateRun_InvalidAgent(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"nonexistent","task":"test"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -689,7 +689,7 @@ func TestServer_CreateRun_InvalidAgent(t *testing.T) {
 
 func TestServer_CreateRun_ValidRequest(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"go-backend","task":"add feature","description":"test"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusOK)
@@ -706,7 +706,7 @@ func TestServer_CreateRun_ValidRequest(t *testing.T) {
 
 func TestServer_RunDetail_NotFound(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/run-0123456789abcdef", nil)
 	assertStatus(t, w.Code, http.StatusOK) // returns empty artifacts, not error
 	var resp map[string]interface{}
@@ -720,7 +720,7 @@ func TestServer_RunDetail_NotFound(t *testing.T) {
 
 func TestServer_RunDetail_RejectsInvalidID(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/not-a-run-id", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
@@ -742,7 +742,7 @@ func TestServer_RunDetail_RedactsArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/"+runID, nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	if strings.Contains(w.Body.String(), "ghp_123456789012345678901234567890123456") {
@@ -754,21 +754,21 @@ func TestServer_RunDetail_RedactsArtifacts(t *testing.T) {
 
 func TestServer_GitHub_MissingRepo(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/issues", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_GitHub_InvalidRepo(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/issues?repo=invalid", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func testGitHubEndpoint(t *testing.T, path string) {
 	t.Helper()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", path, nil)
 	// GitHub API may be unavailable on CI (no token), so accept 500
 	if w.Code != http.StatusOK && w.Code != http.StatusInternalServerError {
@@ -812,7 +812,7 @@ func TestServer_GitHub_EmptyListsReturnArrays(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	for _, path := range []string{
 		"/api/github/issues?repo=owner/repo",
 		"/api/github/pulls?repo=owner/repo",
@@ -837,7 +837,7 @@ func TestServer_GitHub_ChecksReturnCheckRuns(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/checks?repo=owner/repo&ref=main", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 
@@ -865,7 +865,7 @@ func TestServer_GitHub_Repositories(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/repositories", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 
@@ -909,7 +909,7 @@ func TestServer_GitHub_RepositoriesUsesOAuthToken(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequestAs(s, "GET", "/api/github/repositories", nil, &authUser{
 		Login:       "alice",
 		AccessToken: "oauth-token",
@@ -941,7 +941,7 @@ func TestServer_AuthSessionDoesNotExposeAccessToken(t *testing.T) {
 	}
 }
 
-func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
+func TestServer_AuthDeviceFlowCreatesIdentitySession(t *testing.T) {
 	var tokenPolls int
 	var sawDeviceScope string
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -969,7 +969,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"authorization_pending","error_description":"waiting"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"access_token":"device-token","token_type":"bearer","scope":"read:user,repo,workflow"}`))
+			_, _ = w.Write([]byte(`{"access_token":"device-token","token_type":"bearer","scope":"read:user"}`))
 		case "/user":
 			if got := r.Header.Get("Authorization"); got != "Bearer device-token" {
 				t.Fatalf("Authorization = %q", got)
@@ -985,6 +985,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
+	t.Setenv("GITHUB_OAUTH_SCOPE", "")
 	t.Setenv("GITHUB_OAUTH_CLIENT_ID", "client-id")
 	t.Setenv("GITHUB_OAUTH_DEVICE_CODE_URL", oauth.URL+"/login/device/code")
 	t.Setenv("GITHUB_OAUTH_TOKEN_URL", oauth.URL+"/login/oauth/access_token")
@@ -996,8 +997,8 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	if !strings.Contains(start.Body.String(), `"userCode":"ABCD-1234"`) {
 		t.Fatalf("start response = %s", start.Body.String())
 	}
-	if !strings.Contains(sawDeviceScope, "workflow") {
-		t.Fatalf("scope = %q, want workflow", sawDeviceScope)
+	if sawDeviceScope != "read:user" {
+		t.Fatalf("scope = %q, want read:user", sawDeviceScope)
 	}
 
 	pending := serveRequest(s, "POST", "/api/auth/device/poll", []byte(`{"deviceCode":"device-123"}`))
@@ -1011,7 +1012,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	if !strings.Contains(done.Body.String(), `"status":"authenticated"`) || strings.Contains(done.Body.String(), "device-token") {
 		t.Fatalf("authenticated response = %s", done.Body.String())
 	}
-	if !strings.Contains(done.Body.String(), `"scope":"read:user repo workflow"`) {
+	if !strings.Contains(done.Body.String(), `"scope":"read:user"`) {
 		t.Fatalf("authenticated response = %s, want requested scope", done.Body.String())
 	}
 	if len(done.Result().Cookies()) == 0 {
@@ -1021,31 +1022,22 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	for _, cookie := range done.Result().Cookies() {
 		req.AddCookie(cookie)
 	}
+	savedUser, err := s.userFromRequest(req)
+	if err != nil || savedUser == nil || savedUser.Login != "alice" || savedUser.AccessToken != "" {
+		t.Fatal("session must identify the user without retaining the provider token")
+	}
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 	assertStatus(t, w.Code, http.StatusOK)
 	if !strings.Contains(w.Body.String(), `"login":"alice"`) || strings.Contains(w.Body.String(), "device-token") {
 		t.Fatalf("session response = %s", w.Body.String())
 	}
-	events, err := listAuditEvents(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawStart, sawSuccess bool
-	for _, event := range events {
-		if event.Action == "auth.device.start" && event.Outcome == auditOutcomeSuccess && strings.Contains(event.Message, "workflow") {
-			sawStart = true
-		}
-		if event.Action == "auth.device.poll" && event.Actor == "alice" && event.Outcome == auditOutcomeSuccess && strings.Contains(event.Message, "workflow") {
-			sawSuccess = true
-		}
-	}
-	if !sawStart || !sawSuccess {
-		t.Fatalf("audit events = %+v, want device start and success", events)
+	if _, err := os.Stat(auditPath()); !os.IsNotExist(err) {
+		t.Fatalf("device login touched 1.x audit storage: %v", err)
 	}
 }
 
-func TestServer_AuthLogoutAuditsTokenRemoval(t *testing.T) {
+func TestServer_AuthLogoutClearsSession(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
@@ -1063,15 +1055,12 @@ func TestServer_AuthLogoutAuditsTokenRemoval(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 	assertStatus(t, w.Code, http.StatusFound)
-	events, err := listAuditEvents(10)
-	if err != nil {
-		t.Fatal(err)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != sessionCookieName || cookies[0].MaxAge >= 0 || cookies[0].Value != "" {
+		t.Fatalf("logout did not clear the session")
 	}
-	if len(events) == 0 || events[0].Action != "auth.logout" || events[0].Actor != "alice" || !strings.Contains(events[0].Message, "token removed") {
-		t.Fatalf("audit events = %+v, want logout token removal", events)
-	}
-	if strings.Contains(fmt.Sprint(events), "secret-token") {
-		t.Fatalf("audit events leaked token: %+v", events)
+	if _, err := os.Stat(auditPath()); !os.IsNotExist(err) {
+		t.Fatalf("logout touched 1.x audit storage: %v", err)
 	}
 }
 
@@ -1112,7 +1101,7 @@ func TestServer_FetchGitHubUserRetriesUnauthorizedBearerWithTokenScheme(t *testi
 
 func TestServer_GitHub_UnknownResource(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/unknown?repo=hakobune8/arun", nil)
 	assertStatus(t, w.Code, http.StatusNotFound)
 }
@@ -1121,14 +1110,14 @@ func TestServer_GitHub_UnknownResource(t *testing.T) {
 
 func TestServer_Orchestrate_RequiresPOST(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/orchestrate", nil)
 	assertStatus(t, w.Code, http.StatusMethodNotAllowed)
 }
 
 func TestServer_Orchestrate_MissingAgents(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"task":"test"}`
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -1136,7 +1125,7 @@ func TestServer_Orchestrate_MissingAgents(t *testing.T) {
 
 func TestServer_Orchestrate_MissingTask(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agents":["go-backend"]}`
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -1144,7 +1133,7 @@ func TestServer_Orchestrate_MissingTask(t *testing.T) {
 
 func TestServer_Orchestrate_InvalidAgent(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agents":["nonexistent"],"task":"test"}`
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -1152,7 +1141,7 @@ func TestServer_Orchestrate_InvalidAgent(t *testing.T) {
 
 func TestServer_Orchestrate_InvalidRepo(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agents":["go-backend"],"repo":"/path/that/does/not/exist","task":"test"}`
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -1288,21 +1277,21 @@ func TestValidateGitRef(t *testing.T) {
 
 func TestServer_Orchestrate_InvalidJSON(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte("{invalid}"))
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_Orchestrate_EmptyBody(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "POST", "/api/orchestrate", []byte(""))
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_Orchestrates_EmptyList(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/orchestrates", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	if strings.TrimSpace(w.Body.String()) != "[]" {
@@ -1345,7 +1334,7 @@ func TestServer_Orchestrates_ReturnsLightweightSummaries(t *testing.T) {
 		t.Fatalf("saveOrchestrationRecord() error = %v", err)
 	}
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/orchestrates", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	var records []map[string]any
@@ -1416,7 +1405,7 @@ func TestOrchestrationRecordStore_RoundTrip(t *testing.T) {
 }
 
 func TestServer_OrchestrateTemplates_ReturnsBuiltIns(t *testing.T) {
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"","baseBranch":"main"}`))
 	assertStatus(t, w.Code, http.StatusOK)
 	var templates []scenarioTemplate
@@ -1488,7 +1477,7 @@ func TestServer_OrchestrateTemplates_ReturnsBuiltIns(t *testing.T) {
 }
 
 func TestServer_OrchestrateTemplates_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"","baseBranch":"main","uiLanguage":"ja"}`))
 	assertStatus(t, w.Code, http.StatusOK)
 	var templates []scenarioTemplate
@@ -1527,7 +1516,7 @@ func TestServer_OrchestrateTemplates_LocalizesBuiltInsForJapaneseUI(t *testing.T
 func TestServer_OrchestrateTemplates_ReturnsBuiltInsWhenRepositoryUnavailable(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequestAs(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"not-a-valid-repo","baseBranch":"main"}`), &authUser{
 		Login:       "alice",
 		AccessToken: "oauth-token",
@@ -2088,7 +2077,7 @@ func TestServer_ResolveOrchestrationStagePresets_UsesRecommendedPresets(t *testi
 		{"id":"smoke","name":"Smoke","provider":"litellm","baseUrl":"http://litellm:4000","model":"smoke"},
 		{"id":"reporting","name":"Reporting","provider":"litellm","baseUrl":"http://litellm:4000","model":"reporter"}
 	]`)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	routing := s.resolveOrchestrationStagePresets([]string{"go-backend", "reviewer", "qa", "analyst", "reporter"}, "staips")
 
 	if !routing.enabled {
@@ -2122,7 +2111,7 @@ func TestServer_ResolveOrchestrationStagePresets_UsesRecommendedPresets(t *testi
 func TestServer_ResolveOrchestrationStagePresets_FallsBackToSelectedPreset(t *testing.T) {
 	t.Setenv("ARUN_LLM_DEFAULT_PRESET", "staips")
 	t.Setenv("ARUN_LLM_PRESETS", `[{"id":"staips","name":"STAIPS","provider":"litellm","baseUrl":"http://litellm:4000","model":"default"}]`)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	routing := s.resolveOrchestrationStagePresets([]string{"go-backend", "reviewer"}, "staips")
 
 	if len(routing.records) != 3 {
@@ -2347,7 +2336,7 @@ func TestEnforceGovernancePlan_RejectsTooManySubtasks(t *testing.T) {
 
 func TestServer_EnforceGovernanceBeforeStartRejectsRepoConcurrency(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	now := time.Now().UTC()
 	active := &orchestrationRecord{
 		ID:         "run-1111111111111111",
@@ -3049,7 +3038,7 @@ func TestGenerateID_Unique(t *testing.T) {
 
 func TestServer_JSONEndpoints(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	endpoints := []struct {
 		method string
 		path   string
@@ -3089,7 +3078,7 @@ func TestServer_AuthDisabledByDefault(t *testing.T) {
 func TestServer_AuthRequiredProtectsWorkAPIs(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	protected := []string{
 		"/api/runs",
@@ -3158,7 +3147,7 @@ func TestServer_OrchestrateDeniedForNonAdminAudits(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	body := []byte(`{"agents":["go-backend"],"repo":".","task":"test task"}`)
 	w := serveRequestAs(s, "POST", "/api/orchestrate", body, &authUser{
@@ -3185,7 +3174,7 @@ func TestServer_AuditEndpointReturnsEventsForAdmin(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	if err := appendAuditEvent(&auditEvent{Actor: "admin", Action: "orchestrate.create", Target: "orchestration", Outcome: auditOutcomeAllowed}); err != nil {
 		t.Fatal(err)
@@ -3207,7 +3196,7 @@ func TestServer_AuditEndpointReturnsEventsForAdmin(t *testing.T) {
 func TestServer_ScheduleCRUDPauseResume(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	body := []byte(`{
 		"name":"Nightly report",
@@ -3277,7 +3266,7 @@ func TestServer_ScheduleCRUDPauseResume(t *testing.T) {
 
 func TestServer_ScheduleTemplates(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	w := serveRequest(s, "GET", "/api/schedules/templates", nil)
 	assertStatus(t, w.Code, http.StatusOK)
@@ -3329,7 +3318,7 @@ func TestScheduleNextRunCronTimezone(t *testing.T) {
 func TestServer_RunDueSchedulesSkipsActiveForbidConcurrency(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	now := time.Date(2026, 7, 1, 1, 0, 0, 0, time.UTC)
 	activeRun := &orchestrationRecord{
@@ -3385,7 +3374,7 @@ func TestServer_ScheduledRunNotificationWebhookRetriesAndStoresHistory(t *testin
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
 	t.Setenv("ARUN_PUBLIC_URL", "https://arun.example.com")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	attempts := 0
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3477,7 +3466,7 @@ func TestServer_ScheduledRunNotificationWebhookRetriesAndStoresHistory(t *testin
 func TestServer_ScheduleNotificationFailureDeliveryHistory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	schedule := &scheduleDefinition{
 		ID:     "schedule-2222222222222222",
@@ -3520,7 +3509,7 @@ func TestServer_LLMSettingsDoesNotExposeSecret(t *testing.T) {
 	t.Setenv("LITELLM_BASE_URL", "http://litellm.test")
 	t.Setenv("LITELLM_API_KEY", "secret-key")
 	t.Setenv("ARUN_MODEL_CODER", "coder-test")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	w := serveRequest(s, "GET", "/api/settings/llm", nil)
 	assertStatus(t, w.Code, http.StatusOK)
@@ -3632,7 +3621,7 @@ func TestRecommendRepoSignals_DetectsFrontendAndOpsFiles(t *testing.T) {
 }
 
 func TestServer_OrchestrateRecommendEndpoint(t *testing.T) {
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "POST", "/api/orchestrate/recommend", []byte(`{"repo":".","baseBranch":"main","task":"Fix GitHub Actions CI failure"}`))
 	assertStatus(t, w.Code, http.StatusOK)
 	var got orchestrationRecommendation
@@ -3896,7 +3885,7 @@ func TestServer_CancelOrchestration(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	record := &orchestrationRecord{
 		ID:        "run-1234567890abcdef",
@@ -3934,7 +3923,7 @@ func TestServer_CancelPersistedRunningOrchestrationWithoutActiveWorker(t *testin
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	record := &orchestrationRecord{
 		ID:        "run-1234567890abcdef",
@@ -3969,7 +3958,7 @@ func TestServer_CancelPersistedRunningOrchestrationWithoutActiveWorker(t *testin
 func TestServer_ReconcileInterruptedOrchestrationsMarksStaleRunningRecords(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	started := time.Now().UTC().Add(-time.Hour)
 	stale := &orchestrationRecord{
@@ -4038,7 +4027,7 @@ func TestServer_ReconcileInterruptedOrchestrationsMarksStaleRunningRecords(t *te
 func TestServer_StopCanceledOrchestrationPreservesTerminalRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	id := "run-1234567890abcdef"
 	s.registerActiveOrchestration(id, func() {})

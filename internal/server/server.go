@@ -41,7 +41,6 @@ import (
 
 	"github.com/hakobune8/arun/internal/agent"
 	"github.com/hakobune8/arun/internal/apphome"
-	"github.com/hakobune8/arun/internal/embedding"
 	"github.com/hakobune8/arun/internal/factory"
 	arungh "github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/guideline"
@@ -91,35 +90,17 @@ type Server struct {
 	activeMu         sync.Mutex
 	activeRuns       map[string]context.CancelFunc
 	canceledRun      map[string]bool
-	schedulerMu      sync.Mutex
-	schedulerCancel  context.CancelFunc
 }
 
 // NewServer creates a new Server listening on the given port.
 func NewServer(port int) *Server {
-	vs := newVectorStore()
-	emb := embedding.NewLiteLLMEmbedder()
-	svc := search.NewService(vs, emb)
-
-	llmCfg := llm.DefaultConfig()
-	llmClient := llm.NewLiteLLMClient(llmCfg)
-	authCfg := loadAuthConfig()
-	llmSettings := loadLLMSettings()
-
 	mux := http.NewServeMux()
+	handle := func(pattern string, handler http.HandlerFunc) { mux.Handle(pattern, corsMiddleware(handler)) }
 	s := &Server{
 		rdadPath:         strings.TrimSpace(os.Getenv("ARUN_RDAD_CONFIG")),
 		rdadProjectsPath: strings.TrimSpace(os.Getenv("ARUN_RDAD_PROJECTS")),
 		port:             port,
-		search:           svc,
-		agentReg:         agent.DefaultRegistry(),
-		llmClient:        llmClient,
-		sandbox:          sandbox.NewLocalSandbox("."),
-		runtimeCfg:       &runtime.Config{Verbose: false},
-		auth:             authCfg,
-		llmSettings:      llmSettings,
-		activeRuns:       map[string]context.CancelFunc{},
-		canceledRun:      map[string]bool{},
+		auth:             loadAuthConfig(),
 	}
 
 	if s.rdadProjectsPath != "" {
@@ -131,39 +112,16 @@ func NewServer(port int) *Server {
 	}
 	if s.rdadPath != "" || s.rdadProjectsPath != "" {
 		s.rdadContext, s.rdadCancel = context.WithCancel(context.Background())
-		mux.HandleFunc("/api/rdad/", s.handleRDAD)
+		handle("/api/rdad/", s.handleRDAD)
 	}
-	mux.HandleFunc("/api/auth/session", s.handleAuthSession)
-	mux.HandleFunc("/api/auth/device/start", s.handleAuthDeviceStart)
-	mux.HandleFunc("/api/auth/device/poll", s.handleAuthDevicePoll)
-	mux.HandleFunc("/auth/login", s.handleAuthLogin)
-	mux.HandleFunc("/auth/callback", s.handleAuthCallback)
-	mux.HandleFunc("/auth/logout", s.handleAuthLogout)
-	mux.HandleFunc("/api/agents", s.handleAgents)
-	mux.HandleFunc("/api/agents/repository", s.handleRepositoryAgents)
-	mux.HandleFunc("/api/settings/llm", s.handleLLMSettings)
-	mux.HandleFunc("/api/audit", s.handleAudit)
-	mux.HandleFunc("/api/notifications", s.handleNotifications)
-	mux.HandleFunc("/api/notifications/", s.handleNotificationDetail)
-	mux.HandleFunc("/api/storage", s.handleStorage)
-	mux.HandleFunc("/api/storage/", s.handleStorageDetail)
-	mux.HandleFunc("/api/runs", s.handleRuns)
-	mux.HandleFunc("/api/runs/", s.handleRunDetail)
-	mux.HandleFunc("/api/search", s.handleSearch)
-	mux.HandleFunc("/api/repository-memory", s.handleRepositoryMemory)
-	mux.HandleFunc("/api/repository-memory/", s.handleRepositoryMemoryItem)
-	mux.HandleFunc("/api/repository-guidelines", s.handleRepositoryGuidelines)
-	mux.HandleFunc("/api/repository-guidelines/", s.handleRepositoryGuidelineItem)
-	mux.HandleFunc("/api/health", s.handleHealth)
-	mux.HandleFunc("/api/github/", s.handleGitHub)
-	mux.HandleFunc("/api/orchestrate/templates", s.handleOrchestrateTemplates)
-	mux.HandleFunc("/api/orchestrate/recommend", s.handleOrchestrateRecommend)
-	mux.HandleFunc("/api/orchestrate/from-issue", s.handleOrchestrateFromIssue)
-	mux.HandleFunc("/api/orchestrate", s.handleOrchestrate)
-	mux.HandleFunc("/api/orchestrates", s.handleOrchestrates)
-	mux.HandleFunc("/api/orchestrates/", s.handleOrchestrateDetail)
-	mux.HandleFunc("/api/schedules", s.handleSchedules)
-	mux.HandleFunc("/api/schedules/", s.handleScheduleDetail)
+	handle("/api/auth/session", s.handleAuthSession)
+	handle("/api/auth/device/start", s.handleAuthDeviceStart)
+	handle("/api/auth/device/poll", s.handleAuthDevicePoll)
+	handle("/auth/login", s.handleAuthLogin)
+	handle("/auth/callback", s.handleAuthCallback)
+	handle("/auth/logout", s.handleAuthLogout)
+	handle("/api/health", s.handleHealth)
+	mux.Handle("/api/", http.NotFoundHandler())
 
 	staticSub, err := fs.Sub(staticFS, "static")
 	if err == nil {
@@ -171,8 +129,8 @@ func NewServer(port int) *Server {
 	}
 
 	s.server = &http.Server{
-		Addr:              rdadAddress(port, s.rdadPath != "" || s.rdadProjectsPath != ""),
-		Handler:           corsMiddleware(mux),
+		Addr:              fmt.Sprintf("127.0.0.1:%d", port),
+		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
@@ -181,25 +139,20 @@ func NewServer(port int) *Server {
 
 // Start starts the HTTP server and blocks until Shutdown is called.
 func (s *Server) Start() error {
-	if s.rdadProjectsPath != "" {
+	if s.rdadCancel != nil {
 		defer s.rdadCancel()
-		if s.projectSetupErr != nil {
-			return s.projectSetupErr
-		}
-		s.recoverRegisteredProjects()
-		return s.server.ListenAndServe()
 	}
-	if s.rdadPath != "" {
-		defer s.rdadCancel()
+	if s.projectSetupErr != nil {
+		return s.projectSetupErr
+	}
+	if s.projects != nil {
+		s.recoverRegisteredProjects()
+	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {
 			return fmt.Errorf("open RDAD phase: %w", err)
 		}
 	}
 	slog.Info("ARUN Web UI starting", "port", s.port)
-	if err := s.reconcileInterruptedOrchestrations("server startup"); err != nil {
-		slog.Warn("reconcile interrupted orchestrations failed", "error", err)
-	}
-	s.startScheduler()
 	return s.server.ListenAndServe()
 }
 
@@ -208,7 +161,6 @@ func (s *Server) Shutdown(ctx context.Context) error {
 	if s.rdadCancel != nil {
 		s.rdadCancel()
 	}
-	s.stopScheduler()
 	return s.server.Shutdown(ctx)
 }
 
