@@ -194,7 +194,10 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in *Answer)
 	}
 	w.Reason = in.Reason
 	gateEvent(st, r, actor, "gate_decided", r.State, in.Reason)
-	st.Events[len(st.Events)-1].Decision = in.Action
+	event := &st.Events[len(st.Events)-1]
+	event.Decision = in.Action
+	event.CandidateSHA = r.Target.CandidateSHA
+	event.ManifestSHA256 = r.Target.ManifestSHA256
 	if err := c.save(st); err != nil {
 		return nil, false, err
 	}
