@@ -125,6 +125,25 @@ func readRegular(path string, limit int) ([]byte, error) {
 	return data, nil
 }
 
+// ReadArtifact returns the recorded bytes for a digest from a verified manifest.
+func ReadArtifact(evidenceDir, expected string) ([]byte, error) {
+	if !digest.MatchString(expected) {
+		return nil, errors.New("invalid artifact digest")
+	}
+	dir := filepath.Join(evidenceDir, "blobs")
+	if err := privateDir(dir); err != nil {
+		return nil, err
+	}
+	b, err := readRegular(filepath.Join(dir, expected), maxBlob)
+	if err != nil {
+		return nil, err
+	}
+	if hash(b) != expected {
+		return nil, errors.New("stored artifact digest mismatch")
+	}
+	return b, nil
+}
+
 func (s store) previous(key string) (Result, bool, error) {
 	var r Result
 	ptr, err := readRegular(filepath.Join(s.dir, "attempts", key), 64)
@@ -153,27 +172,16 @@ func (s store) previous(key string) (Result, bool, error) {
 		if k.ArtifactSHA256 == "" {
 			continue
 		}
-		if !digest.MatchString(k.ArtifactSHA256) {
-			return r, false, errors.New("invalid manifest artifact digest")
-		}
-		b, err := readRegular(filepath.Join(s.dir, "blobs", k.ArtifactSHA256), maxBlob)
-		if err != nil {
+		if _, err := ReadArtifact(s.dir, k.ArtifactSHA256); err != nil {
 			return r, false, err
-		}
-		if hash(b) != k.ArtifactSHA256 {
-			return r, false, errors.New("stored artifact digest mismatch")
 		}
 	}
 	for _, output := range m.Outputs {
-		if !safePath(output.Path) || !digest.MatchString(output.SHA256) {
+		if !safePath(output.Path) {
 			return r, false, errors.New("invalid build output")
 		}
-		b, err := readRegular(filepath.Join(s.dir, "blobs", output.SHA256), maxBlob)
-		if err != nil {
+		if _, err := ReadArtifact(s.dir, output.SHA256); err != nil {
 			return r, false, err
-		}
-		if hash(b) != output.SHA256 {
-			return r, false, errors.New("stored build output digest mismatch")
 		}
 	}
 	return Result{Status: m.Status, Reason: m.Reason, ManifestSHA256: id, Manifest: m}, true, nil

@@ -71,6 +71,9 @@ func (s *Server) rdadController(
 	if err != nil {
 		return nil, err
 	}
+	if s.projectBinding != nil {
+		c.ProjectID = s.projectBinding.ID
+	}
 	c.Adapters = make(map[string]rdad.ExecutionAdapter)
 	if cfg.NativeDirectory != "" {
 		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native", lifecycle: cfg.WorkerLifecycle["native"]}
@@ -127,7 +130,7 @@ func (s *Server) rdadController(
 		c.ReadVerification = remote.Read
 	}
 	c.CurrentPlan = func() (rdad.Plan, error) {
-		current, err := readRDADConfig(s.rdadPath)
+		current, err := s.readPhaseConfig()
 		if err != nil {
 			return rdad.Plan{}, err
 		}
@@ -561,7 +564,7 @@ func startRDAD(ctx context.Context, cfg *rdadConfig, c *rdad.Controller, key str
 }
 
 func (s *Server) recoverRDAD(ctx context.Context) error {
-	cfg, err := readRDADConfig(s.rdadPath)
+	cfg, err := s.readPhaseConfig()
 	if err != nil {
 		return err
 	}
@@ -655,7 +658,7 @@ func rdadJSON(r *http.Request, w http.ResponseWriter, body any) error {
 func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if s.rdadPath == "" {
+	if s.rdadPath == "" && s.rdadProjectsPath == "" {
 		rdadFailure(w, 404, "RDAD is disabled")
 		return
 	}
@@ -664,15 +667,33 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		rdadFailure(w, 401, "sign in to view this phase")
 		return
 	}
-	cfg, err := readRDADConfig(s.rdadPath)
+	path := strings.TrimPrefix(r.URL.Path, "/api/rdad/")
+	if s.rdadProjectsPath != "" {
+		s.handleRDADProjects(w, r, user, path)
+		return
+	}
+	s.servePhaseOperation(w, r, user, path)
+}
+
+func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, user *authUser, path string) {
+	cfg, err := s.readPhaseConfig()
+	if s.projectBinding != nil && (err != nil || countVisiblePackages(&cfg.Plan, user.Login) == 0) {
+		rdadFailure(w, http.StatusNotFound, "project unavailable")
+		return
+	}
 	if err != nil {
 		rdadFailure(w, 503, "RDAD grant unavailable")
 		return
 	}
-	path := strings.TrimPrefix(r.URL.Path, "/api/rdad/")
 	method := http.MethodPost
 	switch path {
 	case "state", "overview":
+		method = http.MethodGet
+	case "artifact":
+		if s.projectBinding == nil {
+			rdadFailure(w, 404, "unknown RDAD operation")
+			return
+		}
 		method = http.MethodGet
 	case "decide", "start", "retry", "revise", "reverify", "publish", "cancel", "reassign", "resume", "pump", "cleanup":
 	default:
@@ -680,7 +701,7 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isOwner := strings.EqualFold(cfg.Plan.Owner, user.Login)
-	if !isOwner && (path != "state" && path != "overview" && path != "decide") {
+	if !isOwner && (path != "state" && path != "overview" && path != "decide" && path != "artifact") {
 		rdadFailure(w, 403, "phase owner required")
 		return
 	}
@@ -700,6 +721,9 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	}
 	var state *rdad.State
 	switch path {
+	case "artifact":
+		serveProjectArtifact(w, r, c, &cfg, user)
+		return
 	case "overview":
 		var overview rdadOverview
 		overview, err = rdadOverviewFor(r.Context(), c, &cfg.Plan, user.Login)
@@ -796,8 +820,8 @@ func (s *Server) handleRDAD(w http.ResponseWriter, r *http.Request) {
 	rdadStateResponse(w, state, err)
 }
 
-func rdadAddress(port int, grant string) string {
-	if grant != "" {
+func rdadAddress(port int, enabled bool) string {
+	if enabled {
 		return fmt.Sprintf("127.0.0.1:%d", port)
 	}
 	return fmt.Sprintf(":%d", port)

@@ -1,0 +1,215 @@
+import { useEffect, useState } from 'react'
+import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
+import RdadPage from './RdadPage'
+import { ApiError, explain, read } from './rdadApi'
+import type { Language, T } from './rdadApi'
+
+type ProjectChoice = { id: string; name: string }
+type DecisionLink = { wp: string; requestId: string; expires: string }
+type Project = ProjectChoice & {
+  phase: string
+  status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
+  completed: number
+  total: number
+  currentWP?: string
+  reason?: string
+  nextActor?: string
+  canStart: boolean
+  decisions: DecisionLink[]
+}
+type Index = { projects: Project[]; candidates: ProjectChoice[] }
+
+const button = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-os border border-line bg-panel-2 px-3 text-sm font-medium hover:border-cyan-os disabled:opacity-50'
+const primary = button + ' border-cyan-os/50 text-cyan-os'
+const panel = 'min-w-0 rounded-os border border-line bg-panel p-4'
+
+function projectLink(id: string, requestId?: string) {
+  const detail = '#projects/' + encodeURIComponent(id)
+  return requestId ? detail + '?' + new URLSearchParams({ request: requestId }) : detail
+}
+
+function projectRoute(hash: string) {
+  const [path, query] = hash.split('?')
+  const match = /^#projects\/([^/]+)$/.exec(path)
+  return { id: match?.[1], request: new URLSearchParams(query).get('request') ?? undefined }
+}
+
+function stage(project: Project, t: T) {
+  switch (project.status) {
+    case 'not_started': return t('Not started', '開始前')
+    case 'in_progress': return t('In progress', '進行中')
+    case 'decision_required': return t('Awaiting a decision', '判断待ち')
+    case 'stopped': return t('Stopped', '停止')
+    case 'complete': return t('Complete', '完了')
+    case 'unavailable': return t('Status unavailable', '取得失敗')
+  }
+}
+
+function nextStep(project: Project, login: string, t: T) {
+  const actor = project.nextActor || t('the project owner', '案件オーナー')
+  switch (project.status) {
+    case 'not_started': return project.canStart
+      ? t('Open this project to start its phase.', '案件を開いて Phase を開始してください。')
+      : t('Waiting for ' + actor + ' to start the phase.', actor + ' が Phase を開始するのを待っています。')
+    case 'decision_required': return project.decisions.length
+      ? t('Review the verified change and record your decision.', '検証された変更を確認し、判断を記録してください。')
+      : t('Waiting for a decision from ' + actor + '.', actor + ' の判断を待っています。')
+    case 'stopped': {
+      const mine = actor.toLowerCase() === login.toLowerCase()
+      const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
+      if (recovery) return recovery + (mine ? '' : t(' You can wait for the owner.', 'あなたはオーナーの対応を待ってください。'))
+      return mine ? t('Review the stop reason and recovery instructions.', '停止理由と再開条件を確認してください。')
+        : t('Waiting for ' + actor + ' to review the stop reason.', actor + ' が停止理由を確認するのを待っています。')
+    }
+    case 'in_progress': return t('ARUN is running this work. No action needed now.', 'ARUN が作業を進めています。今は対応不要です。')
+    case 'complete': return t('No further action is needed.', '対応は完了しています。')
+    case 'unavailable': return t('Refresh to check again. Contact your operator if this continues.', '再取得してください。取得できない場合は運用担当者に連絡してください。')
+  }
+}
+
+function stoppedWorkGuidance(reason: string, owner: string, t: T) {
+  const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
+  if (engine && engine !== 'native' && engine !== 'codex') {
+    return t('The plan requires “' + engine + '”, which this server cannot run. ' + owner +
+      ' needs to agree on an available execution engine with the operator and have a revised plan approved before work can start.',
+      '計画が指定する「' + engine + '」をこのサーバーでは実行できません。' + owner +
+      ' が運用担当者に利用できる実行環境を確認し、その環境を使う計画を用意して、改めて承認を受ける必要があります。')
+  }
+  if (engine || /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(reason)) {
+    return t(owner + ' needs to have the operator restore the execution environment required by the plan, then recheck dispatch.',
+      owner + ' が運用担当者に、計画の指定を満たす実行環境の準備を依頼します。準備後、オーナーが配車を再確認します。')
+  }
+  return ''
+}
+
+function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoice[]; onRegistered: () => void; t: T }) {
+  const [selected, setSelected] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<unknown>(null)
+  const choice = candidates.find(item => item.id === selected) ?? candidates[0]
+  if (!choice) return null
+  return <form className={panel + ' flex flex-wrap items-end gap-3'} onSubmit={async event => {
+    event.preventDefault()
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    try {
+      await read('projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: choice.id }) })
+      onRegistered()
+    } catch (err) { setError(err) }
+    finally { setBusy(false) }
+  }}>
+    <label className="grid min-w-0 flex-1 gap-1 text-sm text-soft">{t('Available repository and plan', '登録できるリポジトリと計画')}
+      <select data-testid="project-choice" className="min-h-10 w-full rounded-os border border-line bg-void px-2 text-ink"
+        value={choice.id} onChange={event => setSelected(event.target.value)} disabled={busy}>
+        {candidates.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
+      </select>
+    </label>
+    <button data-testid="project-register" className={button} disabled={busy}>{t('Register project', '案件を登録')}</button>
+    {error != null && <p role="alert" className="w-full text-red-os">{explain(error, t)}</p>}
+  </form>
+}
+
+function ProjectCard({ project, login, t }: { project: Project; login: string; t: T }) {
+  return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <h2 className="min-w-0 break-words text-lg font-semibold">
+        <a data-testid="project-open" className="inline-flex items-center gap-2 hover:text-cyan-os" href={projectLink(project.id)}>
+          {project.name}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        </a>
+      </h2>
+      <span className={project.status === 'in_progress' || project.status === 'complete' ? 'text-sm text-soft' : 'text-sm text-amber-os'}>{stage(project, t)}</span>
+    </div>
+    {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
+      {t('Visible work completed', '閲覧できる作業の完了数')} {project.completed} / {project.total}
+      {project.currentWP && <> · {project.currentWP}</>}
+    </p>}
+    <p className="text-sm">{nextStep(project, login, t)}</p>
+    {project.reason && <p className="break-words text-sm text-soft">{project.reason}</p>}
+    {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
+      <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
+        {t('Review', '判断する')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      </a>
+    </li>)}</ul>}
+  </article>
+}
+
+function ProjectWorkspace({ language, login, hash }: { language: Language; login: string; hash: string }) {
+  const t: T = (en, ja) => language === 'ja' ? ja : en
+  const route = projectRoute(hash)
+  const [index, setIndex] = useState<Index | null>(null)
+  const [notice, setNotice] = useState('')
+  const [failure, setFailure] = useState<unknown>(null)
+  const [revision, setRevision] = useState(0)
+  function refresh() {
+    setIndex(null)
+    setFailure(null)
+    setRevision(value => value + 1)
+  }
+  useEffect(() => {
+    const controller = new AbortController()
+    read<Index>('projects', { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) setIndex(value)
+    }).catch(err => { if (!controller.signal.aborted) setFailure(err) })
+    return () => controller.abort()
+  }, [revision])
+  useEffect(() => {
+    if (!index) return
+    const now = Date.now()
+    const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
+    const deadlines = visible.flatMap(project => project.decisions.map(decision => Date.parse(decision.expires)))
+    const next = Math.min(...deadlines.filter(time => time > now))
+    const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
+    if (!route.id) window.addEventListener('focus', refresh)
+    return () => { window.clearTimeout(timer); window.removeEventListener('focus', refresh) }
+  }, [index, route.id])
+
+  const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">
+    <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', '案件一覧に戻る')}</a>
+  if (failure != null) return <>{route.id && back}<div role="alert">{explain(failure, t)}
+    <button type="button" className={button + ' ml-2'} onClick={refresh}>{t('Refresh', '再取得')}</button>
+    {failure instanceof ApiError && failure.status === 401 && <a href="/auth/login" className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
+  if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', '案件を読み込み中…')}</p></>
+  const projects = index.projects.map(project => ({ ...project,
+    decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()) }))
+  if (route.id) {
+    const project = projects.find(item => encodeURIComponent(item.id) === route.id)
+    if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'この案件は閲覧できません。')}</p></>
+    return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
+      <div>{back}</div>
+      <div>
+        <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
+        <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && <> · {nextStep(project, login, t)}</>}</p>
+      </div>
+      {notice && <p role="status" className="text-sm">{notice}</p>}
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} canStart={project.canStart}
+        projectName={project.name} owner={project.nextActor} myDecisions={project.decisions} onProjectRefresh={message => { setNotice(message); refresh() }} />
+    </section>
+  }
+  const count = projects.reduce((sum, project) => sum + project.decisions.length, 0)
+  return <section data-testid="project-list" className="grid min-w-0 gap-4">
+    <div className="flex flex-wrap items-start justify-between gap-2">
+      <div><h1 className="text-2xl font-semibold">{t('Projects', '案件一覧')}</h1>
+        <p className="mt-2 text-soft">{t('Decisions you can make now', '自分の判断待ち')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
+          {projects.some(project => project.status === 'unavailable') && <> ({t('available projects only', '取得できた案件のみ')})</>}
+        </p>
+      </div>
+      <button type="button" className={button} onClick={refresh}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
+    </div>
+    {projects.length === 0 && <p className={panel}>{index.candidates.length
+      ? t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初の案件を登録してください。')
+      : t('No projects are visible to you. Ask your project owner about access.', '閲覧できる案件はありません。案件オーナーに登録状況と閲覧権限を確認してください。')}</p>}
+    <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} t={t} />)}</div>
+    <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
+  </section>
+}
+
+export default function ProjectsPage({ language, login }: { language: Language; login: string }) {
+  const [hash, setHash] = useState(() => window.location.hash)
+  useEffect(() => {
+    const change = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', change)
+    return () => window.removeEventListener('hashchange', change)
+  }, [])
+  return <ProjectWorkspace key={hash} language={language} login={login} hash={hash} />
+}

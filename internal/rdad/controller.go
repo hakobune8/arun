@@ -84,6 +84,9 @@ func namedWorker(wp *Package, engine string) bool {
 var ErrVerifierPending = errors.New("waiting for independent verification")
 
 type Controller struct {
+	// ProjectID binds a registered project's HTTP and recovery controller to
+	// its durable phase. Single-grant installations leave this empty.
+	ProjectID string
 	// ReadVerification inspects a previous operation without starting one.
 	ReadVerification       VerifyFunc
 	IndependentVerifierKey string

@@ -177,6 +177,15 @@ func (c *Client) Check(ctx context.Context, contract verify.Contract, req verify
 	return nil
 }
 
+// ReadArtifact reads retained bytes from the local cache for a specific job.
+func (c *Client) ReadArtifact(contract verify.Contract, req verify.Request, digest string) ([]byte, error) {
+	dir, err := c.location(&Job{Version: Version, Contract: contract, Request: req})
+	if err != nil {
+		return nil, err
+	}
+	return verify.ReadArtifact(filepath.Join(dir, "evidence"), digest)
+}
+
 func (c *Client) Run(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
 	return c.run(ctx, contract, req, false)
 }

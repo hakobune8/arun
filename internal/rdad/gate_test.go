@@ -40,6 +40,89 @@ func gateCount(st *State, action string) int {
 	return n
 }
 
+func TestProjectDecisionIsBoundEvenForIdenticalPlansAndReceipts(t *testing.T) {
+	ctx := context.Background()
+	_, plan := gateFixture(t)
+	fixedReceipt := func(_ context.Context, contract verify.Contract, request verify.Request) (verify.Result, error) {
+		r := fixtureReceipt(contract, request, true)
+		r.Manifest.ObservedAt = time.Unix(1, 0).UTC()
+		r.ManifestSHA256, _ = fingerprint(r.Manifest)
+		return r, nil
+	}
+	open := func(dir, project string) *Controller {
+		c := fixtureController(t, dir, &plan, fixtureBuild, fixedReceipt)
+		c.ProjectID = project
+		return c
+	}
+	dir := rdadtest.PrivateTempDir(t)
+	a := open(filepath.Join(dir, "a"), "a")
+	b := open(filepath.Join(dir, "b"), "b")
+	begin := func(c *Controller) Answer {
+		st, err := c.Start(ctx, "same-key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gateAnswer(st, "first", "approve")
+	}
+	answerA, answerB := begin(a), begin(b)
+	keyA, _ := answerA.Target.key()
+	keyB, _ := answerB.Target.key()
+	if keyA != keyB || answerA.RequestID == answerB.RequestID {
+		t.Fatal("identical targets must still get project-specific requests")
+	}
+	if _, err := b.Decide(ctx, plan.Owner, answerA); !errors.Is(err, ErrConflict) {
+		t.Fatalf("answer for a different project: %v", err)
+	}
+	b = open(b.dir, "b")
+	if _, err := b.Decide(ctx, plan.Owner, answerB); err != nil {
+		t.Fatal(err)
+	}
+	first, err := a.View(ctx, plan.Owner)
+	if err != nil || first.Work["first"].State != "awaiting_acceptance" {
+		t.Fatalf("independent decision changed project a: %v", err)
+	}
+	if _, err := open(b.dir, "a").Snapshot(); !errors.Is(err, ErrConflict) {
+		t.Fatalf("accepted another project's store: %v", err)
+	}
+}
+
+func TestMalformedDecisionRecordCannotBreakProjectList(t *testing.T) {
+	c, p := gateFixture(t)
+	ctx := context.Background()
+	st, err := c.Start(ctx, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Requests["damaged"] = nil
+	if err := c.save(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.View(ctx, p.Owner); err == nil {
+		t.Fatal("expected a project-level read error for a damaged decision record")
+	}
+}
+
+func TestViewExcludesDecisionForMismatchedVerification(t *testing.T) {
+	c, p := gateFixture(t)
+	ctx := context.Background()
+	st, err := c.Start(ctx, "start")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := st.Work["first"].RequestID
+	st.Requests[id].Target.ManifestSHA256 = strings.Repeat("0", 64)
+	if err := c.save(st); err != nil {
+		t.Fatal(err)
+	}
+	view, err := c.View(ctx, p.Owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Requests[id].AllowedDecisions) != 0 {
+		t.Fatal("an old verification is listed as actionable")
+	}
+}
+
 func TestGateRevisedCandidateRejectsOldAndPreservesAcceptedHistory(t *testing.T) {
 	c, _ := gateFixture(t)
 	ctx := context.Background()

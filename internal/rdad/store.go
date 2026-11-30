@@ -115,12 +115,20 @@ func (c *Controller) snapshot() (*State, error) {
 	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, err
 	}
+	if c.ProjectID != "" && st.ProjectID != c.ProjectID {
+		return nil, fmt.Errorf("%w: phase belongs to a different project", ErrConflict)
+	}
 	if st.Schema != 1 || st.BrowserLeaseVersion < 0 || st.BrowserLeaseVersion > 1 || st.PlanSHA256 != c.planSHA {
 		return nil, fmt.Errorf("%w: phase was started under a different plan or schema", ErrConflict)
 	}
 	if st.Work == nil || st.Operations == nil || st.Goal != c.plan.Goal || st.Phase != c.plan.Phase ||
 		st.PlanVersion != c.plan.Version || len(st.Work) != len(c.plan.Packages) {
 		return nil, errors.New("inconsistent RDAD phase record")
+	}
+	for id, request := range st.Requests {
+		if request == nil || request.ID != id || st.Work[request.WP] == nil {
+			return nil, errors.New("inconsistent RDAD decision record")
+		}
 	}
 	for i := range c.plan.Packages {
 		wp := &c.plan.Packages[i]
@@ -219,7 +227,7 @@ func (c *Controller) save(st *State) error {
 }
 
 func (c *Controller) newState() *State {
-	st := &State{BrowserLeaseVersion: 1, Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
+	st := &State{ProjectID: c.ProjectID, BrowserLeaseVersion: 1, Schema: 1, PlanSHA256: c.planSHA, Goal: c.plan.Goal, Phase: c.plan.Phase,
 		PlanVersion: c.plan.Version, Work: map[string]*Work{}, Operations: map[string]Operation{}}
 	for i := range c.plan.Packages {
 		wp := &c.plan.Packages[i]

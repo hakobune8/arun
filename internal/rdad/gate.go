@@ -104,6 +104,11 @@ func (c *Controller) currentGrant() (Plan, error) {
 	return p, nil
 }
 
+// CanViewWP checks the reader's grant for a work package from this plan.
+func (p *Plan) CanViewWP(actor, wp string) bool {
+	return p.actorAllowed(actor, wp, "view", time.Now().UTC())
+}
+
 func (p *Plan) actorAllowed(actor, wp, op string, now time.Time) bool {
 	if actor == "" {
 		return false
@@ -269,7 +274,11 @@ func (c *Controller) issueGate(st *State, w *Work, t *GateTarget) (bool, error) 
 	if st.Requests == nil {
 		st.Requests = make(map[string]*GateRequest)
 	}
-	nonce, _ := fingerprint([]any{st.PlanSHA256, w.ID, key, len(st.Events) + 1})
+	identity := []any{st.PlanSHA256, w.ID, key, len(st.Events) + 1}
+	if st.ProjectID != "" {
+		identity = append(identity, st.ProjectID)
+	}
+	nonce, _ := fingerprint(identity)
 	r := &GateRequest{ID: "gate-" + nonce[:32], WP: w.ID, Target: *t, State: "pending", Expires: c.plan.Expires, Owner: c.plan.Owner, AllowedDecisions: gateActions()}
 	st.Requests[r.ID] = r
 	w.RequestID = r.ID
@@ -360,7 +369,7 @@ func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) 
 	for k, r := range st.Requests {
 		if visible[r.WP] != nil {
 			record := *r
-			if r.State != "pending" || p.Revoked || !now.Before(r.Expires) ||
+			if !r.MatchesCurrentWork(c.spec(r.WP), visible[r.WP]) || p.Revoked || !now.Before(r.Expires) ||
 				!now.Before(p.Expires) || !slices.Contains(p.Operations, "decide") || !p.actorAllowed(actor, r.WP, "decide", now) {
 				record.AllowedDecisions = []string{}
 			}
@@ -382,6 +391,24 @@ func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) 
 		projected.Operations = map[string]Operation{}
 	}
 	return &projected, nil
+}
+
+// MatchesCurrentWork reports whether a pending decision still targets this
+// work package's verified candidate under its current contract.
+func (r *GateRequest) MatchesCurrentWork(spec *Package, work *Work) bool {
+	if r == nil || spec == nil || work == nil || work.ContractIndex == nil || r.WP != spec.ID || work.ID != spec.ID {
+		return false
+	}
+	if r.State != "pending" || r.Decision != nil || work.State != "awaiting_acceptance" || work.RequestID != r.ID {
+		return false
+	}
+	current, _, err := acceptanceTarget(currentContract(spec, work), work)
+	if err != nil {
+		return false
+	}
+	targetKey, targetErr := r.Target.key()
+	currentKey, currentErr := current.key()
+	return targetErr == nil && currentErr == nil && currentKey == targetKey
 }
 
 func (c *Controller) View(ctx context.Context, actor string) (*State, error) {

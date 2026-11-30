@@ -103,6 +103,7 @@ type Operation struct {
 }
 
 type State struct {
+	ProjectID           string                  `json:"projectId,omitempty"`
 	BrowserLeaseVersion int                     `json:"browserLeaseVersion,omitempty"`
 	Ledger              BudgetLedger            `json:"ledger"`
 	needsWrite          bool                    // an older record was upgraded in memory

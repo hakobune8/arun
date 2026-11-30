@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -2934,24 +2935,17 @@ func TestServer_ServesIndexHTML(t *testing.T) {
 	if !strings.Contains(body, "ARUN") {
 		t.Error("index.html does not contain 'ARUN'")
 	}
-	if !strings.Contains(body, "Orchestrates") {
-		t.Error("index.html does not contain 'Orchestrates'")
+	if !strings.Contains(body, `id="root"`) {
+		t.Fatal("index.html missing the application root")
 	}
-}
-
-func TestServer_IndexHTML_HasPrimaryNavLinks(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	w := serveRequest(s, "GET", "/", nil)
-	body := w.Body.String()
-	links := []string{"Orchestrates", "Agents"}
-	for _, link := range links {
-		if !strings.Contains(body, link) {
-			t.Errorf("index.html missing nav link: %s", link)
-		}
+	entry := regexp.MustCompile(`<script[^>]*src="(/assets/[^"]+\.js)"`).FindStringSubmatch(body)
+	if len(entry) != 2 {
+		t.Fatal("index.html missing the application entry script")
 	}
-	if strings.Contains(body, `data-page="dashboard"`) || strings.Contains(body, `data-page="github"`) {
-		t.Error("index.html should not expose dashboard or github as top-level pages")
+	script := serveRequest(s, "GET", entry[1], nil)
+	assertStatus(t, script.Code, http.StatusOK)
+	if !strings.Contains(script.Header().Get("Content-Type"), "javascript") {
+		t.Fatal("embedded entry script was not served as JavaScript")
 	}
 }
 

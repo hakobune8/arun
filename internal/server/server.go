@@ -70,23 +70,29 @@ var scenarioVariableNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,62
 
 // Server serves the ARUN web UI and API endpoints.
 type Server struct {
-	rdadPath        string
-	rdadCancel      context.CancelFunc
-	rdadContext     context.Context
-	port            int
-	server          *http.Server
-	search          *search.Service
-	agentReg        *agent.Registry
-	llmClient       llm.LLMClient
-	sandbox         sandbox.Sandbox
-	runtimeCfg      *runtime.Config
-	auth            authConfig
-	llmSettings     llmSettings
-	activeMu        sync.Mutex
-	activeRuns      map[string]context.CancelFunc
-	canceledRun     map[string]bool
-	schedulerMu     sync.Mutex
-	schedulerCancel context.CancelFunc
+	rdadPath         string
+	rdadProjectsPath string
+	projects         *projectCatalog
+	projectSetupErr  error
+	projectBinding   *projectRegistration
+	projectsMu       sync.Mutex
+	projectDrivers   map[string]bool
+	rdadCancel       context.CancelFunc
+	rdadContext      context.Context
+	port             int
+	server           *http.Server
+	search           *search.Service
+	agentReg         *agent.Registry
+	llmClient        llm.LLMClient
+	sandbox          sandbox.Sandbox
+	runtimeCfg       *runtime.Config
+	auth             authConfig
+	llmSettings      llmSettings
+	activeMu         sync.Mutex
+	activeRuns       map[string]context.CancelFunc
+	canceledRun      map[string]bool
+	schedulerMu      sync.Mutex
+	schedulerCancel  context.CancelFunc
 }
 
 // NewServer creates a new Server listening on the given port.
@@ -102,20 +108,28 @@ func NewServer(port int) *Server {
 
 	mux := http.NewServeMux()
 	s := &Server{
-		rdadPath:    strings.TrimSpace(os.Getenv("ARUN_RDAD_CONFIG")),
-		port:        port,
-		search:      svc,
-		agentReg:    agent.DefaultRegistry(),
-		llmClient:   llmClient,
-		sandbox:     sandbox.NewLocalSandbox("."),
-		runtimeCfg:  &runtime.Config{Verbose: false},
-		auth:        authCfg,
-		llmSettings: llmSettings,
-		activeRuns:  map[string]context.CancelFunc{},
-		canceledRun: map[string]bool{},
+		rdadPath:         strings.TrimSpace(os.Getenv("ARUN_RDAD_CONFIG")),
+		rdadProjectsPath: strings.TrimSpace(os.Getenv("ARUN_RDAD_PROJECTS")),
+		port:             port,
+		search:           svc,
+		agentReg:         agent.DefaultRegistry(),
+		llmClient:        llmClient,
+		sandbox:          sandbox.NewLocalSandbox("."),
+		runtimeCfg:       &runtime.Config{Verbose: false},
+		auth:             authCfg,
+		llmSettings:      llmSettings,
+		activeRuns:       map[string]context.CancelFunc{},
+		canceledRun:      map[string]bool{},
 	}
 
-	if s.rdadPath != "" {
+	if s.rdadProjectsPath != "" {
+		s.projects, s.projectSetupErr = readProjectCatalog(s.rdadProjectsPath)
+		if s.rdadPath != "" {
+			s.projectSetupErr = errors.New("configure one RDAD grant or a project catalog")
+		}
+		s.projectDrivers = make(map[string]bool)
+	}
+	if s.rdadPath != "" || s.rdadProjectsPath != "" {
 		s.rdadContext, s.rdadCancel = context.WithCancel(context.Background())
 		mux.HandleFunc("/api/rdad/", s.handleRDAD)
 	}
@@ -157,7 +171,7 @@ func NewServer(port int) *Server {
 	}
 
 	s.server = &http.Server{
-		Addr:              rdadAddress(port, s.rdadPath),
+		Addr:              rdadAddress(port, s.rdadPath != "" || s.rdadProjectsPath != ""),
 		Handler:           corsMiddleware(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
@@ -167,6 +181,14 @@ func NewServer(port int) *Server {
 
 // Start starts the HTTP server and blocks until Shutdown is called.
 func (s *Server) Start() error {
+	if s.rdadProjectsPath != "" {
+		defer s.rdadCancel()
+		if s.projectSetupErr != nil {
+			return s.projectSetupErr
+		}
+		s.recoverRegisteredProjects()
+		return s.server.ListenAndServe()
+	}
 	if s.rdadPath != "" {
 		defer s.rdadCancel()
 		if err := s.recoverRDAD(s.rdadContext); err != nil {

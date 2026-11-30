@@ -54,12 +54,13 @@ type authUser struct {
 }
 
 type sessionResponse struct {
-	RDADEnabled   bool      `json:"rdadEnabled,omitempty"`
-	AuthRequired  bool      `json:"authRequired"`
-	Authenticated bool      `json:"authenticated"`
-	User          *authUser `json:"user,omitempty"`
-	LoginURL      string    `json:"loginUrl,omitempty"`
-	LogoutURL     string    `json:"logoutUrl,omitempty"`
+	RDADProjectsEnabled bool      `json:"rdadProjectsEnabled,omitempty"`
+	RDADEnabled         bool      `json:"rdadEnabled,omitempty"`
+	AuthRequired        bool      `json:"authRequired"`
+	Authenticated       bool      `json:"authenticated"`
+	User                *authUser `json:"user,omitempty"`
+	LoginURL            string    `json:"loginUrl,omitempty"`
+	LogoutURL           string    `json:"logoutUrl,omitempty"`
 }
 
 type githubTokenResponse struct {
@@ -200,12 +201,13 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	user, _ := s.userFromRequest(r)
 	_ = json.NewEncoder(w).Encode(sessionResponse{
-		RDADEnabled:   s.rdadPath != "",
-		AuthRequired:  s.auth.enabled(),
-		Authenticated: user != nil,
-		User:          publicAuthUser(user),
-		LoginURL:      "/auth/login",
-		LogoutURL:     "/auth/logout",
+		RDADEnabled:         s.rdadPath != "" || s.rdadProjectsPath != "",
+		RDADProjectsEnabled: s.rdadProjectsPath != "",
+		AuthRequired:        s.auth.enabled(),
+		Authenticated:       user != nil,
+		User:                publicAuthUser(user),
+		LoginURL:            "/auth/login",
+		LogoutURL:           "/auth/logout",
 	}) //nolint:errcheck // best-effort response
 }
 
