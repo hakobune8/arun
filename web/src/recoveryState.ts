@@ -31,6 +31,19 @@ export type RecoveryRequest = {
   result?: { outcome?: string; detail?: string; agent?: string }
 }
 
+export type RevisionLink = {
+  wp: string; revisionDigest: string; status: 'approved' | 'dispatched' | 'result' | 'blocked'; requestId?: string
+}
+
+export function revisionLinkLabel(status: RevisionLink['status'], t: T) {
+  switch (status) {
+    case 'result': return t('View the artifact and verification', '成果物と検証結果を見る')
+    case 'blocked': return t('View the reason work stopped', '停止理由を確認')
+    case 'approved': return t('Check whether work has been sent', '実行依頼の状況を見る')
+    case 'dispatched': return t('Check whether the result has arrived', '実行結果の到着状況を見る')
+  }
+}
+
 export type PlanRevision = {
   status: 'blocked' | 'ready' | 'approved' | 'dispatched' | 'resumed'; canApprove?: boolean; reason?: string
   projectId: string; phase: string; wp: string; stopId: string; requestId: string; proposalDigest: string

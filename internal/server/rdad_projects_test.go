@@ -183,11 +183,20 @@ func TestRDADProjectDecisionSummary(t *testing.T) {
 		if row.Completed != 1 || row.Total != 2 || row.CurrentWP != "W2" || row.Status != "stopped" || row.NextActor != "owner" || len(row.Decisions) != 0 || row.Reason != reason {
 			t.Fatalf("summary %+v", row)
 		}
+		if gate := plannedGate(&p, &p.Packages[1], st, now); gate.Trigger != "blocked" || gate.RequestID != "" || gate.Expires != nil {
+			t.Fatalf("overview presents unavailable request: %+v", gate)
+		}
 	}
 	check("Decision target is no longer current")
 	p.Operations = nil
 	check("Decisions are disabled for this phase")
 	req.Expires = now.Add(-time.Second)
+	check("Decision permission expired or was revoked")
+	req.Expires, req.State = p.Expires, "revoked"
+	check("Decision permission expired or was revoked")
+	req.State, p.Revoked = "pending", true
+	check("Decision permission expired or was revoked")
+	p.Revoked, p.Expires = false, now.Add(-time.Second)
 	check("Decision permission expired or was revoked")
 }
 
@@ -261,5 +270,54 @@ func TestProjectSummaryTracksPlanPreparationAcrossVisibleWork(t *testing.T) {
 	state.Work["B"].StopID = "different"
 	if row := summary(); len(row.PreparedPlans) != 0 {
 		t.Fatalf("superseded draft remains current: %+v", row)
+	}
+}
+
+func TestCurrentRevisionLinkUsesThePendingCandidate(t *testing.T) {
+	now := time.Now()
+	work := &rdad.Work{ID: "W", State: "awaiting_acceptance", PlanRevision: &rdad.PlanRevision{
+		WP: "W", Status: "resumed", ApprovedAt: &now, NewPlanSHA256: "plan", RevisionDigest: "revision",
+		CandidateSHA: "candidate", ManifestSHA256: "manifest",
+	}}
+	request := &rdad.GateRequest{ID: "gate", Target: rdad.GateTarget{CandidateSHA: "candidate", ManifestSHA256: "manifest"}}
+	link := currentRevisionLink("plan", work, request)
+	if link == nil || *link != (projectRevisionLink{WP: "W", RevisionDigest: "revision", Status: "result", RequestID: "gate"}) {
+		t.Fatalf("current result: %+v", link)
+	}
+	if currentRevisionLink("different", work, request) != nil || currentRevisionLink("plan", work, nil) != nil {
+		t.Fatal("linked an old plan or an unavailable gate")
+	}
+	request.Target.CandidateSHA = "next"
+	if currentRevisionLink("plan", work, request) != nil {
+		t.Fatal("linked a different candidate")
+	}
+	request.Target.CandidateSHA, request.Target.ManifestSHA256 = "candidate", "other"
+	if currentRevisionLink("plan", work, request) != nil {
+		t.Fatal("linked the wrong verification for the same candidate")
+	}
+}
+
+func TestProjectSummaryFollowsOnlyCurrentVisibleRevisions(t *testing.T) {
+	now := time.Now()
+	plan := rdad.Plan{Owner: "owner", Expires: now.Add(time.Hour)}
+	state := &rdad.State{ActivePlanSHA256: "active", Work: map[string]*rdad.Work{}}
+	for _, item := range []struct{ id, state, status string }{
+		{"A", "building", "dispatched"}, {"B", "pending", "approved"}, {"C", "blocked", "blocked"},
+		{"D", "accepted", "resumed"}, {"E", "verified", "resumed"}, {"F", "rejected", "resumed"},
+		{"G", "changes_requested", "dispatched"}, {"H", "canceled", "blocked"},
+	} {
+		showGate := item.id != "E"
+		plan.Packages = append(plan.Packages, rdad.Package{ID: item.id, HumanGate: &showGate})
+		state.Work[item.id] = &rdad.Work{ID: item.id, State: item.state, PlanRevision: &rdad.PlanRevision{
+			WP: item.id, Status: item.status, ApprovedAt: &now, NewPlanSHA256: "active", RevisionDigest: "rev-" + item.id,
+		}}
+	}
+	plan.Packages = append(plan.Packages, rdad.Package{ID: "private"})
+	var row projectProgress
+	row.summarize(state, &plan, &authUser{Login: "viewer", ExpiresAt: plan.Expires})
+	if !row.HasPendingRecovery || strings.Join(row.RevisedPlans, ",") != "A,B" || len(row.RevisionLinks) != 3 ||
+		row.RevisionLinks[0].Status != "dispatched" || row.RevisionLinks[1].Status != "approved" ||
+		row.RevisionLinks[2] != (projectRevisionLink{WP: "C", Status: "blocked", RevisionDigest: "rev-C"}) {
+		t.Fatalf("links from visible work: %+v", row)
 	}
 }

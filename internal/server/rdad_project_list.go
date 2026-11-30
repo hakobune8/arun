@@ -26,10 +26,18 @@ type projectPlanApproval struct {
 	Expires        time.Time `json:"expires"`
 }
 
+type projectRevisionLink struct {
+	WP             string `json:"wp"`
+	RevisionDigest string `json:"revisionDigest"`
+	Status         string `json:"status"`
+	RequestID      string `json:"requestId,omitempty"`
+}
+
 type projectProgress struct {
 	PlanRevision  *rdad.PlanRevision    `json:"planRevision,omitempty"`
 	PlanApprovals []projectPlanApproval `json:"planApprovals,omitempty"`
 	RevisedPlans  []string              `json:"revisedPlans,omitempty"`
+	RevisionLinks []projectRevisionLink `json:"revisionLinks,omitempty"`
 	projectName
 	Owner              string                `json:"owner"`
 	Phase              string                `json:"phase"`
@@ -140,19 +148,12 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			}
 		}
 		rev := w.PlanRevision
-		if rev != nil {
-			if rev.ApprovedAt != nil {
-				row.RevisedPlans = append(row.RevisedPlans, wp.ID)
-				if latestRevision == nil || rev.ApprovedAt.After(*latestRevision.ApprovedAt) {
-					latestRevision = rev
-				}
-			}
-			if rev.Status == "approved" || rev.Status == "dispatched" {
-				row.HasPendingRecovery = true
-			}
+		if rev != nil && rev.ApprovedAt != nil && (latestRevision == nil || rev.ApprovedAt.After(*latestRevision.ApprovedAt)) {
+			latestRevision = rev
 		}
 		status, actor, rank := "in_progress", "ARUN", 1
 		reason := w.Reason
+		var pending *rdad.GateRequest
 		switch w.State {
 		case "accepted", "verified":
 			if w.State == "accepted" || !rdad.HumanGateRequired(p, wp.ID) {
@@ -163,18 +164,16 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			status, actor, rank = "decision_required", p.Owner, 3
 			req := st.Requests[w.RequestID]
 			now := time.Now()
-			switch {
-			case p.Revoked || !now.Before(p.Expires) || req != nil && (!now.Before(req.Expires) || req.State == "revoked"):
-				status, rank, reason = "stopped", 2, "Decision permission expired or was revoked"
-			case !slices.Contains(p.Operations, "decide"):
-				status, rank, reason = "stopped", 2, "Decisions are disabled for this phase"
-			case req == nil || !req.MatchesCurrentWork(wp, w):
-				status, rank, reason = "stopped", 2, "Decision target is no longer current"
-			case len(req.AllowedDecisions) > 0:
-				expires := effectiveDecisionExpiry(req, p, user)
-				if time.Now().Before(expires) {
-					row.Decisions = append(row.Decisions, projectDecision{WP: wp.ID, RequestID: req.ID, Expires: expires})
-					actor, rank = user.Login, 4
+			if why := gateStopReason(p, wp, w, req, now); why != "" {
+				status, rank, reason = "stopped", 2, why
+			} else {
+				pending = req
+				if len(req.AllowedDecisions) > 0 {
+					expires := effectiveDecisionExpiry(req, p, user)
+					if now.Before(expires) {
+						row.Decisions = append(row.Decisions, projectDecision{WP: wp.ID, RequestID: req.ID, Expires: expires})
+						actor, rank = user.Login, 4
+					}
 				}
 			}
 		case "blocked", "failed", "rejected", "changes_requested", "canceled", "awaiting_proposal", "indeterminate":
@@ -209,8 +208,13 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			}
 		}
 		if rev != nil {
+			link := currentRevisionLink(st.ActivePlanSHA256, w, pending)
+			if link != nil {
+				row.RevisionLinks = append(row.RevisionLinks, *link)
+			}
 			switch rev.Status {
 			case "ready":
+				row.HasPendingRecovery = true
 				status, actor, rank = "decision_required", p.Owner, 3
 				if rev.CanApprove && strings.EqualFold(user.Login, p.Owner) && !p.Revoked {
 					exp := rev.Expires
@@ -223,9 +227,15 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 					}
 				}
 			case "approved", "dispatched":
-				status, actor, rank = "in_progress", "ARUN", 1
+				if link != nil {
+					row.RevisedPlans = append(row.RevisedPlans, wp.ID)
+					row.HasPendingRecovery = true
+					status, actor, rank = "in_progress", "ARUN", 1
+				}
 			case "blocked":
-				status, actor, rank, reason = "stopped", p.Owner, 2, rev.Reason
+				if rev.ApprovedAt == nil || link != nil {
+					status, actor, rank, reason = "stopped", p.Owner, 2, rev.Reason
+				}
 			}
 		}
 		if rank > priority {
@@ -239,6 +249,30 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		row.RecoveryRequest = latestRecovery
 		row.PlanRevision = latestRevision
 	}
+}
+
+// The persisted approval remains history after its candidate is resolved.
+// Only the active plan of the visible work can contribute a current list link.
+func currentRevisionLink(active string, work *rdad.Work, pending *rdad.GateRequest) *projectRevisionLink {
+	r := work.PlanRevision
+	if r == nil || r.ApprovedAt == nil || r.RevisionDigest == "" || active == "" || r.NewPlanSHA256 != active || r.WP != work.ID {
+		return nil
+	}
+	switch work.State {
+	case "accepted", "changes_requested", "rejected", "canceled":
+		return nil
+	}
+	link := &projectRevisionLink{WP: work.ID, RevisionDigest: r.RevisionDigest, Status: r.Status}
+	switch r.Status {
+	case "approved", "dispatched", "blocked":
+		return link
+	case "resumed":
+		if pending != nil && pending.Target.CandidateSHA == r.CandidateSHA && pending.Target.ManifestSHA256 == r.ManifestSHA256 {
+			link.Status, link.RequestID = "result", pending.ID
+			return link
+		}
+	}
+	return nil
 }
 
 func effectiveDecisionExpiry(req *rdad.GateRequest, p *rdad.Plan, user *authUser) time.Time {

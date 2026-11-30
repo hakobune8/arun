@@ -186,6 +186,31 @@ func TestRDADRestartCollectsCompletedWorkerOnce(t *testing.T) {
 	if a.CandidateSHA != candidate || !a.Terminated || a.Spent == nil || *a.Spent != 1 || after.Ledger.Spent != 1 || after.Ledger.Reserved != 0 {
 		t.Fatalf("unsettled result: %+v, ledger %+v", a, after.Ledger)
 	}
+	// An expired personal decision grant leaves the verified gate open for
+	// its owner while this delegate continues to hold view permission.
+	grant := cfg.Plan
+	now := time.Now()
+	grant.Delegates = []rdad.Delegation{
+		{Actor: "reader", WP: wp, Operations: []string{"view"}, Expires: grant.Expires},
+		{Actor: "reader", WP: wp, Operations: []string{"decide"}, Expires: now.Add(-time.Second)},
+	}
+	var row projectProgress
+	row.summarize(after, &grant, &authUser{Login: "reader", ExpiresAt: grant.Expires})
+	gate := plannedGate(&grant, &grant.Packages[0], after, now)
+	if row.Status != "decision_required" || len(row.Decisions) != 0 || gate.Trigger != "awaiting_decision" || gate.RequestID != after.Work[wp].RequestID {
+		t.Fatalf("expired personal authorization changed global gate: row=%+v gate=%+v", row, gate)
+	}
+	// Another visible WP is waiting for an owner to approve its revision.
+	// The earlier candidate stays selected, but the whole list must refresh.
+	grant.Packages = []rdad.Package{grant.Packages[0], {ID: "next"}}
+	grant.Delegates = append(grant.Delegates, rdad.Delegation{Actor: "reader", WP: "next", Operations: []string{"view"}, Expires: grant.Expires})
+	view := *after
+	view.Work = map[string]*rdad.Work{wp: after.Work[wp], "next": {ID: "next", State: "blocked", PlanRevision: &rdad.PlanRevision{WP: "next", Status: "ready", Expires: grant.Expires}}}
+	var waiting projectProgress
+	waiting.summarize(&view, &grant, &authUser{Login: "reader", ExpiresAt: grant.Expires})
+	if row.HasPendingRecovery || waiting.CurrentWP != wp || !waiting.HasPendingRecovery || len(waiting.PlanApprovals) != 0 {
+		t.Fatalf("read-only plan wait behind current candidate: %+v", waiting)
+	}
 	replay, err := s.rdadController(cfg)
 	if err != nil {
 		t.Fatal(err)

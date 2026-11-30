@@ -116,9 +116,9 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
   return <section ref={panel} tabIndex={-1} data-testid="execution-plan" className="grid min-w-0 gap-4 rounded-os border border-amber-os/50 bg-panel p-4">
     <header className="grid gap-1">
       <p className="break-words text-sm text-soft">{name} · {plan.wp}</p>
-      <h1 className="text-xl font-semibold">{t('Revised plan for resuming work', '作業を再開するための改訂計画')}</h1>
+      <h1 className="text-xl font-semibold">{plan.status === 'resumed' ? t('Execution result and acceptance', '実行結果と受入判断') : t('Revised plan for resuming work', '作業を再開するための改訂計画')}</h1>
     </header>
-    <Status plan={plan} owner={owner} login={login} t={t} />
+    {plan.status === 'resumed' ? children : <Status plan={plan} owner={owner} login={login} t={t} />}
     <div className="grid min-w-0 gap-3 border-l-2 border-cyan-os/60 pl-3">
       <p className="line-clamp-2 [overflow-wrap:anywhere] font-semibold">{plan.fromEngine} → {plan.toEngine || unknown}
         {!!plan.files?.length && <span className="ml-2 break-all text-sm font-normal text-soft">{plan.files[0]}{plan.files.length > 1 && t(' and ' + (plan.files.length - 1) + ' more', ' ほか' + (plan.files.length - 1) + '件')}</span>}
@@ -174,7 +174,6 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
       {t('Recheck plan conditions', '条件を再確認')}</button>}
     {uncertain && <div role="alert" className="text-sm">{t('Refresh the record to check whether execution was approved.', '応答を照合できませんでした。記録を更新し、実行承認の有無を確認してください。')}
       <button type="button" className="ml-2 text-cyan-os underline" onClick={() => onRefresh('')}>{t('Refresh record', '記録を更新')}</button></div>}
-    {children}
     {draft && source?.review && <details className="min-w-0 rounded-os border border-line p-3">
       <summary data-testid="execution-plan-history" className="cursor-pointer text-sm font-semibold">{t('Read the signed draft and decision history', '改訂案の原文と方針の承認履歴')}</summary>
       <dl className="mt-3 grid gap-3 sm:grid-cols-2">

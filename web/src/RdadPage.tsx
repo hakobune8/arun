@@ -7,8 +7,8 @@ import useDeadlineClock from './useDeadlineClock'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
-import { executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionPending, waitingForAgent } from './recoveryState'
-import type { PlanRevision, ProposalAction, RecoveryFields } from './recoveryState'
+import { executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionLinkLabel, revisionPending, waitingForAgent } from './recoveryState'
+import type { PlanRevision, ProposalAction, RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
@@ -56,7 +56,7 @@ type BrowserObservation = {
 type Comparison = { initial?: BrowserObservation; candidate?: BrowserObservation }
 type Phase = {
   comparisons?: Record<string, Comparison>
-  goal: string; phase: string; planVersion: string; planSHA256: string
+  goal: string; phase: string; planVersion: string; planSHA256: string; activePlanSHA256?: string
   work: Record<string, Work>; requests?: Record<string, Gate>
   events?: { sequence: number; at: string; wp?: string; actor: string; action: string; reason?: string; requestId?: string; targetSHA256?: string; decision?: Action | ProposalAction; outcome?: string }[]
 }
@@ -120,6 +120,12 @@ function TargetView({ target, t }: { target: Target; t: T }) {
   </dl>
 }
 
+function acceptanceStopped(request: Gate, overview: Overview, now: number) {
+  return !request.decision && (request.state === 'revoked' || request.state === 'expired' || overview.revoked ||
+    (request.state === 'pending' && (now >= Date.parse(request.expires) || now >= Date.parse(overview.expires) ||
+      (overview.role === 'owner' && !overview.operations.includes('decide')))))
+}
+
 function DecisionForm({ request, overview, current, path, projectName, decisionExpires, onRefresh, t }: {
   request: Gate; overview: Overview; current?: Check; path: string; projectName?: string; decisionExpires?: string; onRefresh: (message: string) => void; t: T
 }) {
@@ -139,6 +145,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
   const [now, setNow] = useDeadlineClock(expires)
   const expired = !Number.isFinite(expires) || now >= expires
 
+  const stopped = acceptanceStopped(request, overview, now)
   const decision = saved ?? request.decision
   const allowed = request.allowedDecisions ?? []
   const granted = (!path || !!decisionExpires) && allowed.length > 0 && overview.operations.includes('decide') && !overview.revoked
@@ -186,9 +193,10 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
   }
 
   return <section id={requestElementId(request.id)} tabIndex={-1} data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
-    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{t('Review this change', '変更の判断')}</h3>
+    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Review the artifact and decide', '成果物を確認して判断') : t('Review this change', '変更の判断')}</h3>
       <span className="text-sm text-amber-os">{decision ? actionName(decision.action, t) :
-        request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span></div>
+        stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span></div>
+    {stopped && <p className="text-sm">{t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
       <p className="break-words font-semibold">{projectName} · {request.wp}</p>
       <p>{t('Candidate', '候補')} <code>{request.target.candidateSHA.slice(0, 12)}</code> · {request.target.contractVersion}</p>
@@ -279,24 +287,78 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
   </div>
 }
 
-function ExecutionEvidence({ work, plan, phase, path, t }: { work: Work; plan: PlanRevision; phase: Phase; path: string; t: T }) {
+function ExecutionEvidence({ work, plan, phase, overview, projectName, path, revisionLinks, myDecisions, reviewedTarget, onReviewTarget, onRefresh, t }: {
+  work: Work; plan: PlanRevision; phase: Phase; overview: Overview; projectName: string; path: string
+  reviewedTarget: string | null; onReviewTarget: (target: string) => void
+  revisionLinks?: RevisionLink[]; myDecisions?: { wp: string; requestId: string; expires: string }[]; onRefresh: (message: string) => void; t: T
+}) {
   const check = checksFor(work.attempts ?? []).find(record => record.attempt.id === plan.executionId &&
     record.result.manifest.commit === plan.candidateSHA && !!plan.manifestSHA256 && record.result.manifest_sha256 === plan.manifestSHA256)
-  if (!check) return <p role="status" className="text-sm">{t('Refresh to check verification for the returned candidate.', '記録を更新して、この候補に対応する検証結果を確認してください。')}</p>
-  const gate = work.requestId ? phase.requests?.[work.requestId] : undefined
-  const matches = gate && gate.wp === work.id && !!matchingCheck(gate, [check])
-  return <div className="grid min-w-0 gap-2">
-    {matches && check.result.status === 'Pass' && gate.target.artifacts?.map(artifact =>
-      <ArtifactPreview key={gate.id + artifact.path + artifact.sha256} api={path} request={gate.id} manifest={gate.target.manifestSHA256} artifact={artifact} t={t} />)}
-    <details className="min-w-0 text-sm"><summary className="cursor-pointer">{t('Verification of the resumed work', '再開した作業の検証記録')}</summary>
-      <CheckDetails check={check} t={t} /></details>
-    {matches && gate.state === 'pending' && <div className="grid justify-items-start gap-1 text-sm">
-      <p>{gate.allowedDecisions?.length && Date.parse(gate.expires) > Date.now()
-        ? t('Your next step is to inspect the verified result and decide whether to accept this candidate.', '次はあなたが検証済みの成果物を確認し、この候補を受け入れるか判断してください。')
-        : t('The authorized decision maker reviews this candidate. You can inspect the verification record.', '判断権限のある担当者が候補を確認します。検証記録はここで閲覧できます。')}</p>
-      <a className="text-cyan-os underline" href={'#projects/' + encodeURIComponent(plan.projectId) + '?' + new URLSearchParams({ request: gate.id })}>
-        {t('Open the candidate for review', '候補の受入判断を確認')}</a></div>}
-  </div>
+  const currentRequest = work.requestId ? phase.requests?.[work.requestId] : undefined
+  const matches = (gate: Gate) => gate.wp === work.id && !!check && !!matchingCheck(gate, [check])
+  const gate = currentRequest && matches(currentRequest) ? currentRequest : undefined
+  const decision = gate?.decision ?? Object.values(phase.requests ?? {}).find(r => r.decision && matches(r))?.decision
+  const deadline = Math.min(Date.parse(overview.expires), Date.parse(gate?.expires ?? ''))
+  const [now] = useDeadlineClock(deadline)
+  const pending = work.state === 'awaiting_acceptance' && gate?.state === 'pending' && !decision && check?.result.status === 'Pass'
+  const currentPlan = !phase.activePlanSHA256 || phase.activePlanSHA256 === plan.newPlanSHA256
+  const resultListed = revisionLinks?.some(link => link.status === 'result' && link.wp === work.id &&
+    link.revisionDigest === plan.revisionDigest && link.requestId === gate?.id)
+  const eligible = pending && currentPlan && !overview.revoked && now < deadline && (resultListed || overview.operations.includes('decide'))
+  // A new gate or different verified bytes must be opened explicitly on an already displayed plan.
+  const target = pending && gate ? JSON.stringify([plan.revisionDigest, plan.executionId, gate.id, gate.target]) : null
+  useEffect(() => {
+    if (target && !reviewedTarget) onReviewTarget(target)
+  }, [target, reviewedTarget, onReviewTarget])
+  const changed = !!target && !!reviewedTarget && target !== reviewedTarget
+  const myGrant = eligible && gate?.allowedDecisions?.length
+    ? myDecisions?.find(d => overview.operations.includes('decide') && d.wp === work.id && d.requestId === gate.id && Date.parse(d.expires) > now) : undefined
+  let label = t('Verified execution record', '実行結果の検証記録')
+  let next = ''
+  if (decision) {
+    if (decision.action === 'approve') {
+      label = t('Candidate accepted', '成果物は受入済み')
+      next = t('The acceptance decision for this candidate is complete.', 'この候補の受入判断は完了しました。')
+    } else if (decision.action === 'return') {
+      label = t('Candidate returned for changes', '成果物は差戻し済み')
+      next = t('The decision is recorded. The project owner reviews the requested changes.', 'この候補への判断は完了しました。案件オーナーが差戻し理由を確認します。')
+    } else {
+      label = t('Candidate rejected', '成果物は却下済み')
+      next = t('The decision is recorded. The project owner reviews the rejection reason.', 'この候補への判断は完了しました。案件オーナーが却下理由を確認します。')
+    }
+  } else if (gate && work.state === 'awaiting_acceptance' && acceptanceStopped(gate, overview, now)) {
+    label = t('Acceptance on hold', '受入判断は停止中')
+    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+  } else if (eligible) {
+    label = t('Result verified · candidate acceptance pending', '検証結果が届きました・成果物の受入判断待ち')
+    next = changed && myGrant ? t('The candidate has changed. Open the latest result before deciding.', '判断対象が変わりました。最新の候補を開いて、成果物を確認してください。')
+      : myGrant ? t('Read the artifact and record your decision below.', '下の成果物を読み、受入・差戻し・却下を判断してください。')
+      : t('Waiting for ' + gate!.owner + ' or an authorized reviewer to decide. You can read the result below.',
+        gate!.owner + ' または判断権限を持つ担当者が回答します。あなたは下の成果物と検証結果を確認できます。')
+  } else if (pending && currentPlan) {
+    label = t('Acceptance on hold', '受入判断は停止中')
+    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+  } else if (work.state === 'verified' && check?.result.status === 'Pass') {
+    label = t('Verification complete', '検証完了')
+    next = t('This work has finished its required checks.', 'この作業の必須検査は完了しています。')
+  } else {
+    next = t('For the current work and its next step, open project work.', '次の対応は「案件の作業を表示」で確認できます。')
+  }
+  return <section className="grid min-w-0 gap-2">
+    <strong role="status" data-testid="execution-plan-status" data-status="resumed">{label}</strong>
+    <p className="text-sm">{next}</p>
+    {decision && <div data-testid="execution-result-decision" className="grid gap-1 text-sm">
+      <p>{decision.actor} · {when(decision.at)}</p>{decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.reason}</p>}</div>}
+    {changed && target && myGrant ? <button data-testid="execution-review-current" type="button" className={button + ' justify-self-start'}
+      onClick={() => onReviewTarget(target)}>{t('Review the current candidate', '最新の候補を確認')}</button>
+      : gate && myGrant && target === reviewedTarget ? <DecisionForm key={target} request={gate} overview={overview}
+      current={check} path={path} projectName={projectName} decisionExpires={myGrant.expires} onRefresh={onRefresh} t={t} />
+      : <>{pending && gate?.target.artifacts.map(artifact =>
+        <ArtifactPreview key={gate.id + artifact.path + artifact.sha256} api={path} request={gate.id} manifest={gate.target.manifestSHA256} artifact={artifact} t={t} />)}
+        {check ? <details className="min-w-0 text-sm"><summary className="cursor-pointer">{t('Verification of the resumed work', '再開した作業の検証記録')}</summary>
+          <CheckDetails check={check} t={t} /></details>
+          : <p role="status" className="text-sm">{t('Refresh to check the evidence for this candidate.', '記録を更新して、この候補に対応する検証結果を確認してください。')}</p>}</>}
+  </section>
 }
 
 function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) {
@@ -371,6 +433,12 @@ function workLabel(state: string, t: T) {
   }
 }
 
+function phaseRequestPending(phase: Phase | null | undefined, work: Work) {
+  const gate = work.requestId && phase?.requests?.[work.requestId]
+  return !!gate && gate.state === 'pending' && gate.target.manifestSHA256 === work.planRevision?.manifestSHA256 &&
+    Date.parse(gate.expires) > Date.now()
+}
+
 function requestElementId(id: string) {
   return 'rdad-decision-' + id
 }
@@ -433,10 +501,10 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
   initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; executionWP?: string; selectedRevision?: string; proposalReviews?: string[]
-  myDecisions?: { requestId: string; expires: string }[]
+  revisionLinks?: RevisionLink[]; myDecisions?: { wp: string; requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
 }) {
   const t: T = (en, ja) => language === 'ja' ? ja : en
@@ -450,6 +518,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   // A background recovery update may change a different WP's decision target.
   // Keep new requests behind explicit review before enabling their actions.
   const reviewedRequests = useRef<Set<string> | null>(null)
+  const [reviewedExecutionTarget, setReviewedExecutionTarget] = useState<string | null>(null)
   const requested = useRef<{ id: string; target?: Target } | null>(initialRequestId ? { id: initialRequestId } : null)
   const [selectionChanged, setSelectionChanged] = useState(false)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
@@ -503,12 +572,17 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     const pending = visible.some(work => {
       if (executionWP && work.id !== executionWP) return false
       if (initialProposalWP && (work.id !== initialProposalWP || initialProposalTarget !== proposalTarget(work.recoveryRequest))) return false
-      return revisionPending(work.planRevision) || waitingForAgent(work.recoveryRequest, work.stopId)
+      const plan = work.planRevision
+      if (selectedRevision && plan?.revisionDigest !== selectedRevision) return false
+      if (plan?.status === 'ready') return true
+      const current = !snapshot?.phase?.activePlanSHA256 || snapshot.phase.activePlanSHA256 === plan?.newPlanSHA256
+      return (current && (revisionPending(plan) || (plan?.status === 'resumed' && work.state === 'awaiting_acceptance' &&
+        phaseRequestPending(snapshot?.phase, work)))) || waitingForAgent(work.recoveryRequest, work.stopId)
     })
     if (!pending) return
     const timer = window.setTimeout(() => setRevision(value => value + 1), 4000)
     return () => window.clearTimeout(timer)
-  }, [projectId, snapshot, initialProposalWP, initialProposalTarget, executionWP])
+  }, [projectId, snapshot, initialProposalWP, initialProposalTarget, executionWP, selectedRevision])
 
   useEffect(() => {
     const selected = requested.current
@@ -575,8 +649,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     return <ExecutionPlan key={selectedRevision || plan.wp} projectId={projectId} name={projectName || projectId} plan={plan}
       owner={overview.owner} login={overview.actor} revision={selectedRevision} source={source} authorized={authorized} grantExpiry={overview.expires}
       onRefresh={onProjectRefresh} t={t}>
-      {plan.status === 'resumed' && <><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p>
-        <ExecutionEvidence work={work} plan={plan} phase={phase} path={path} t={t} /></>}
+      {plan.status === 'resumed' && <><ExecutionEvidence work={work} plan={plan} phase={phase} overview={overview} projectName={projectName || projectId}
+        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p></>}
     </ExecutionPlan>
   }
   if (projectId && executionWP && snapshot) {
@@ -640,26 +714,28 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       </div>}
       {phase && Object.values(phase.work).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
+        const stoppedGate = work.state === 'awaiting_acceptance' && request && acceptanceStopped(request, snapshot.overview, Date.now())
         const comparison = phase.comparisons?.[work.id]
         const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
         const attempts = work.attempts ?? []
         const checks = checksFor(attempts)
         const current = request && matchingCheck(request, checks)
+        const revisionLink = revisionLinks?.find(link => link.wp === work.id && link.revisionDigest === work.planRevision?.revisionDigest)
         const prior = Object.values(phase.requests ?? {}).filter(r => r.wp === work.id && r.id !== request?.id)
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
-            <span className="break-all text-sm text-cyan-os">{workLabel(work.state, t)}</span></div>
+            <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') : workLabel(work.state, t)}</span></div>
           {(work.state === 'verified' || work.state === 'awaiting_acceptance') && <p className="text-sm text-soft">
-            {work.state === 'awaiting_acceptance'
-              ? t('Contract verified. Awaiting a human decision for this candidate.', '契約検証に合格しました。この候補は人による受入判断を待っています。')
+            {stoppedGate ? t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+              : work.state === 'awaiting_acceptance' ? t('Contract verified. Awaiting a human decision for this candidate.', '契約検証に合格しました。この候補は人による受入判断を待っています。')
               : t('Contract verified. This package finished its required checks.', '契約検証に合格しました。この WP の必須検査は完了しています。')}</p>}
           {work.state === 'accepted' && <p className="text-sm text-green-os">{t('Human acceptance recorded for this candidate.', 'この候補に対する受入判断が記録されています。')}</p>}
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}
-          {projectId && onProjectRefresh && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
+          {projectId && onProjectRefresh && (!work.planRevision?.approvedAt || work.stopId && work.stopId !== work.planRevision.stopId) && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
             owner={snapshot.overview.owner} login={snapshot.overview.actor} canReviewProposal={!!proposalReviews?.includes(work.id)} onRefresh={onProjectRefresh} t={t} />}
-          {projectId && work.recoveryRequest?.proposalDigest && <a className={button + ' justify-self-start'}
+          {projectId && work.recoveryRequest?.proposalDigest && (!work.planRevision?.approvedAt || work.planRevision.requestId !== work.recoveryRequest.id) && <a className={button + ' justify-self-start'}
             href={proposalLink(projectId, work.id, work.recoveryRequest)}>
             {proposalReviews?.includes(work.id) && !work.recoveryRequest.review
               ? t('Review and decide on the proposal', '変更案を確認して判断') : t('View proposal record', '変更案の記録を表示')}</a>}
@@ -670,8 +746,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
                 {record.review ? proposalOutcome(record.review.action, t) : t('View previous proposal', '過去の変更案を表示')}
                 {record.requestedAt && <> · {when(record.requestedAt)}</>}
               </a></li>)}</ul></details>}
-          {projectId && work.planRevision && <a className={button + ' justify-self-start'} href={executionLink(projectId, work.id, work.planRevision.revisionDigest)}>
+          {projectId && work.planRevision && !work.planRevision.approvedAt && <a className={button + ' justify-self-start'} href={executionLink(projectId, work.id, work.planRevision.revisionDigest)}>
             {t('Read the execution plan and status', '再開する実行計画と結果を確認')}</a>}
+          {projectId && revisionLink && revisionLink.status !== 'result' && <a className={button + ' justify-self-start'}
+            href={executionLink(projectId, work.id, revisionLink.revisionDigest)}>{revisionLinkLabel(revisionLink.status, t)}</a>}
           {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
             <dl className="grid gap-3 sm:grid-cols-2">
               <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>
@@ -685,7 +763,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts attempts={attempts} checks={checks} t={t} />
-          {request && (projectId && request.state === 'pending' && !reviewedRequests.current?.has(request.id)
+          {request && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
             ? <div className="grid justify-items-start gap-2 text-sm">
               <p>{t('The candidate for this work has changed.', 'この作業の判断候補が更新されました。')}</p>
               <button type="button" className={button} onClick={() => refresh(request)}>{t('Review the current candidate', '最新の候補を確認')}</button>
@@ -701,7 +779,9 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       {!!phase?.events?.length && <details className={panel}>
         <summary className="cursor-pointer font-medium">{t('Phase history', 'Phase 履歴')} ({phase.events.length})</summary>
         <ol className="mt-3 grid gap-2">{phase.events.map(e => <li key={e.sequence} className="grid gap-1 border-t border-line pt-2 text-sm">
-          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action}</p>
+          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action === 'plan_revision_approved' ? t('Revised execution plan approved', '改訂した実行計画を承認') : e.action}</p>
+          {projectId && e.action === 'plan_revision_approved' && e.wp && e.targetSHA256 && phase.work[e.wp]?.planRevision?.revisionDigest === e.targetSHA256 &&
+            <a data-testid="execution-plan-record" className="justify-self-start text-cyan-os underline" href={executionLink(projectId, e.wp, e.targetSHA256)}>{t('View the approved plan and result', '承認済みの計画と実行記録を見る')}</a>}
           {e.requestId && <p className="break-all text-xs text-soft">{t('Request ID', '要求 ID')} · {e.requestId}
             {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
               ? <> · {proposalOutcome(e.decision, t)}</> : <>{e.decision && e.decision !== 'decline' && <> · {actionName(e.decision, t)}</>}{e.outcome && <> · {e.outcome}</>}</>}

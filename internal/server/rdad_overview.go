@@ -37,6 +37,42 @@ type rdadOverview struct {
 	Gates       []rdadPlannedGate `json:"gates"`
 }
 
+// A delegate's personal decision window does not close the gate for other judges.
+func gateStopReason(plan *rdad.Plan, wp *rdad.Package, work *rdad.Work, req *rdad.GateRequest, now time.Time) string {
+	switch {
+	case plan.Revoked || !now.Before(plan.Expires) || req != nil && (!now.Before(req.Expires) || req.State == "revoked"):
+		return "Decision permission expired or was revoked"
+	case !slices.Contains(plan.Operations, "decide"):
+		return "Decisions are disabled for this phase"
+	case req == nil || !req.MatchesCurrentWork(wp, work):
+		return "Decision target is no longer current"
+	default:
+		return ""
+	}
+}
+
+func plannedGate(plan *rdad.Plan, wp *rdad.Package, view *rdad.State, now time.Time) rdadPlannedGate {
+	gate := rdadPlannedGate{WP: wp.ID, Trigger: "after_verification", Judge: plan.Owner}
+	if view == nil || view.Work[wp.ID] == nil {
+		return gate
+	}
+	work := view.Work[wp.ID]
+	switch work.State {
+	case "awaiting_acceptance":
+		req := view.Requests[work.RequestID]
+		if gateStopReason(plan, wp, work, req, now) != "" {
+			gate.Trigger = "blocked"
+		} else {
+			gate.Trigger, gate.RequestID, gate.Expires = "awaiting_decision", req.ID, &req.Expires
+		}
+	case "accepted", "rejected":
+		gate.Trigger = "completed"
+	case "failed", "blocked", "changes_requested":
+		gate.Trigger = "blocked"
+	}
+	return gate
+}
+
 func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p *rdad.Plan, actor string) (rdadOverview, error) {
 	out := rdadOverview{Actor: actor, Owner: p.Owner, Role: "owner", PlanVersion: p.Version, Expires: p.Expires, Revoked: p.Revoked,
 		Operations: []string{}, Gates: []rdadPlannedGate{}, Budget: rdadBudget{Total: p.Budget, Remaining: p.Budget}}
@@ -75,29 +111,13 @@ func rdadOverviewFor(ctx context.Context, c *rdad.Controller, p *rdad.Plan, acto
 	if err != nil && !errors.Is(err, rdad.ErrNotStarted) {
 		return out, err
 	}
+	now := time.Now()
 	for i := range p.Packages {
 		pkg := &p.Packages[i]
 		if !rdad.HumanGateRequired(p, pkg.ID) || (!isOwner && !permitted[pkg.ID]) {
 			continue
 		}
-		gate := rdadPlannedGate{WP: pkg.ID, Trigger: "after_verification", Judge: p.Owner}
-		if view != nil {
-			work := view.Work[pkg.ID]
-			if work != nil {
-				switch work.State {
-				case "awaiting_acceptance":
-					gate.Trigger = "awaiting_decision"
-				case "accepted", "rejected":
-					gate.Trigger = "completed"
-				case "failed", "blocked", "changes_requested":
-					gate.Trigger = "blocked"
-				}
-				if req := view.Requests[work.RequestID]; req != nil && req.State == "pending" {
-					gate.RequestID, gate.Expires = req.ID, &req.Expires
-				}
-			}
-		}
-		out.Gates = append(out.Gates, gate)
+		out.Gates = append(out.Gates, plannedGate(p, pkg, view, now))
 	}
 	// Delegates see phase-level capacity, while per-package details remain scoped.
 	state, err := c.Snapshot()

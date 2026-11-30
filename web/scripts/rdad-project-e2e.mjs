@@ -111,9 +111,13 @@ function artifactURL(project, req, digest) {
 
 async function readVerifiedArtifact(page, project, req, expectedText) {
   const proof = page.getByTestId('project-detail')
+  assert.equal(await proof.getByTestId('rdad-current-verification').getAttribute('data-manifest-sha256'), req.target.manifestSHA256)
+  return readArtifactPreview(page, proof, project, req, expectedText)
+}
+
+async function readArtifactPreview(page, proof, project, req, expectedText) {
   const artifact = req.target.artifacts.find(item => item.path === 'result.txt')
   assert.ok(artifact)
-  assert.equal(await proof.getByTestId('rdad-current-verification').getAttribute('data-manifest-sha256'), req.target.manifestSHA256)
   const preview = proof.getByTestId('rdad-artifact-preview').filter({ hasText: artifact.path })
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === artifactURL(project, req, artifact.sha256)),
@@ -596,6 +600,12 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   await dispatchStatus.waitFor()
   assert.match(await dispatchStatus.innerText(), /実行担当に依頼済み/)
   assert.doesNotMatch(await panel.innerText(), /配車/)
+  await page.getByTestId('projects-back').click()
+  const live = (await json(api, projectsURL)).projects.find(project => project.id === 'c')
+  assert.deepEqual(live.revisionLinks, [{ wp, revisionDigest: plan.revisionDigest, status: 'dispatched' }])
+  assert.deepEqual(live.revisedPlans, [wp])
+  await card(page, 'c').getByTestId('project-plan-wait').click()
+  await dispatchStatus.waitFor()
   await restartServer(api, 5)
   await signalAgent('c', 'run-native')
   const final = await waitForWork(api, 'c', 'independently verified result from the revised WP', w => w.state === 'awaiting_acceptance' && w.planRevision?.status === 'resumed')
@@ -610,17 +620,77 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   assert.deepEqual((await readdir(join(fixture.revision.exchange, 'jobs'))).filter(f => f.endsWith('.json')), [jobID + '.json'])
   const resumedStatus = panel.locator('[data-status="resumed"]')
   await resumedStatus.waitFor()
-  assert.match(await resumedStatus.innerText(), /作業を再開し、検証結果が届きました/)
+  assert.match(await resumedStatus.innerText(), /成果物の受入判断待ち/)
   await checkLayout(page)
-  await page.getByTestId('projects-back').click()
-  await card(page, 'c').getByTestId('project-decision').click()
-  await readVerifiedArtifact(page, 'c', gate, 'Proposal\n')
+  await verifyResumedDecision(owner, reviewer, actual, gate)
   const other = await json(api, projectURL('d', 'state'))
   assert.deepEqual(other.ledger, otherProject.ledger)
   assert.deepEqual(other.work[wp].attempts, otherProject.work[wp].attempts)
   console.log(JSON.stringify({ viewport, revision: plan.revisionDigest, effectivePlan: actual.newPlanSHA256,
     worker: plan.worker, execution: jobID, candidate: actual.candidateSHA, manifest: actual.manifestSHA256,
     reserve: plan.reserve, spent: final.ledger.spent, remainingReservation: final.ledger.reserved }))
+}
+
+async function verifyResumedDecision(owner, reviewer, plan, gate) {
+  const resultURL = owner.page.url()
+  await owner.page.getByTestId('execution-plan').getByTestId('rdad-approve').waitFor()
+  await readVerifiedArtifact(owner.page, 'c', gate, 'Proposal\n')
+  await owner.page.getByTestId('projects-back').click()
+  const judge = await login('judge')
+  await reviewer.page.goto(origin + '/#projects')
+  const expected = [{ wp, status: 'result', revisionDigest: plan.revisionDigest, requestId: gate.id }]
+  for (const person of [owner, reviewer, judge]) {
+    const project = (await json(person.api, projectsURL)).projects.find(row => row.id === 'c')
+    assert.deepEqual(project.revisionLinks, expected)
+    assert.deepEqual(project.revisedPlans ?? [], [])
+    assert.deepEqual(project.decisions.map(d => d.requestId), person === reviewer ? [] : [gate.id])
+    const row = card(person.page, 'c')
+    await row.getByTestId(person === reviewer ? 'project-plan-result' : 'project-decision').waitFor()
+    assert.equal(await row.getByTestId(person === reviewer ? 'project-decision' : 'project-plan-result').count(), 0)
+    assert.equal(await row.getByTestId('project-plan-wait').count(), 0)
+  }
+  await card(reviewer.page, 'c').getByTestId('project-plan-result').click()
+  const result = reviewer.page.getByTestId('execution-plan')
+  assert.equal(await result.getByTestId('execution-plan-manifest').innerText(), plan.manifestSHA256)
+  await readArtifactPreview(reviewer.page, result, 'c', gate, 'Proposal\n')
+  assert.equal(await result.getByTestId('rdad-approve').count(), 0)
+
+  const decider = width === 390 ? judge : owner
+  if (decider === owner) {
+    await decider.page.goto(resultURL)
+  } else {
+    await card(decider.page, 'c').getByTestId('project-decision').click()
+  }
+  await readVerifiedArtifact(decider.page, 'c', gate, 'Proposal\n')
+  const response = await clickAndRead(decider.page, decider.page.getByTestId('rdad-approve'), projectURL('c', 'decide'))
+  const decided = await response.json()
+  assert.equal(decided.requests[gate.id].decision.actor, decider === judge ? 'judge' : 'owner')
+  assert.equal(decided.requests[gate.id].decision.action, 'approve')
+  assert.equal(decided.work[wp].state, 'accepted')
+  assert.equal(decided.ledger.spent, 1)
+  assert.equal(decided.ledger.reserved, 0)
+  for (const person of [owner, reviewer, judge]) {
+    await person.page.goto(origin + '/#projects')
+    await person.page.reload()
+    const row = card(person.page, 'c')
+    await row.waitFor()
+    const project = (await json(person.api, projectsURL)).projects.find(p => p.id === 'c')
+    assert.equal(project.status, 'complete')
+    assert.deepEqual(project.revisionLinks ?? [], [])
+    assert.deepEqual(project.decisions, [])
+    assert.deepEqual(project.revisedPlans ?? [], [])
+    for (const id of ['project-plan-wait', 'project-plan-result', 'project-decision', 'project-plan-approval', 'project-plan-draft', 'project-plan-blocked']) {
+      assert.equal(await row.getByTestId(id).count(), 0)
+    }
+  }
+  await card(owner.page, 'c').getByTestId('project-open').click()
+  await owner.page.locator('summary').filter({ hasText: 'Phase 履歴' }).click()
+  await owner.page.getByTestId('execution-plan-record').click()
+  const history = owner.page.getByTestId('execution-plan')
+  assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA)
+  assert.equal(await history.getByTestId('execution-plan-manifest').innerText(), gate.target.manifestSHA256)
+  assert.equal(await history.getByTestId('execution-plan-status').innerText(), '成果物は受入済み')
+  assert.match(await history.getByTestId('execution-result-decision').innerText(), new RegExp(decided.requests[gate.id].decision.actor))
 }
 
 async function declineDraftPreparation(owner) {

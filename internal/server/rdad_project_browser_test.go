@@ -113,6 +113,9 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 			role = append(role, "decide")
 		}
 		cfg.Plan.Delegates = []rdad.Delegation{{Actor: "reviewer", WP: recoveryWP, Operations: role, Expires: cfg.Plan.Expires}}
+		if !observe && i == 2 {
+			cfg.Plan.Delegates = append(cfg.Plan.Delegates, rdad.Delegation{Actor: "judge", WP: recoveryWP, Operations: []string{"view", "decide"}, Expires: cfg.Plan.Expires})
+		}
 		if i == 0 {
 			stateA = filepath.Join(cfg.Directory, "controller", "phase.json")
 			cfg.Plan.Delegates = append(cfg.Plan.Delegates, rdad.Delegation{Actor: "reader", WP: recoveryWP, Operations: []string{"view"}, Expires: cfg.Plan.Expires})
@@ -304,7 +307,7 @@ func projectBrowserLogin(t *testing.T, origin, participantActor string) map[stri
 	t.Setenv("GITHUB_OAUTH_USER_URL", provider.URL+"/user")
 	var entries, tickets, codes, tokens sync.Map
 	links := map[string]string{}
-	for _, actor := range []string{"owner", "reviewer", "reader"} {
+	for _, actor := range []string{"owner", "reviewer", "reader", "judge"} {
 		nonce := randomToken() + randomToken()
 		entries.Store(nonce, actor)
 		links[actor] = provider.URL + "/entry/" + nonce

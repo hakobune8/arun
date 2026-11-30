@@ -3,8 +3,8 @@ import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
-import { executionLink, proposalLink, recoveryReason, revisionPending, waitingForAgent } from './recoveryState'
-import type { RecoveryFields } from './recoveryState'
+import { executionLink, proposalLink, recoveryReason, revisionLinkLabel, waitingForAgent } from './recoveryState'
+import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
@@ -16,7 +16,7 @@ type Project = ProjectChoice & RecoveryFields & {
   proposalReviews?: string[]
   preparedPlans?: string[]
   planApprovals?: { wp: string; revisionDigest: string; expires: string }[]
-  revisedPlans?: string[]
+  revisionLinks?: RevisionLink[]
   phase: string
   status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
   completed: number
@@ -56,20 +56,26 @@ function stage(project: Project, t: T) {
   }
 }
 
+function currentPlan(project: Project) {
+  const plan = project.planRevision
+  if (!plan || plan.wp !== project.currentWP || plan.status === 'resumed') return
+  if (!plan.approvedAt || project.revisionLinks?.some(link => link.wp === plan.wp && link.revisionDigest === plan.revisionDigest)) return plan
+}
+
 function nextStep(project: Project, login: string, t: T) {
-  if (project.planRevision && !project.decisions.length) return ''
+  if (currentPlan(project) && !project.decisions.length) return ''
   const actor = project.nextActor || t('the project owner', '案件オーナー')
   switch (project.status) {
     case 'not_started': return project.canStart
       ? t('Open this project to start its phase.', '案件を開いて Phase を開始してください。')
       : t('Waiting for ' + actor + ' to start the phase.', actor + ' が Phase を開始するのを待っています。')
     case 'decision_required':
-      if (!project.decisions.length && project.recoveryRequest?.status === 'proposal') return ''
+      if (!project.decisions.length && project.proposalReviews?.length) return ''
       return project.decisions.length
       ? t('Review the verified change and record your decision.', '検証された変更を確認し、判断を記録してください。')
       : t('Waiting for a decision from ' + actor + '.', actor + ' の判断を待っています。')
     case 'stopped': {
-      if (project.stopId || project.recoveryRequest) return ''
+      if (project.stopId || (project.recoveryRequest && !project.planRevision?.approvedAt)) return ''
       const mine = actor.toLowerCase() === login.toLowerCase()
       const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
       if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこの案件の再開担当です。')
@@ -134,8 +140,14 @@ function ProjectCard({ project, login, onRefresh, t }: {
   const firstPlan = project.planApprovals?.length === 1 && !project.decisions.length && !project.proposalReviews?.length ? project.planApprovals[0] : undefined
   const combined = project.planRevision && project.planRevision.wp === recoveryWP && project.recoveryRequest?.id === project.planRevision.requestId &&
     (!project.stopId || project.stopId === project.planRevision.stopId)
-  const prepared = project.preparedPlans ?? (recoveryWP && project.recoveryRequest?.wp === recoveryWP &&
-    project.recoveryRequest.stopId === project.stopId && project.recoveryRequest.preparation?.status === 'draft' ? [recoveryWP] : [])
+  const links = project.revisionLinks ?? []
+  const visibleLinks = links.filter(link => link.status !== 'result' ||
+    !project.decisions.some(d => d.wp === link.wp && d.requestId === link.requestId))
+  const activePlan = currentPlan(project)
+  const prepared = (project.preparedPlans ?? (recoveryWP && project.recoveryRequest?.wp === recoveryWP &&
+    project.recoveryRequest.stopId === project.stopId && project.recoveryRequest.preparation?.status === 'draft' ? [recoveryWP] : []))
+    .filter(wp => !project.planApprovals?.some(item => item.wp === wp) && !links.some(link => link.wp === wp) &&
+      !(project.planRevision?.wp === wp && project.planRevision.approvedAt))
   return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 className="min-w-0 break-words text-lg font-semibold">
@@ -155,16 +167,17 @@ function ProjectCard({ project, login, onRefresh, t }: {
     </p>}
     {next && <p className="text-sm">{next}</p>}
     {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
-    {project.planRevision && <ExecutionSummary plan={project.planRevision} owner={project.owner || ''} login={login} t={t} />}
-    {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.revisedPlans?.length && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
-    {recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
+    {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
+    {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
+    {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
       wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
       login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
-    {!!project.revisedPlans?.length && <ul className="grid gap-2">{project.revisedPlans.map(wp => <li key={wp}>
-      <a data-testid="project-plan-result" className={primary} href={executionLink(project.id, wp, project.planRevision?.wp === wp ? project.planRevision.revisionDigest : undefined)}>
-        {t('Track the approved execution plan', '承認した実行計画を追跡')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+    {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
+      <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
+        className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
+        {revisionLinkLabel(link.status, t)} · {link.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a></li>)}</ul>}
-    {prepared.some(wp => !project.planApprovals?.some(item => item.wp === wp) && !project.revisedPlans?.includes(wp)) && <ul className="grid gap-2">{prepared.filter(wp => !project.planApprovals?.some(item => item.wp === wp) && !project.revisedPlans?.includes(wp)).map(wp => <li key={wp}>
+    {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
       <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
         {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a></li>)}</ul>}
@@ -175,7 +188,7 @@ function ProjectCard({ project, login, onRefresh, t }: {
     </li>)}</ul>}
     {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
       <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-        {t('Review candidate', '検証済み候補を判断')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review the artifact and decide', '成果物を確認して判断')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a>
     </li>)}</ul>}
   </article>
@@ -210,8 +223,10 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     if (!index) return
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
-    const polling = visible.some(project => project.hasPendingRecovery || revisionPending(project.planRevision) || waitingForAgent(project.recoveryRequest, project.stopId))
-      ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
+    const pending = visible.some(project => project.status !== 'complete' && (
+      project.hasPendingRecovery || currentPlan(project)?.status === 'ready' || !!project.planApprovals?.length ||
+      project.revisionLinks?.some(link => link.status !== 'blocked') || waitingForAgent(project.recoveryRequest, project.stopId)))
+    const polling = pending ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
     const deadlines = visible.flatMap(project => [...project.decisions, ...(project.planApprovals ?? [])].map(decision => Date.parse(decision.expires)))
     const next = Math.min(...deadlines.filter(time => time > now))
     const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
@@ -246,7 +261,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
           href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {item.wp}</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }
