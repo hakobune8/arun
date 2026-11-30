@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 )
@@ -103,8 +102,20 @@ func TestBetaServerCutover(t *testing.T) {
 			t.Setenv("ARUN_RDAD_PROJECTS", mode.catalog)
 			for i := 0; i < 2; i++ {
 				checkBetaStartup(t, mode.name)
-				if after := snapshotLegacyHome(t, legacy); !reflect.DeepEqual(before, after) {
-					t.Fatalf("legacy files or execution history changed on startup %d", i+1)
+				after := snapshotLegacyHome(t, legacy)
+				for path, want := range before {
+					got, ok := after[path]
+					if !ok {
+						t.Errorf("startup %d removed %s", i+1, path)
+					} else if got != want {
+						t.Errorf("startup %d changed %s: mode %v -> %v, mtime %v -> %v, SHA256 %x -> %x",
+							i+1, path, want.mode, got.mode, want.modified, got.modified, want.digest, got.digest)
+					}
+				}
+				for path := range after {
+					if _, ok := before[path]; !ok {
+						t.Errorf("startup %d created %s", i+1, path)
+					}
 				}
 			}
 		})
