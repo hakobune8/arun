@@ -1,10 +1,15 @@
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
+VERSION ?= 2.0.0-beta.2
+BETA_ARCH ?= $(shell go env GOARCH)
+BETA_DIST ?= dist
 LDFLAGS := -ldflags "-X github.com/hakobune8/arun/internal/cli.Version=$(VERSION)"
 BINARY := arun
 
-.PHONY: build test lint clean cover install run vet all web-build web-lint web-smoke live-validate live-orchestrate
+.PHONY: beta-package build test lint clean cover install run vet all web-build web-lint web-smoke live-validate live-orchestrate
 
 all: lint build test
+
+beta-package:
+	python3 scripts/package-beta.py --version "$(VERSION)" --arch "$(BETA_ARCH)" --output "$(BETA_DIST)"
 
 build:
 	$(MAKE) web-build

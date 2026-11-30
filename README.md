@@ -9,6 +9,16 @@
 
 **A Go runtime for autonomous coding agents.**
 
+## ARUN 2.0 Beta on Linux
+
+Install the Beta package in a fresh environment, register two projects, and start a Phase from the Web UI. [Linux/Web installation guide](docs/arun-2.0-install.md)
+
+ARUN 1.x intake and routine maintenance will end on the day ARUN 2.0 becomes generally available. The calendar date is pending. [Draft end-of-support notice](docs/arun-1.x-end-of-support.md) · [2.0 design and Pilot history](docs/arun-2.0.md)
+
+## ARUN 1.x
+
+The commands, Orchestrate Web UI, Helm examples and reference material below cover the released 1.x runtime. Use the matching 1.x checkout for its configuration files. [1.x source and instructions](https://github.com/hakobune8/arun/tree/v1.6.0)
+
 > Define agents. Run agents. Scale agents.
 
 *Write Agents by defining them, not by implementing them.*
@@ -209,6 +219,13 @@ pr_body.md        # Pull request body draft
 
 ## Documentation
 
+### ARUN 2.0 development
+
+- [2.0 specification and Pilot status](docs/arun-2.0.md)
+- [2.0 validation environments and checks](docs/arun-2.0-validation.md)
+
+### ARUN 1.x runtime and operations
+
 - [Quick Start](docs/quickstart.md) — Get up and running in 5 minutes
 - [Deployment](docs/deployment.md) — Kubernetes deployment via Helm
 - [Product Rename and Repository Transfer Plan](docs/product-rename-migration-plan.md) — v1.5.0 transfer scope, rename risks, compatibility, and staged migration
@@ -270,6 +287,9 @@ publish a new immutable chart release.
   implementation-heavy scrum hardening, and changes since v1.4.0.
 
 ## Roadmap
+
+The milestones below track the 1.x runtime. The ARUN 2.0 phase criteria
+are recorded in [RFC-458-r1, §15](docs/arun-2.0-rfc.md).
 
 ### Near Term
 - [x] Repository transfer and ARUN rename foundation.

@@ -1,6 +1,7 @@
 # API Reference
 
-ARUN Web UI provides a minimal REST API for querying run history and search results.
+This reference covers the ARUN 1.x Web UI API, including run history and search.
+For ARUN 2.0 phase configuration and Web approvals, see the [local RDAD guide](arun-2.0-local.md).
 
 ## Base URL
 

@@ -15,8 +15,21 @@
 // Package main is the entry point for the ARUN CLI application.
 package main
 
-import "github.com/hakobune8/arun/internal/cli"
+import (
+	"fmt"
+	"os"
+
+	"github.com/hakobune8/arun/internal/cli"
+	"github.com/hakobune8/arun/internal/rdad/native"
+)
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == native.WorkerArg {
+		if err := native.MainWorker(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	cli.Execute()
 }
