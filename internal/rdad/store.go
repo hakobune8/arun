@@ -25,6 +25,20 @@ var (
 	sha256Text    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+// TryCatalogWriter holds the serving process's writer lease for a protected
+// project registry. Keep the lock file in place across shutdown and restart.
+func TryCatalogWriter(registry string) (*os.File, error) {
+	path := filepath.Join(registry, "catalog.lock")
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: catalog.lock must be a regular file in the registry", ErrInvalid)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return lockWriter(path)
+}
+
 func fingerprint(value any) (string, error) {
 	b, err := json.Marshal(value)
 	if err != nil {

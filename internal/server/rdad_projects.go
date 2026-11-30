@@ -161,7 +161,7 @@ func (s *Server) readPhaseConfig() (rdadConfig, error) {
 }
 
 func (s *Server) phaseServer(binding *projectRegistration) *Server {
-	return &Server{rdadPath: binding.Config, projectBinding: binding, rdadContext: s.rdadContext, auth: s.auth}
+	return &Server{rdadPath: binding.Config, projectBinding: binding, rdadContext: s.rdadContext, recoveryWorkers: s.recoveryWorkers, auth: s.auth}
 }
 
 func (s *Server) runProject(binding *projectRegistration) error {

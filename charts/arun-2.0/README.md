@@ -17,15 +17,17 @@ tlsSecret: arun-web-tls
 
 ## 運用者が用意するもの
 
-- **永続領域。** 検証対象 namespace 内に、`ReadWriteOncePod` 対応 CSI ドライバーで扱う専用の Bound PVC を用意する。運用者は対象 context・namespace と環境別 values の claim 名を照合し、配備直前に以下を実行する。不在・不一致・取得失敗で配備を止める。実サーバー上での Helm の参照も、取得した不適合な claim を拒否する。オフラインの render にはクラスタ情報がない。Pod には Kubernetes API トークンを配布しない。
+- **永続領域。** 検証対象 namespace に Bound の専用 PVC を用意する。`ReadWriteOncePod`、または同じ実体のレジストリをマウントし OS の排他ロックを共有できる `ReadWriteOnce` を使う。Controller は稼働中このロックを保持し、競合する起動は復旧・受付の前に止める。対象ストレージで2プロセスの競合と再起動後の引継ぎを試す。元の writer が停止したことを確認してから別の領域へ復元する。運用者は配備直前に context・namespace と claim 名を照合し、以下が失敗する場合は配備を保留する。Pod には Kubernetes API トークンを配布しない。
+
+`WaitForFirstConsumer` の StorageClass では、先に次項の準備用 Pod で claim をマウントして初期配置を済ませる。準備用 Pod の終了後、control plane への引渡し時に Bound を確認する。
 
 ```sh
 kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o json |
   ruby -rjson -e '
     claim = JSON.parse(STDIN.read)
     spec = claim.fetch("spec")
-    abort "Bound ReadWriteOncePod claim required" unless
-      claim.dig("status", "phase") == "Bound" && spec["accessModes"] == ["ReadWriteOncePod"]
+    abort "Bound single-writer claim required" unless
+      claim.dig("status", "phase") == "Bound" && [["ReadWriteOncePod"], ["ReadWriteOnce"]].include?(spec["accessModes"])
     puts spec.fetch("volumeName")
   '
 ```
@@ -40,3 +42,15 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o 
 - **Web 入口。** クライアントからアプリまで TLS と公開 Host が届く信頼済みの経路を選ぶ。Service の 443 は Pod の HTTPS 8443 に接続する。公開ホスト・ポートを変換する入口では、ブラウザの Host が保たれることを事前に確認する。起動時にカタログを検査し、Pod の readiness は HTTPS の `/api/health` を確認する。実環境ではさらにログイン、同一 origin の案件操作、別 origin の拒否、再起動後の状態を照合する。
 
 配備用の署名済みパッケージには元の commit と対象イメージが記録される。運用者は対象環境の許可、パッケージの SHA-256、イメージ digest を照合し、同じ版の `.tgz` と `.prov` を用意する。対象環境が配布者とは別の経路で用意した、許可署名者だけを含む公開鍵リングを使う。導入は `helm install ... --verify --keyring "$ARUN_TRUSTED_KEYRING"`、更新は `helm upgrade ... --verify --keyring "$ARUN_TRUSTED_KEYRING"` で実物を検証する。署名済み chart が指定するイメージは values で変更できない。PVC の準備・保持・復元は環境の運用者が管理する。
+
+配備前に、承認記録から `CHART_SHA256`、`EXPECTED_COMMIT`、`EXPECTED_IMAGE`（リポジトリ名と `@sha256:…`）を取得する。次の照合がすべて成功した同じファイルを使う。注記の欠落も照合失敗として扱う。
+
+```sh
+helm verify "$CHART_PACKAGE" --keyring "$ARUN_TRUSTED_KEYRING" &&
+  ruby -rdigest -e 'abort "chart checksum mismatch" unless Digest::SHA256.file(ARGV.fetch(0)).hexdigest == ENV.fetch("CHART_SHA256")' "$CHART_PACKAGE" &&
+  helm show chart "$CHART_PACKAGE" | ruby -ryaml -e '
+    a = YAML.safe_load(STDIN.read).fetch("annotations")
+    abort "unexpected commit" unless a.fetch("arun.hakobune8.github.io/source-commit") == ENV.fetch("EXPECTED_COMMIT")
+    abort "unexpected image" unless a.fetch("arun.hakobune8.github.io/image") == ENV.fetch("EXPECTED_IMAGE")
+  '
+```

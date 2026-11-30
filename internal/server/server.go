@@ -48,6 +48,7 @@ import (
 	"github.com/hakobune8/arun/internal/memory"
 	"github.com/hakobune8/arun/internal/orchestrator"
 	"github.com/hakobune8/arun/internal/profile"
+	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/runtime"
 	"github.com/hakobune8/arun/internal/safety"
 	"github.com/hakobune8/arun/internal/sandbox"
@@ -78,6 +79,7 @@ type Server struct {
 	projectDrivers   map[string]bool
 	rdadCancel       context.CancelFunc
 	rdadContext      context.Context
+	recoveryWorkers  *sync.WaitGroup
 	port             int
 	server           *http.Server
 	search           *search.Service
@@ -149,6 +151,19 @@ func (s *Server) Start() error {
 		return err
 	}
 	if s.projects != nil {
+		lease, err := rdad.TryCatalogWriter(s.projects.Directory)
+		if err != nil {
+			return fmt.Errorf("acquire project catalog writer lease: %w", err)
+		}
+		defer lease.Close()
+		s.recoveryWorkers = new(sync.WaitGroup)
+		defer func() {
+			s.rdadCancel()
+			// Serving can return while an admitted request is still working or
+			// starting a project driver. Drain requests before joining drivers.
+			_ = s.server.Shutdown(context.Background())
+			s.recoveryWorkers.Wait()
+		}()
 		s.recoverRegisteredProjects()
 	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {

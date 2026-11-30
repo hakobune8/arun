@@ -6,8 +6,9 @@
 {{- end -}}
 {{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Values.existingClaim -}}
 {{- if $claim -}}
-  {{- if or (ne $claim.status.phase "Bound") (not (deepEqual $claim.spec.accessModes (list "ReadWriteOncePod"))) -}}
-    {{- fail "ARUN requires a Bound ReadWriteOncePod PVC" -}}
+  {{- $modes := $claim.spec.accessModes -}}
+  {{- if or (ne $claim.status.phase "Bound") (not (or (deepEqual $modes (list "ReadWriteOncePod")) (deepEqual $modes (list "ReadWriteOnce")))) -}}
+    {{- fail "ARUN requires a Bound ReadWriteOncePod or ReadWriteOnce PVC" -}}
   {{- end -}}
 {{- end -}}
 apiVersion: apps/v1

@@ -596,7 +596,13 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.recoveryWorkers != nil {
+		s.recoveryWorkers.Add(1)
+	}
 	go func() {
+		if s.recoveryWorkers != nil {
+			defer s.recoveryWorkers.Done()
+		}
 		_, err := c.Snapshot()
 		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
 			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
