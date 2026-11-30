@@ -13,6 +13,7 @@ type Project = ProjectChoice & RecoveryFields & {
   owner?: string
   hasPendingRecovery?: boolean
   proposalReviews?: string[]
+  preparedPlans?: string[]
   phase: string
   status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
   completed: number
@@ -38,7 +39,7 @@ function projectRoute(hash: string) {
   const [path, query] = hash.split('?')
   const match = /^#projects\/([^/]+)$/.exec(path)
   const params = new URLSearchParams(query)
-  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined }
+  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft' }
 }
 
 function stage(project: Project, t: T) {
@@ -126,6 +127,8 @@ function ProjectCard({ project, login, onRefresh, t }: {
 }) {
   const next = nextStep(project, login, t)
   const recoveryWP = project.currentWP || project.recoveryRequest?.wp
+  const prepared = project.preparedPlans ?? (recoveryWP && project.recoveryRequest?.wp === recoveryWP &&
+    project.recoveryRequest.stopId === project.stopId && project.recoveryRequest.preparation?.status === 'draft' ? [recoveryWP] : [])
   return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 className="min-w-0 break-words text-lg font-semibold">
@@ -143,7 +146,11 @@ function ProjectCard({ project, login, onRefresh, t }: {
     {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
     {recoveryWP && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
       wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
-      login={login} canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
+      login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
+    {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
+      <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
+        {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      </a></li>)}</ul>}
     {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
       <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
         {t('Review and decide on the proposal', '変更案を確認して判断')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
@@ -186,7 +193,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     if (!index) return
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
-    const polling = visible.some(project => project.hasPendingRecovery || waitingForAgent(project.recoveryRequest))
+    const polling = visible.some(project => project.hasPendingRecovery || waitingForAgent(project.recoveryRequest, project.stopId))
       ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
     const deadlines = visible.flatMap(project => project.decisions.map(decision => Date.parse(decision.expires)))
     const next = Math.min(...deadlines.filter(time => time > now))
@@ -214,7 +221,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} proposalReviews={project.proposalReviews} canStart={project.canStart}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }

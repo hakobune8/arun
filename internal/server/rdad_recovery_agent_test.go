@@ -116,3 +116,44 @@ func TestRecoveryExchangeRejectsRedirectedDirectory(t *testing.T) {
 		t.Fatal("accepted redirected exchange")
 	}
 }
+
+func TestSignedDraftResultIsBoundToPlanningJob(t *testing.T) {
+	key, private, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := rdad.RecoveryJob{ID: "prepare-" + strings.Repeat("a", 64), Agent: "planner", AgentKey: hex.EncodeToString(key),
+		Purpose: "prepare_plan", RequestedAt: time.Now().UTC(), ParentRequestID: "recovery-" + strings.Repeat("b", 64), ProposalDigest: strings.Repeat("c", 64)}
+	draft := &rdad.RecoveryPlanDraft{Before: "uninstalled", After: "registered Native", Rationale: "current engine unavailable", NextAction: "Review the revised plan."}
+	for _, tc := range []struct {
+		name, purpose, outcome string
+		draft                  *rdad.RecoveryPlanDraft
+		want                   bool
+	}{
+		{"draft", "prepare_plan", "draft", draft, true},
+		{"blocked", "prepare_plan", "blocked", nil, true},
+		{"planning cannot reopen build", "prepare_plan", "recheck", nil, false},
+		{"blocked with draft", "prepare_plan", "blocked", draft, false},
+		{"incomplete draft", "prepare_plan", "draft", &rdad.RecoveryPlanDraft{After: "Native"}, false},
+		{"original job cannot return draft", "", "draft", draft, false},
+		{"original proposal cannot include a draft", "", "proposal", draft, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := rdadtest.PrivateTempDir(t)
+			job.Purpose = tc.purpose
+			msg := recoveryAgentMessage{Kind: "result", RequestDigest: job.Digest(), At: time.Now().UTC(), Agent: job.Agent, Outcome: tc.outcome, Detail: "Stopped engine", Draft: tc.draft}
+			publishBrowserAgentMessage(t, dir, job.ID, private, &msg)
+			got, err := signedRecoveryMessage(dir, "result", &job)
+			if (err == nil) != tc.want {
+				t.Fatalf("unexpected result: %+v, %v", got, err)
+			}
+			if tc.want {
+				another := job
+				another.ProposalDigest = strings.Repeat("d", 64)
+				if _, err := signedRecoveryMessage(dir, "result", &another); err == nil {
+					t.Fatal("accepted response for another proposal")
+				}
+			}
+		})
+	}
+}

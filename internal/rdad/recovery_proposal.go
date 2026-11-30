@@ -56,7 +56,7 @@ func (r *RecoveryRequest) restoreProposal(st *State) bool {
 		}
 	}
 	if detail == "" {
-		return r.Status != "proposal" && r.ProposalDigest == "" && r.Review == nil
+		return r.Preparation == nil && r.Status != "proposal" && r.ProposalDigest == "" && r.Review == nil
 	}
 	if (r.Status != "proposal" && r.Status != "stale") || r.Result == nil || (r.Outcome == "proposal" && detail != r.Result.Detail) {
 		return false
@@ -69,6 +69,9 @@ func (r *RecoveryRequest) restoreProposal(st *State) bool {
 		return false
 	}
 	review := r.Review
+	if !r.validPreparation() {
+		return false
+	}
 	return review == nil || review.ProposalDigest == digest && strings.EqualFold(review.Actor, r.Actor) && !review.At.Before(r.RequestedAt) && review.Reason == strings.TrimSpace(review.Reason) && proposalReviewInput(review.Action, review.Reason)
 }
 
@@ -113,6 +116,12 @@ func (c *Controller) DecideRecoveryProposal(ctx context.Context, actor, wp, stop
 	}
 	if r.Review != nil {
 		if r.Review.Action == action && r.Review.Reason == reason && strings.EqualFold(r.Review.Actor, actor) {
+			if r.PreparationPending() && r.Preparation == nil {
+				c.createPreparation(st, r)
+				if err := c.save(st); err != nil {
+					return nil, err
+				}
+			}
 			return r, nil
 		}
 		return nil, ErrConflict
@@ -127,6 +136,9 @@ func (c *Controller) DecideRecoveryProposal(ctx context.Context, actor, wp, stop
 	st.recoveryEvent(r, actor, "proposal_reviewed", reason)
 	event := &st.Events[len(st.Events)-1]
 	event.TargetSHA256, event.Decision, event.Outcome = proposalDigest, action, "recorded"
+	if action == "approve" {
+		c.createPreparation(st, r)
+	}
 	if err := c.save(st); err != nil {
 		return nil, err
 	}

@@ -235,3 +235,31 @@ func TestProjectSummarySurfacesAllCurrentOwnerProposals(t *testing.T) {
 		t.Fatalf("completed project history: %+v", done)
 	}
 }
+
+func TestProjectSummaryTracksPlanPreparationAcrossVisibleWork(t *testing.T) {
+	now := time.Now()
+	plan := rdad.Plan{Owner: "owner", Expires: now.Add(time.Hour), Packages: []rdad.Package{{ID: "A"}, {ID: "B"}}}
+	state := &rdad.State{Work: map[string]*rdad.Work{}}
+	for i := range plan.Packages {
+		id := plan.Packages[i].ID
+		state.Work[id] = &rdad.Work{ID: id, State: "blocked", StopID: "stop-" + id, RecoveryRequest: &rdad.RecoveryRequest{
+			RecoveryJob: rdad.RecoveryJob{WP: id, StopID: "stop-" + id, Agent: "worker"}, Status: "proposal", Review: &rdad.RecoveryProposalReview{Action: "approve"},
+		}}
+	}
+	summary := func() projectProgress {
+		var row projectProgress
+		row.summarize(state, &plan, &authUser{Login: "owner", ExpiresAt: plan.Expires})
+		return row
+	}
+	if row := summary(); !row.HasPendingRecovery || row.NextActor != "worker" || len(row.ProposalReviews) != 0 {
+		t.Fatalf("existing approval awaiting draft assignment: %+v", row)
+	}
+	state.Work["B"].RecoveryRequest.Preparation = &rdad.RecoveryPreparation{Status: "draft"}
+	if row := summary(); !row.HasPendingRecovery || row.NextActor != "owner" || row.CurrentWP != "B" || strings.Join(row.PreparedPlans, ",") != "B" || len(row.Decisions) != 0 {
+		t.Fatalf("draft review across WPs: %+v", row)
+	}
+	state.Work["B"].StopID = "different"
+	if row := summary(); len(row.PreparedPlans) != 0 {
+		t.Fatalf("superseded draft remains current: %+v", row)
+	}
+}

@@ -425,9 +425,9 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
-  initialProposalWP?: string; initialProposalTarget?: string; proposalReviews?: string[]
+  initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; proposalReviews?: string[]
   myDecisions?: { requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
 }) {
@@ -456,9 +456,9 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       if (controller.signal.aborted) return
       if (projectId && initialProposalWP && !initialProposalTarget) {
         const proposal = phase?.work[initialProposalWP]?.recoveryRequest
-        if (proposal?.projectId === projectId && proposal.wp === initialProposalWP && proposalTarget(proposal)) {
+        if (proposal?.projectId === projectId && proposal.wp === initialProposalWP && proposalTarget(proposal) && (!draftOnly || proposal.review?.action === 'approve')) {
           // Keep reloads and conflict responses on the exact recommendation first displayed.
-          window.location.replace(proposalLink(projectId, initialProposalWP, proposal))
+          window.location.replace(proposalLink(projectId, initialProposalWP, proposal, draftOnly))
           return
         }
       }
@@ -471,13 +471,18 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       if (!controller.signal.aborted) { setSnapshot(null); setFailure({ error: err }) }
     })
     return () => controller.abort()
-  }, [revision, path, projectId, initialProposalWP, initialProposalTarget])
+  }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly])
 
   useEffect(() => {
-    if (!projectId || !Object.values(snapshot?.phase?.work ?? {}).some(work => waitingForAgent(work.recoveryRequest))) return
+    if (!projectId) return
+    const visible = Object.values(snapshot?.phase?.work ?? {})
+    const pending = visible.some(work => (!initialProposalWP ||
+      (work.id === initialProposalWP && initialProposalTarget === proposalTarget(work.recoveryRequest))) &&
+      waitingForAgent(work.recoveryRequest, work.stopId))
+    if (!pending) return
     const timer = window.setTimeout(() => setRevision(value => value + 1), 4000)
     return () => window.clearTimeout(timer)
-  }, [projectId, snapshot])
+  }, [projectId, snapshot, initialProposalWP, initialProposalTarget])
 
   useEffect(() => {
     const selected = requested.current
@@ -535,7 +540,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     const current = work?.recoveryRequest
     const selected = [current, ...(work?.recoveryHistory ?? [])].find(request => request &&
       request.projectId === projectId && request.wp === initialProposalWP && !!initialProposalTarget &&
-      proposalTarget(request) === initialProposalTarget)
+      proposalTarget(request) === initialProposalTarget && (!draftOnly || request.review?.action === 'approve'))
     const overview = snapshot.overview
     const mine = !!overview.owner && overview.actor.toLowerCase() === overview.owner.toLowerCase()
     const actionable = current && current.wp === initialProposalWP && current.projectId === projectId &&
@@ -546,7 +551,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
         {t('View project work', '案件の作業を表示')}</a>
       {selected ? <ProposalReviewPanel key={initialProposalTarget} projectId={projectId} projectName={projectName || projectId}
-        request={selected} phase={phase?.phase || ''} login={overview.actor} canReview={!!actionable && selected === current}
+        request={selected} phase={phase?.phase || ''} login={overview.actor} owner={overview.owner}
+        currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
         expires={overview.expires} onRefresh={onProjectRefresh} t={t} />
         : <p role="status" className="text-sm">{t('The selected proposal is no longer available. Check the project’s current work.',
           '選んだ変更案を取得できません。案件の現在の作業を確認してください。')}</p>}

@@ -32,6 +32,7 @@ type projectProgress struct {
 	Completed          int                   `json:"completed"`
 	Decisions          []projectDecision     `json:"decisions"`
 	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
+	PreparedPlans      []string              `json:"preparedPlans,omitempty"`
 	ProposalReviews    []string              `json:"proposalReviews,omitempty"`
 	CanStart           bool                  `json:"canStart"`
 	StopID             string                `json:"stopId,omitempty"`
@@ -124,7 +125,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			if latestRecovery == nil || r.RequestedAt.After(latestRecovery.RequestedAt) {
 				latestRecovery = r
 			}
-			if r.Pending() {
+			if r.Pending() || r.PreparationPending() {
 				row.HasPendingRecovery = true
 			}
 		}
@@ -167,6 +168,15 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			case "rechecking":
 				actor = "ARUN"
 			case "proposal":
+				if r.PreparationPending() && (r.Preparation == nil || r.Preparation.Status != "undelivered") {
+					actor = r.Agent
+				}
+				if r.Preparation != nil && r.Preparation.Status == "draft" && !p.Revoked && time.Now().Before(p.Expires) {
+					row.PreparedPlans = append(row.PreparedPlans, wp.ID)
+					if strings.EqualFold(user.Login, p.Owner) {
+						rank = 3
+					}
+				}
 				if r.Review == nil && !p.Revoked && time.Now().Before(p.Expires) {
 					status = "decision_required"
 					if strings.EqualFold(user.Login, p.Owner) {

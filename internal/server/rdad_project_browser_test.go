@@ -64,7 +64,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 	if err := os.Mkdir(catalog.Directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"Project A", "Project B", "Proposal", "Restorable", "No recovery agent", "Owner decision"}
+	names := []string{"Project A", "Project B", "Proposal", "Restorable", "No recovery agent", "Owner decision", "Declined proposal"}
 	if observe {
 		names = []string{"朝市", "並木", "川岸", "港町"}
 		if width == 390 {
@@ -114,14 +114,14 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 				browserBuildMailbox(t, &cfg, grantPath, true)
 			}
 		}
-		if i == 2 || i == 4 {
+		if i == 2 || i == 4 || i == 6 {
 			wp.Capabilities = []string{"engine:uninstalled"}
 		}
 		if i == 3 {
 			browserBuildMailbox(t, &cfg, grantPath, false)
 			startBrowserBuildWorker(t, &cfg, grantPath)
 		}
-		if i == 2 || i == 3 {
+		if i == 2 || i == 3 || i == 6 {
 			outcome := "proposal"
 			if i == 3 {
 				outcome = "recheck"

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import PlanPreparation from './PlanPreparation'
 import { ApiError, read } from './rdadApi'
 import type { T } from './rdadApi'
 import { proposalOutcome, recoveryReason } from './recoveryState'
@@ -15,9 +16,9 @@ export function ReviewRecord({ review, t }: { review: ProposalReview; t: T }) {
   </div>
 }
 
-export default function ProposalReviewPanel({ projectId, projectName, request, phase, login, canReview, expires, onRefresh, t }: {
+export default function ProposalReviewPanel({ projectId, projectName, request, phase, login, owner, currentStop, canReview, expires, onRefresh, t }: {
   projectId: string; projectName: string; request: RecoveryRequest; phase: string; login: string
-  canReview: boolean; expires: string; onRefresh: (message: string) => void; t: T
+  owner: string; currentStop: boolean; canReview: boolean; expires: string; onRefresh: (message: string) => void; t: T
 }) {
   const [reason, setReason] = useState('')
   const [sending, setSending] = useState(false)
@@ -81,8 +82,11 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
   }
 
   return <section ref={panel} id={'work-recovery-' + request.wp} tabIndex={-1} data-testid="proposal-decision" className="grid min-w-0 gap-4 rounded-os border border-amber-os/50 bg-panel p-4">
-    <div><h2 className="text-xl font-semibold">{t('Review the plan change', '変更案の判断')}</h2>
+    <div><h2 className="text-xl font-semibold">{review ? t('Plan proposal record', '変更案の判断記録') : t('Review the plan change', '変更案の判断')}</h2>
       <p className="mt-1 break-words text-sm">{projectName} · {phase} · {request.wp}</p></div>
+    {review && <><ReviewRecord review={review} t={t} />
+      {review.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={currentStop} t={t} />}</>
+    }
     <div className="grid gap-1">
       <h3 className="font-semibold">{t('Why the current plan stopped', '元の計画の停止理由')}</h3>
       <p className="whitespace-pre-wrap break-words text-sm">{request.reason ? recoveryReason(request.reason, t) : t('No stop reason recorded.', '停止理由の記録はありません。')}</p>
@@ -104,12 +108,9 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
           <div key={label}><dt className="inline">{label} · </dt><dd className="inline"><code>{value}</code></dd></div>)}
       </dl>
     </details>
-    {review ? <><ReviewRecord review={review} t={t} /><p className="text-sm">{review.action === 'approve'
-      ? t('The owner prepares a revised plan and authorizes its execution scope separately.', '案件オーナーが改訂計画を用意し、実行範囲を別途承認する段階です。')
-      : t('The owner recorded a decision to decline this proposal.', '案件オーナーがこの変更案を見送りました。')}</p></>
-    : eligible ? <div className="grid gap-3 border-t border-line pt-3">
-      <p className="text-sm">{t('Approval records your agreement with this proposal. Starting work requires a separately authorized revised plan. Declining records your reason and leaves the work stopped.',
-        '承認すると、この変更方針への合意を記録します。作業を始めるには、改訂計画の実行範囲を別途承認します。見送る場合は理由を記録し、作業は停止のままです。')}</p>
+    {!review && (eligible ? <div className="grid gap-3 border-t border-line pt-3">
+      <p className="text-sm">{t('Approval automatically requests a draft for this work from the same authorized recovery agent. The owner reviews the returned draft. Execution requires separate plan approval. Declining records your reason.',
+        '承認すると、同じ復旧エージェントにこの作業の改訂案の下書き作成を自動で依頼します。届いた下書きはオーナーが確認します。実行には改訂計画の別途承認が必要です。見送る場合は理由を記録します。')}</p>
       <label className="grid gap-1 text-sm">{t('Reason (optional to approve, required to decline)', '変更案の判断理由（承認は任意、見送りは必須）')}
         <textarea data-testid="proposal-decision-reason" rows={2} maxLength={2048} value={reason} disabled={sending}
           onChange={event => setReason(event.target.value)} className="min-w-0 resize-y rounded-os border border-line bg-void px-3 py-2 focus:border-cyan-os" /></label>
@@ -120,7 +121,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
         <button type="button" data-testid="proposal-decline" disabled={sending || tooLong || !trimmed} onClick={() => void submit('decline')}
           className={button + ' border-line'}>{t('Decline proposal', '見送り')}</button>
       </div>
-    </div> : !locked && <p className="text-sm text-soft">{t('This proposal is available to read. Check the current project and owner permissions to make a decision.', '変更案を閲覧できます。判断するには、現在の案件とオーナー権限を確認してください。')}</p>}
+    </div> : !locked && <p className="text-sm text-soft">{t('This proposal is available to read. Check the current project and owner permissions to make a decision.', '変更案を閲覧できます。判断するには、現在の案件とオーナー権限を確認してください。')}</p>)}
     {error && <div role="alert" className="text-sm text-amber-os">{error} <button type="button" className="underline" onClick={() => onRefresh('')}>{t('Refresh record', '記録を再取得')}</button></div>}
   </section>
 }

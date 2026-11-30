@@ -453,6 +453,15 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 	if err != nil {
 		return nil, err
 	}
+	// A saved approval authorizes preparation even if it predates this format.
+	// Materialize the intent under the writer; only the background driver delivers it.
+	for id, w := range st.Work {
+		r := w.RecoveryRequest
+		if r.PreparationPending() && r.Preparation == nil && p.actorAllowed(actor, id, "view", now) {
+			c.restorePreparation(st, r, c.preparationTarget(st, w, r, &p, now))
+			changed = true
+		}
+	}
 	if changed {
 		if err := c.save(st); err != nil {
 			return nil, err

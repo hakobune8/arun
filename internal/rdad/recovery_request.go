@@ -34,6 +34,12 @@ type RecoveryJob struct {
 	CandidateSHA   string    `json:"candidateSHA,omitempty"`
 	ManifestSHA256 string    `json:"manifestSHA256,omitempty"`
 	RequestedAt    time.Time `json:"requestedAt"`
+	// Preparation-only fields are omitted from original jobs to preserve their digest.
+	Purpose         string                  `json:"purpose,omitempty"`
+	ParentRequestID string                  `json:"parentRequestId,omitempty"`
+	ProposalDigest  string                  `json:"proposalDigest,omitempty"`
+	ProposalDetail  string                  `json:"proposalDetail,omitempty"`
+	Review          *RecoveryProposalReview `json:"review,omitempty"`
 }
 
 // Digest binds a receipt and outcome to the immutable delivery.
@@ -44,16 +50,18 @@ func (job *RecoveryJob) Digest() string {
 
 // RecoveryObservation is authenticated by the registered transport before it reaches the controller.
 type RecoveryObservation struct {
-	RequestDigest string    `json:"requestDigest"`
-	Agent         string    `json:"agent"`
-	ReceivedAt    time.Time `json:"receivedAt"`
-	Outcome       string    `json:"outcome,omitempty"`
-	Detail        string    `json:"detail,omitempty"`
+	Draft         *RecoveryPlanDraft `json:"draft,omitempty"`
+	RequestDigest string             `json:"requestDigest"`
+	Agent         string             `json:"agent"`
+	ReceivedAt    time.Time          `json:"receivedAt"`
+	Outcome       string             `json:"outcome,omitempty"`
+	Detail        string             `json:"detail,omitempty"`
 }
 
 // RecoveryRequest preserves the owner's request and the worker's observation across restarts.
 type RecoveryRequest struct {
 	RecoveryJob
+	Preparation    *RecoveryPreparation    `json:"preparation,omitempty"`
 	ProposalDigest string                  `json:"proposalDigest,omitempty"`
 	ProposalDetail string                  `json:"proposalDetail,omitempty"`
 	Review         *RecoveryProposalReview `json:"review,omitempty"`
@@ -173,6 +181,7 @@ func (c *Controller) RequestRecovery(ctx context.Context, actor, wpID, stopID st
 		req.Status, req.Detail = "undelivered", "No recovery agent is registered for this project"
 	}
 	if previous := w.RecoveryRequest; previous != nil {
+		st.stalePreparation(previous)
 		if previous.Pending() {
 			previous.Status, previous.Detail = "stale", "The original stop is no longer current"
 			st.recoveryEvent(previous, "controller", "stale", previous.Detail)
@@ -216,7 +225,7 @@ func (c *Controller) setRecoveryStatus(st *State, r *RecoveryRequest, status, de
 }
 
 func validStoredRecovery(st *State, w *Work, r *RecoveryRequest) bool {
-	if r.ProjectID == "" || r.ProjectID != st.ProjectID || r.PlanSHA256 != st.PlanSHA256 || r.Phase != st.Phase || r.WP != w.ID ||
+	if r.Purpose != "" || r.ParentRequestID != "" || r.ProjectID == "" || r.ProjectID != st.ProjectID || r.PlanSHA256 != st.PlanSHA256 || r.Phase != st.Phase || r.WP != w.ID ||
 		!strings.HasPrefix(r.StopID, "stop-") || !sha256Text.MatchString(strings.TrimPrefix(r.StopID, "stop-")) || r.ID != recoveryID(r.StopID) || r.Actor == "" || r.RequestedAt.IsZero() ||
 		(r.Agent != "" || r.AgentKey != "") && (!identifier.MatchString(r.Agent) || !sha256Text.MatchString(r.AgentKey)) ||
 		(!r.Pending() && !slices.Contains([]string{"proposal", "resumed", "stale"}, r.Status)) ||
@@ -228,7 +237,7 @@ func validStoredRecovery(st *State, w *Work, r *RecoveryRequest) bool {
 	}
 	obs := r.Result
 	return r.ReceivedAt != nil && !obs.ReceivedAt.IsZero() && r.ReceivedAt.Equal(obs.ReceivedAt) &&
-		r.Agent != "" && obs.Agent == r.Agent && obs.RequestDigest == r.Digest() && r.Outcome == obs.Outcome &&
+		r.Agent != "" && obs.Draft == nil && obs.Agent == r.Agent && obs.RequestDigest == r.Digest() && r.Outcome == obs.Outcome &&
 		(obs.Outcome == "recheck" || obs.Outcome == "proposal" && !r.Released) &&
 		strings.TrimSpace(obs.Detail) != "" && len(obs.Detail) <= 4096
 }
@@ -249,7 +258,8 @@ func (c *Controller) DriveRecovery(ctx context.Context) error {
 	var problems error
 	for i := range c.plan.Packages {
 		id := c.plan.Packages[i].ID
-		if snapshot.Work[id].RecoveryRequest.Pending() {
+		r := snapshot.Work[id].RecoveryRequest
+		if r.Pending() || r.PreparationPending() {
 			problems = errors.Join(problems, c.driveRecoveryWP(ctx, id))
 		}
 	}
@@ -268,6 +278,9 @@ func (c *Controller) driveRecoveryWP(ctx context.Context, wpID string) error {
 	}
 	w := st.Work[wpID]
 	r := w.RecoveryRequest
+	if r.PreparationPending() {
+		return c.drivePreparation(ctx, st, w, r)
+	}
 	if !r.Pending() {
 		return nil
 	}
@@ -319,7 +332,7 @@ func (c *Controller) driveRecoveryWP(ctx context.Context, wpID string) error {
 		}
 		return c.setRecoveryStatus(st, r, "accepted", "")
 	}
-	if obs.Agent != r.Agent || obs.RequestDigest != r.Digest() || obs.ReceivedAt.IsZero() || (r.ReceivedAt != nil && !r.ReceivedAt.Equal(obs.ReceivedAt)) ||
+	if obs.Draft != nil || obs.Agent != r.Agent || obs.RequestDigest != r.Digest() || obs.ReceivedAt.IsZero() || (r.ReceivedAt != nil && !r.ReceivedAt.Equal(obs.ReceivedAt)) ||
 		(obs.Outcome != "" && obs.Outcome != "proposal" && obs.Outcome != "recheck") || len(obs.Detail) > 4096 || (obs.Outcome != "" && strings.TrimSpace(obs.Detail) == "") {
 		return c.deliveryUnavailable(st, r, "The recovery response does not match this request")
 	}

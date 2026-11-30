@@ -384,7 +384,6 @@ async function reviewReturnedProposal(owner, reviewer, proposed) {
   assert.equal(await cCard.getByTestId('project-proposal-review').count(), 0)
   const saved = await json(api, projectURL('c', 'state'))
   const row = (await json(api, projectsURL)).projects.find(p => p.id === 'c')
-  assert.equal(row.status, 'stopped')
   assert.deepEqual(row.proposalReviews ?? [], [])
   assert.deepEqual(saved.work[wp].recoveryRequest.review, record)
   assert.equal(saved.work[wp].recoveryRequest.status, 'proposal')
@@ -397,7 +396,101 @@ async function reviewReturnedProposal(owner, reviewer, proposed) {
   assert.equal(reviewEvents[0].targetSHA256, data.proposalDigest)
   assert.equal(reviewEvents[0].actor, record.actor)
   assert.equal(reviewEvents[0].decision, record.action)
-  return { payload, record, events }
+  return { payload, record }
+}
+
+async function verifyDraftPreparation(owner, proposed, reviewed) {
+  const { page, api } = owner
+  const request = proposed.work[wp].recoveryRequest
+  const listRow = card(page, 'c')
+  const status = (scope, value) => scope.locator('[data-testid="plan-draft-status"][data-status="' + value + '"]')
+  await status(listRow, 'accepted').waitFor()
+  let state = await waitForWork(api, 'c', 'a queued draft-only job', w => w.recoveryRequest.preparation?.status === 'accepted')
+  const queued = state.work[wp].recoveryRequest.preparation
+  assert.match(queued.id, /^prepare-[a-f0-9]{64}$/)
+  assert.notEqual(queued.id, request.id)
+  await signalAgent('c', 'draft-received')
+  await status(listRow, 'received').waitFor()
+  const received = (await json(api, projectURL('c','state'))).work[wp].recoveryRequest.preparation
+  assert.equal(received.status, 'received')
+  assert.equal(received.id, queued.id)
+  assert.ok(Date.parse(received.receivedAt))
+  await restartServer(api, 2)
+  const restored = (await json(api, projectURL('c', 'state'))).work[wp].recoveryRequest.preparation
+  assert.deepEqual(restored, received)
+  await page.reload()
+  await status(listRow, 'received').waitFor()
+  await signalAgent('c', 'draft-result')
+  await status(listRow, 'draft').waitFor()
+  await listRow.getByTestId('project-plan-draft').click()
+  const details = page.getByTestId('project-detail')
+  await status(details, 'draft').waitFor()
+  state = await json(api, projectURL('c', 'state'))
+  const preparation = state.work[wp].recoveryRequest.preparation
+  const draft = preparation.result.draft
+  for (const [testId, field] of [['before', 'before'], ['after', 'after'], ['rationale','rationale'], ['next-action', 'nextAction']]) {
+    assert.equal(await details.getByTestId('plan-draft-' + testId).innerText(), draft[field])
+  }
+  assert.match(draft.before, /uninstalled/)
+  assert.match(draft.after, /Native/)
+  assert.match(draft.after, /result\.txt/)
+  assert.match(draft.nextAction, /オーナー/)
+  assert.equal(state.work[wp].state, 'blocked')
+  assert.deepEqual(state.work[wp].attempts, proposed.work[wp].attempts)
+  assert.deepEqual(state.ledger, proposed.ledger)
+  assert.equal(state.planSHA256, proposed.planSHA256)
+  assert.equal(preparation.result.outcome, 'draft')
+  assert.equal(preparation.id, queued.id)
+  const exchange = recoveryTargets.c.exchange
+  const records = [request.id + '.json', preparation.id + '.json'].sort()
+  for (const directory of ['requests', 'receipts', 'results']) {
+    const files = (await readdir(join(exchange, directory))).filter(n => n.endsWith('.json')).sort()
+    assert.deepEqual(files, records)
+  }
+  const job = JSON.parse(await readFile(join(exchange, 'requests', preparation.id + '.json'), 'utf8'))
+  assert.equal(job.purpose, 'prepare_plan')
+  assert.equal(job.projectId, request.projectId)
+  assert.equal(job.stopId, request.stopId)
+  assert.equal(job.parentRequestId, request.id)
+  assert.equal(job.proposalDigest, reviewed.payload.proposalDigest)
+  assert.equal(job.proposalDetail, request.result.detail)
+  assert.equal(job.agentKey, request.agentKey)
+  assert.deepEqual(job.review, reviewed.record)
+  for (const directory of ['receipts', 'results']) {
+    const envelope = JSON.parse(await readFile(join(exchange, directory, preparation.id + '.json'), 'utf8'))
+    assert.match(envelope.signature, /^[a-f0-9]{128}$/)
+    assert.equal(envelope.message.requestDigest, preparation.result.requestDigest)
+    assert.equal(envelope.message.agent, request.agent)
+    if (directory === 'results') assert.deepEqual(envelope.message.draft, draft)
+  }
+  await checkLayout(page)
+  await page.getByTestId('projects-back').click()
+  const events = state.events.filter(e => e.requestId === request.id || e.requestId === preparation.id)
+  for (const stage of ['requested', 'received', 'draft']) {
+    const matches = events.filter(e => e.requestId === preparation.id && e.action === 'recovery_preparation_' + stage)
+    assert.equal(matches.length, 1)
+    assert.equal(matches[0].targetSHA256, preparation.result.requestDigest)
+  }
+  return { preparation, events }
+}
+
+async function declineDraftPreparation(owner) {
+  const { page } = owner
+  const request = await requestFromCard(owner, 'g', 'accepted')
+  await signalAgent('g', 'received')
+  await signalAgent('g', 'result')
+  const proposed = await recoveryStatus(owner, 'g', 'proposal')
+  await card(page, 'g').getByTestId('project-proposal-review').click()
+  const form = page.getByTestId('proposal-decision')
+  await form.getByTestId('proposal-decision-reason').fill('現在の計画を維持します。')
+  const response = await clickAndRead(page, form.getByTestId('proposal-decline'), projectURL('g', 'recovery/decision'))
+  const declined = await response.json()
+  assert.equal(declined.review.action, 'decline')
+  assert.equal(declined.review.actor, 'owner')
+  assert.equal(declined.preparation, undefined)
+  await page.getByTestId('projects-back').click()
+  await checkRecoveryRecords('g', request, proposed)
+  return { request, ledger: proposed.ledger }
 }
 
 async function verifyOwnerRecovery(owner, reviewer) {
@@ -447,11 +540,14 @@ async function verifyOwnerRecovery(owner, reviewer) {
   await recoveryStatus(owner, 'c', 'received')
   await signalAgent('c', 'result')
   const proposed = await recoveryStatus(owner, 'c', 'proposal')
-  const reviewed = await reviewReturnedProposal(owner, reviewer, proposed)
   assert.equal(proposed.work[wp].state, 'blocked')
   assert.equal((proposed.work[wp].attempts || []).length, 0)
   assert.equal(proposed.ledger.reserved, 0)
   await checkRecoveryRecords('c', proposal, proposed)
+  const reviewed = await reviewReturnedProposal(owner, reviewer, proposed)
+  const prepared = await verifyDraftPreparation(owner, proposed, reviewed)
+  assert.deepEqual(await readFile(grantPath), original)
+  const declined = await declineDraftPreparation(owner)
 
   const undelivered = await requestFromCard(owner, 'e', 'undelivered')
   const missing = await recoveryStatus(owner, 'e', 'undelivered')
@@ -474,14 +570,24 @@ async function verifyOwnerRecovery(owner, reviewer) {
   await signalAgent('d', 'result')
   const recorded = await waitForWork(api, 'd', 'durable recheck result', w => w.recoveryRequest?.status === 'rechecking')
   assert.equal(recorded.work[wp].recoveryRequest.result.outcome, 'recheck')
-  await restartServer(api, 2)
+  await restartServer(api, 3)
   const reviewURL = projectURL('c', 'recovery/decision')
   const replayed = await replayOperation(api, reviewURL, reviewed.payload)
   assert.deepEqual(replayed.review, reviewed.record)
   assert.equal((await api.post(reviewURL, { data: { ...reviewed.payload, action: 'decline', reason: 'different decision' } })).status(), 409)
   const afterRestart = await state('c')
   assert.deepEqual(afterRestart.work[wp].recoveryRequest.review, reviewed.record)
-  assert.deepEqual(afterRestart.events.filter(e => e.requestId === proposal.id), reviewed.events)
+  assert.deepEqual(afterRestart.work[wp].recoveryRequest.preparation, prepared.preparation)
+  assert.deepEqual(afterRestart.events.filter(e => [proposal.id, prepared.preparation.id].includes(e.requestId)), prepared.events)
+  const afterDecline = await state('g')
+  assert.equal(afterDecline.work[wp].recoveryRequest.review.action, 'decline')
+  assert.equal(afterDecline.work[wp].recoveryRequest.preparation, undefined)
+  assert.deepEqual(afterDecline.ledger, declined.ledger)
+  await checkRecoveryRecords('g', declined.request, afterDecline)
+  for (const directory of ['requests', 'receipts', 'results']) {
+    const names = (await readdir(join(recoveryTargets.c.exchange, directory))).filter(n => n.endsWith('.json')).sort()
+    assert.deepEqual(names, [prepared.preparation.id + '.json', proposal.id + '.json'].sort())
+  }
   assert.equal(afterRestart.work[wp].state, 'blocked')
   assert.deepEqual(afterRestart.work[wp].attempts, proposed.work[wp].attempts)
   assert.deepEqual(afterRestart.ledger, proposed.ledger)
@@ -503,9 +609,9 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.deepEqual((await readdir(join(dirname(d.worker), 'jobs'))).filter(n => n.endsWith('.json')), [attempt.id + '.json'])
   assert.equal((await api.post(projectURL('d', 'recovery'), { data: { wp, stopId: resumedRequest.stopId } })).status(), 409)
   await checkRecoveryRecords('d', resumedRequest, resumed)
-  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, undelivered: undelivered.id,
+  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, undelivered: undelivered.id,
     resumed: resumedRequest.id, execution: attempt.id, candidate: attempt.candidateSHA, manifest: resumedGate.target.manifestSHA256,
-    spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery, two real restarts, one verified execution' }))
+    spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery and plan draft, three real server restarts, one verified execution' }))
 }
 
 async function prepareObservation(bootstrap, candidates) {
@@ -544,7 +650,7 @@ try {
     assert.equal(initial.candidates.length, 4)
     await prepareObservation(owner, initial.candidates)
   } else {
-    assert.equal(initial.candidates.length, 6)
+    assert.equal(initial.candidates.length, 7)
     await registerAndStart(owner, ['a', 'b'])
     const reviewer = await login('participant', 'reviewer')
     await reviewer.page.context().clearCookies()
@@ -552,7 +658,7 @@ try {
     await reviewer.page.getByTestId('project-list').waitFor()
     assert.equal((await json(reviewer.api, origin + '/api/auth/session')).user.login, 'reviewer')
     await verifyBrowsers(reviewer)
-    await registerAndStart(owner, ['c', 'd', 'e', 'f'])
+    await registerAndStart(owner, ['c', 'd', 'e', 'f', 'g'])
     await verifyOwnerRecovery(owner, reviewer)
   }
   assert.deepEqual(unexpected, [])

@@ -64,11 +64,15 @@ func TestRecoveryProposalAcceptanceAndDeclineAreDurableAndDoNotRunWork(t *testin
 				t.Fatal(err)
 			}
 			w := after.Work[r.WP]
+			jobs := 1
+			if v.action == "approve" {
+				jobs++
+			}
 			if after.Ledger != before.Ledger || after.PlanSHA256 != before.PlanSHA256 || w.State != "blocked" || len(w.Attempts) != 0 || w.RecoveryRequest.Released || f.builds != 0 ||
-				len(f.a.jobs) != 1 || len(after.Events) != len(before.Events)+1 {
+				len(f.a.jobs) != jobs || gateCount(after, "recovery_proposal_reviewed") != 1 {
 				t.Fatal("review changed phase work or accounting", w)
 			}
-			e := after.Events[len(after.Events)-1]
+			e := after.Events[len(before.Events)]
 			if e.Action != "recovery_proposal_reviewed" || e.RequestID != r.ID || e.TargetSHA256 != r.ProposalDigest || e.Decision != v.action || e.Actor != "Owner" || e.Reason != strings.TrimSpace(v.reason) {
 				t.Fatal("missing exact proposal audit", e)
 			}

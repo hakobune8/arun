@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import PlanPreparation from './PlanPreparation'
 import { ApiError, read } from './rdadApi'
 import type { T } from './rdadApi'
 import { proposalOutcome, recoveryReason } from './recoveryState'
@@ -6,9 +7,7 @@ import type { RecoveryFields, RecoveryRequest } from './recoveryState'
 
 function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, canReviewProposal: boolean, t: T) {
   const agent = request.agent || t('the recovery agent', '復旧エージェント')
-  if (request.review) return [proposalOutcome(request.review.action, t), request.review.action === 'approve'
-    ? t('The owner must prepare a revised plan and authorize its execution scope separately.', '案件オーナーが改訂計画を用意し、その実行範囲を別途承認する段階です。')
-    : t('The owner recorded the decision to decline this proposal.', '案件オーナーがこの変更案を見送った理由を記録しました。')]
+  if (request.review) return [proposalOutcome(request.review.action, t), request.review.action === 'approve' ? '' : t('The owner recorded the decision to decline this proposal.', '案件オーナーがこの変更案を見送った理由を記録しました。')]
   switch (request.status) {
     case 'accepted':
       if (request.detail) return [t('Awaiting the agent’s receipt', 'AIエージェントの受領を確認中'), mine
@@ -49,9 +48,9 @@ function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, ca
   }
 }
 
-export default function WorkRecovery({ projectId, wp, recovery, owner, login, canReviewProposal, onRefresh, t }: {
+export default function WorkRecovery({ projectId, wp, recovery, owner, login, canReviewProposal, compact, onRefresh, t }: {
   projectId: string; wp: string; recovery: RecoveryFields; owner: string; login: string
-  canReviewProposal: boolean; onRefresh: (message: string) => void; t: T
+  canReviewProposal: boolean; compact?: boolean; onRefresh: (message: string) => void; t: T
 }) {
   const { stopId, canRequestRecovery, recoveryRequest } = recovery
   const request = recoveryRequest?.wp === wp ? recoveryRequest : undefined
@@ -98,7 +97,8 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
   return <section id={'work-recovery-' + wp} tabIndex={-1} data-testid="work-recovery" className="grid min-w-0 justify-items-start gap-2 border-t border-line pt-3 text-sm">
     {step && request && <>
       <strong role="status" data-testid="recovery-status" data-status={request.status}>{step[0]}</strong>
-      <p>{step[1]}</p>
+      {step[1] && <p>{step[1]}</p>}
+      {request.review?.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={sameStop} compact={compact} t={t} />}
       {request.review?.reason && <p className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{t('Decision reason', '判断理由')} · {request.review.reason}</p>}
       {request.detail && <p data-testid={request.status === 'proposal' ? 'recovery-proposal' : 'recovery-detail'}
         className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-os bg-void p-2">{request.status === 'proposal' ? request.proposalDetail || request.detail : recoveryReason(request.detail, t)}</p>}

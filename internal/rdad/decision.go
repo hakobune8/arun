@@ -367,6 +367,7 @@ func (c *Controller) reverify(ctx context.Context, key, wpID string, wake *evide
 	// This observation supersedes the original stop even when a recovery
 	// agent is offline or has already proposed a plan change.
 	if r := w.RecoveryRequest; r != nil && !r.Released && (r.Pending() || r.Status == "proposal") {
+		st.stalePreparation(r)
 		r.Status, r.Detail = "stale", "The original stop is no longer current"
 		st.recoveryEvent(r, "controller", "stale", r.Detail)
 	}

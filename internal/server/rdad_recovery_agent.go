@@ -24,12 +24,13 @@ type recoveryAgentConfig struct {
 }
 
 type recoveryAgentMessage struct {
-	Kind          string    `json:"kind"`
-	RequestDigest string    `json:"requestDigest"`
-	Agent         string    `json:"agent"`
-	At            time.Time `json:"at"`
-	Outcome       string    `json:"outcome,omitempty"`
-	Detail        string    `json:"detail,omitempty"`
+	Kind          string                  `json:"kind"`
+	RequestDigest string                  `json:"requestDigest"`
+	Agent         string                  `json:"agent"`
+	At            time.Time               `json:"at"`
+	Outcome       string                  `json:"outcome,omitempty"`
+	Detail        string                  `json:"detail,omitempty"`
+	Draft         *rdad.RecoveryPlanDraft `json:"draft,omitempty"`
 }
 
 type recoveryAgentEnvelope struct {
@@ -80,7 +81,12 @@ func recoveryExchangeDirectories(root string) error {
 
 func signedRecoveryMessage(dir, kind string, job *rdad.RecoveryJob) (*recoveryAgentMessage, error) {
 	var envelope recoveryAgentEnvelope
-	if err := decodeProtectedRecord(filepath.Join(dir, job.ID+".json"), 32<<10, &envelope); err != nil {
+	limit := int64(32 << 10)
+	if job.Purpose == "prepare_plan" {
+		// JSON escapes can use six bytes for each byte of draft text.
+		limit = 160 << 10
+	}
+	if err := decodeProtectedRecord(filepath.Join(dir, job.ID+".json"), limit, &envelope); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -95,9 +101,22 @@ func signedRecoveryMessage(dir, kind string, job *rdad.RecoveryJob) (*recoveryAg
 		!ed25519.Verify(key, body, signature) {
 		return nil, errors.New("recovery agent signature or request binding differs")
 	}
-	if (kind == "received" && (msg.Outcome != "" || msg.Detail != "")) ||
-		(kind == "result" && (msg.Outcome != "recheck" && msg.Outcome != "proposal" || len(msg.Detail) > 4096 ||
-			strings.TrimSpace(msg.Detail) == "")) {
+	if kind == "received" {
+		if msg.Outcome != "" || msg.Detail != "" || msg.Draft != nil {
+			return nil, errors.New("invalid recovery agent receipt")
+		}
+		return msg, nil
+	}
+	if kind != "result" || strings.TrimSpace(msg.Detail) == "" || len(msg.Detail) > 4096 {
+		return nil, errors.New("invalid recovery agent outcome")
+	}
+	if job.Purpose == "prepare_plan" {
+		hasDraft := msg.Outcome == "draft" && msg.Draft.Valid()
+		blocked := msg.Outcome == "blocked" && msg.Draft == nil
+		if !hasDraft && !blocked {
+			return nil, errors.New("invalid plan preparation result")
+		}
+	} else if (msg.Outcome != "recheck" && msg.Outcome != "proposal") || msg.Draft != nil {
 		return nil, errors.New("invalid recovery agent outcome")
 	}
 	return msg, nil
@@ -111,7 +130,20 @@ func (m recoveryMailbox) Exchange(ctx context.Context, job rdad.RecoveryJob) (rd
 	if err != nil {
 		return obs, err
 	}
-	id, ok := strings.CutPrefix(job.ID, "recovery-")
+	prefix := "recovery-"
+	switch job.Purpose {
+	case "":
+	case "prepare_plan":
+		parent, ok := strings.CutPrefix(job.ParentRequestID, "recovery-")
+		if !ok || !isWorkerDigest(parent) || !isWorkerDigest(job.ProposalDigest) || job.Review == nil ||
+			job.Review.Action != "approve" || job.Review.ProposalDigest != job.ProposalDigest || !strings.EqualFold(job.Review.Actor, job.Actor) {
+			return obs, errors.New("plan preparation does not bind its approved proposal")
+		}
+		prefix = "prepare-"
+	default:
+		return obs, errors.New("unknown recovery job purpose")
+	}
+	id, ok := strings.CutPrefix(job.ID, prefix)
 	if !ok || !isWorkerDigest(id) {
 		return obs, errors.New("invalid recovery request ID")
 	}
@@ -141,6 +173,6 @@ func (m recoveryMailbox) Exchange(ctx context.Context, job rdad.RecoveryJob) (rd
 	if result.At.Before(receipt.At) {
 		return obs, errors.New("recovery result predates the agent receipt")
 	}
-	obs.Outcome, obs.Detail = result.Outcome, result.Detail
+	obs.Outcome, obs.Detail, obs.Draft = result.Outcome, result.Detail, result.Draft
 	return obs, nil
 }

@@ -6,6 +6,12 @@ export type ProposalReview = {
   actor: string; action: ProposalAction; at: string; reason?: string; proposalDigest: string
 }
 
+export type PlanPreparation = {
+  id: string; agent: string; status: 'accepted' | 'undelivered' | 'received' | 'draft' | 'blocked' | 'stale'
+  detail?: string; receivedAt?: string
+  result?: { detail?: string; draft?: { before: string; after: string; rationale: string; nextAction: string } }
+}
+
 export type RecoveryRequest = {
   id: string
   projectId: string
@@ -21,6 +27,7 @@ export type RecoveryRequest = {
   proposalDigest?: string
   proposalDetail?: string
   review?: ProposalReview
+  preparation?: PlanPreparation
   result?: { outcome?: string; detail?: string; agent?: string }
 }
 
@@ -35,25 +42,37 @@ export function proposalTarget(request?: RecoveryRequest) {
   return request?.proposalDigest ? [request.stopId, request.id, request.proposalDigest].join(':') : ''
 }
 
-export function proposalLink(project: string, wp: string, request?: RecoveryRequest) {
+export function proposalLink(project: string, wp: string, request?: RecoveryRequest, draftOnly = false) {
   const query = new URLSearchParams({ proposal: wp })
   const target = request?.wp === wp ? proposalTarget(request) : ''
   if (target) query.set('target', target)
+  if (draftOnly) query.set('view', 'draft')
   return '#projects/' + encodeURIComponent(project) + '?' + query
 }
 
 export function proposalOutcome(action: ProposalAction, t: T) {
-  return action === 'approve' ? t('Proposal approved · awaiting revised plan', '変更案を承認済み・改訂計画待ち')
+  return action === 'approve' ? t('Proposal approved', '変更案を承認済み')
     : t('Proposal declined', '変更案を見送り済み')
 }
 
-export function waitingForAgent(request?: RecoveryRequest) {
+export function waitingForAgent(request?: RecoveryRequest, currentStop?: string) {
+  if (request?.status === 'proposal' && request.review?.action === 'approve' && request.stopId === currentStop) {
+    const preparation = request.preparation
+    return !preparation || ['accepted', 'undelivered', 'received'].includes(preparation.status)
+  }
   return request?.status === 'accepted' || request?.status === 'undelivered' ||
     request?.status === 'received' || request?.status === 'rechecking'
 }
 
 export function recoveryReason(reason: string, t: T) {
   switch (reason) {
+    case 'The authorized plan preparation agent is unavailable':
+      return t(reason, '改訂案を作成する登録済みのエージェントに接続できません。')
+    case 'The plan preparation response does not match this job':
+      return t(reason, 'エージェントの応答を、この改訂案の作成依頼と照合できません。')
+    case 'The original stop or its authorization is no longer current':
+      return t(reason, '依頼時の停止状態または権限が変わりました。')
+    case 'The plan preparation agent has not confirmed receipt; check that it is running':
     case 'The recovery agent has not confirmed receipt; check that it is running':
       return t(reason, 'エージェントから受領記録が届いていません。')
     case 'Waiting for independent verification evidence for the original candidate':
