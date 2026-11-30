@@ -1,6 +1,6 @@
 # ARUN 2.0 Beta 予備設計・実装計画
 
-2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01 は受入済み。WP-02 の自己適用と再開を検証中。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
+2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01 は受入済み。WP-02 の自己適用・再開の実証を完了した。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
 
 ## PD v0.5 の Contract Gate（採択済み）
 
@@ -277,3 +277,33 @@ Linux/arm64（90.44秒）と macOS/arm64（97.11秒）の実サーバー試験�
 **自己適用の変更。** 現行の確定判断イベントには、要求 ID と判断対象全体の digest が残る。引継ぎで判断当時の候補と独立検証を照合できるように、確定イベントに候補 commit と manifest SHA-256 を記録する。過去の判断は要求 ID から当時の対象を確認できる。
 
 **確認条件。** 受入済みの Controller と検証器を使い、ARUN と別の repo を同じ WP ID で登録する。結果を待つ間にサーバーを再起動し、両案件の実行 ID・予約・回収先を比較する。候補の動作試験では判断の種類、再送、古い回答、閲覧の範囲と保存後の再読込みを確認する。オーナーは独立検証の結果を Web で開き、この候補への判断を行う。
+
+### WP-02 の自己適用と本人判断
+
+本人用案件の基点は `e3318fee401c`。受入済みの Controller が登録済み Linux Native に3ファイルの変更を依頼し、ワーカーが返した候補 `1be27e8dee1079dcd6692de0d32f72cccd5fb1fd` を、同じ計画に登録した別の Linux 検証器が確認した。署名鍵は Native から参照できない。動作試験はネットワークを切った Linux arm64 で、候補と試験定義を読み取り専用にして実行した。候補と検証器の両方を変更できる資格は試験コンテナに渡していない。
+
+| 本人用の2案件（同じ WP-02） | ARUN 自身の変更 | 対照案件 |
+|---|---|---|
+| 実行 ID | `exec-2a11f24c0e74321246af1daa375181ca` | `exec-35d844780829d855d40cd55ad89af716` |
+| 再起動前 → 後の予約 | 3 → 3 | 1 → 1 |
+| 回収後の実行回数・消費・残予約 | 1回・3・0 | 1回・1・0 |
+| 独立検証 manifest SHA-256 | `75e7e1cb286eff18e0e02bde98243f0d832eda59f937cab6bc58147a62c7755a` | `5ef2891c933fd3c277a6199da52902ae9e9e9e6f34c54fc377d96e601c06aaa3` |
+
+**変更前と変更後。** 契約 `3fb015b44a8cf0d002884e2cd84cbcc1506d5c72263a926606daa60561ac6855` と検証器を固定。基点では受入・差戻し・却下の3群で対象記録が不足して不合格となった（署名付き manifest `2633c0f8b4d0b6ca074bcc3d5294683f2d2508971537ecd6357881137f9a06a9`）。候補では3群とも合格し、古い回答・期限切れ・別案件を扱う4群目にも合格した。再送、別 Controller での履歴再読込み、閲覧範囲を含む。独立した照合担当が Ed25519 署名、検証済み blob、候補の親 commit と3ファイルの内容を読み取り専用で照合した。
+
+**オーナーの判断。** 2026-11-30 11:54:32 JST、`owner` が Web で受入を記録した。理由は「表示方法は改善の余地があると思いますが内容は問題ないため承認します。」。要求 `gate-28f029d815b7c1284257e91f05ac2fc1` は上表の候補・manifest と一致した。今回の受入には変更前の Controller を用いたため、この判断の確定イベントは要求 ID と対象 digest を通じて当時の証拠に結び付いている。再読込み後は案件の完了数1/1、判断ボタン0件。対照案件には変化がなかった。
+
+**引継ぎ。** 承認された候補をそのままローカルの Beta ブランチに統合した（`00f92d12e51c`）。実行前後のスナップショット、本人判断、変更前・候補・対照の署名済み検証結果と日本語の結果要約はローカルの Git オブジェクト `c04b1bcc2c2b` に保管した。次のコマンドで、候補の変更内容と同じ実行の証拠を読み出せる。
+
+```sh
+git diff e3318fee401c 1be27e8dee10 -- internal/rdad
+git ls-tree --name-only refs/arun/evidence/beta-wp02
+git show refs/arun/evidence/beta-wp02:summary.txt
+git show refs/arun/evidence/beta-wp02:owner-decision.json
+```
+
+**統合後の回帰。** 本人の案件と別のストアを使い、Linux の Controller・Chromium で92.24秒、macOS の Controller・Chromium で95.34秒。いずれも隔離 Linux Native と独立検証器に接続した。署名付き再開依頼の受領・再開を通し、別案件への回答と実際に期限が切れた要求への回答はともに HTTP 409。続いて有効な主案件を Web で受け入れ、再読込み後の `gate_decided` 1件に、その候補・manifest が保存された。対照案件の台帳は変化しなかった。統合後の両環境の状態は同じ証拠 ref の `6d02fea03a1b` にある。候補の RDAD race、統合版の Go 1.22.12 全パッケージ、vet、固定版 lint、Web lint を確認した。Git 設定の継承を検査する既存テスト1件はプロセス環境を初期化して実行した。
+
+初回の本人用環境では、試験ハーネスが改訂計画専用の印を初版にも期待して待機した。画面を提示する前に終了し、通常の依頼ファイルと保存済みの実行 ID・世代・予約を照合して新しいストアで再試行した。検証器の準備時には、読み取り専用の候補でビルドした試験を実行できるよう Linux の一時ディレクトリを調整した。上表は再試行後に本人が操作した案件だけを数えた。11:40〜12:01 JST の WP-02 実作業・検査は約21分。本人の判断と並行した検査の待ちは重ねて計上していない。
+
+**再現条件。** 実サーバーの `TestBetaSelfApplication` は `ARUN_WP02=automated` で新しい2案件を作る。登録済み Native の transport・バイナリ SHA-256 と独立検証器の transport・公開鍵は WP-01 の4変数を使う。保護された Linux 試験プログラムの SHA-256 を `ARUN_WP02_BEHAVIOR_SHA256`、書込み可能な専用の親ディレクトリを `ARUN_WP02_HARNESS`、候補3ファイルの Native 編集配列を `ARUN_WP02_EDITS` に指定する。編集配列の各項目は `path` と `content` で、内容は `git show 1be27e8dee10:<path>` のバイト列。検証器に渡した試験プログラムの SHA-256 は `0f5d6c0fe90f09276368ac79c900f944b57cf53fea985f77889b7f78171e9c2c`。実行コマンドは `go test -count=1 -v -timeout 10m -run '^TestBetaSelfApplication$' ./internal/server`。[実サーバー試験](../internal/server/rdad_self_application_test.go)・[Web 操作](../web/scripts/rdad-self-application.mjs)・[固定した Linux 試験](../internal/server/testdata/wp02/runner.py)

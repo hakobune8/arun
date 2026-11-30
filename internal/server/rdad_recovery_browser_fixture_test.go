@@ -37,8 +37,8 @@ type browserRecoveryTarget struct {
 }
 
 type browserAgentInput struct {
-	Project, Exchange, Control, Outcome, TargetEnvironment string
-	Automatic                                              bool
+	Project, WP, Exchange, Control, Outcome, TargetEnvironment string
+	Automatic                                                  bool
 }
 
 func browserBuildMailbox(t *testing.T, cfg *rdadConfig, grantPath string, available bool) {
@@ -77,7 +77,7 @@ func startBrowserRecoveryAgent(t *testing.T, cfg *rdadConfig, grantPath, project
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestBrowserRecoveryWorkerProcess$") // #nosec G204 -- this test binary, a fixed worker entry point.
 	cmd.Env = []string{"ARUN_BROWSER_RECOVERY_CHILD=1"}
-	element := browserAgentInput{Project: project, Exchange: target.Exchange, Control: target.Control, Outcome: outcome, TargetEnvironment: destination, Automatic: observe}
+	element := browserAgentInput{Project: project, WP: cfg.Plan.Packages[0].ID, Exchange: target.Exchange, Control: target.Control, Outcome: outcome, TargetEnvironment: destination, Automatic: observe}
 	input, err := json.Marshal(element)
 	if err != nil {
 		cancel()
@@ -201,7 +201,7 @@ func readBrowserAgentJob(t *testing.T, ctx context.Context, config *browserAgent
 		}
 		if job.ID+".json" != name || job.ProjectID != config.Project || job.Phase != config.Project ||
 			job.Agent != "recovery-worker" || job.AgentKey != public || job.Actor != "owner" ||
-			job.WP != recoveryWP || job.StopID == "" || job.Reason == "" || job.PlanSHA256 == "" {
+			job.WP != config.WP || job.StopID == "" || job.Reason == "" || job.PlanSHA256 == "" {
 			t.Fatal("job differs from the worker's project, grant or owner")
 		}
 		return &job
