@@ -242,7 +242,15 @@ func logBrowserObservation(t *testing.T, path string, seen map[string]string) {
 		}
 	}
 	for _, w := range st.Work {
-		if r := w.RecoveryRequest; r != nil && seen[r.ID] != r.Status {
+		r := w.RecoveryRequest
+		if r == nil {
+			continue
+		}
+		if review := r.Review; review != nil && seen[r.ID+"/review"] == "" {
+			t.Logf("観察用案件の保存済み変更案判断 phase=%s wp=%s actor=%s action=%s at=%s request=%s proposal=%s", st.Phase, w.ID, review.Actor, review.Action, review.At.Format(time.RFC3339), r.ID, review.ProposalDigest)
+			seen[r.ID+"/review"] = "saved"
+		}
+		if seen[r.ID] != r.Status {
 			t.Logf("観察用案件の復旧依頼 phase=%s wp=%s actor=%s agent=%s status=%s request=%s digest=%s", st.Phase, w.ID, r.Actor, r.Agent, r.Status, r.ID, r.Digest())
 			seen[r.ID] = r.Status
 		}

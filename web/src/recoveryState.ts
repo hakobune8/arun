@@ -1,7 +1,14 @@
 import type { T } from './rdadApi'
 
+export type ProposalAction = 'approve' | 'decline'
+
+export type ProposalReview = {
+  actor: string; action: ProposalAction; at: string; reason?: string; proposalDigest: string
+}
+
 export type RecoveryRequest = {
   id: string
+  projectId: string
   wp: string
   stopId: string
   status: 'accepted' | 'undelivered' | 'received' | 'rechecking' | 'resumed' | 'proposal' | 'stale'
@@ -11,12 +18,33 @@ export type RecoveryRequest = {
   agent?: string
   requestedAt?: string
   receivedAt?: string
+  proposalDigest?: string
+  proposalDetail?: string
+  review?: ProposalReview
+  result?: { outcome?: string; detail?: string; agent?: string }
 }
 
 export type RecoveryFields = {
   stopId?: string
   canRequestRecovery?: boolean
   recoveryRequest?: RecoveryRequest
+  recoveryHistory?: RecoveryRequest[]
+}
+
+export function proposalTarget(request?: RecoveryRequest) {
+  return request?.proposalDigest ? [request.stopId, request.id, request.proposalDigest].join(':') : ''
+}
+
+export function proposalLink(project: string, wp: string, request?: RecoveryRequest) {
+  const query = new URLSearchParams({ proposal: wp })
+  const target = request?.wp === wp ? proposalTarget(request) : ''
+  if (target) query.set('target', target)
+  return '#projects/' + encodeURIComponent(project) + '?' + query
+}
+
+export function proposalOutcome(action: ProposalAction, t: T) {
+  return action === 'approve' ? t('Proposal approved · awaiting revised plan', '変更案を承認済み・改訂計画待ち')
+    : t('Proposal declined', '変更案を見送り済み')
 }
 
 export function waitingForAgent(request?: RecoveryRequest) {

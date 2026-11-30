@@ -54,11 +54,14 @@ type RecoveryObservation struct {
 // RecoveryRequest preserves the owner's request and the worker's observation across restarts.
 type RecoveryRequest struct {
 	RecoveryJob
-	Status     string               `json:"status"`
-	ReceivedAt *time.Time           `json:"receivedAt,omitempty"`
-	Outcome    string               `json:"outcome,omitempty"`
-	Detail     string               `json:"detail,omitempty"`
-	Result     *RecoveryObservation `json:"result,omitempty"`
+	ProposalDigest string                  `json:"proposalDigest,omitempty"`
+	ProposalDetail string                  `json:"proposalDetail,omitempty"`
+	Review         *RecoveryProposalReview `json:"review,omitempty"`
+	Status         string                  `json:"status"`
+	ReceivedAt     *time.Time              `json:"receivedAt,omitempty"`
+	Outcome        string                  `json:"outcome,omitempty"`
+	Detail         string                  `json:"detail,omitempty"`
+	Result         *RecoveryObservation    `json:"result,omitempty"`
 	// Set in the same transaction that releases the targeted WP to the scheduler.
 	Released         bool `json:"released,omitempty"`
 	PreviousAttempts int  `json:"previousAttempts,omitempty"`
@@ -205,6 +208,9 @@ func (c *Controller) setRecoveryStatus(st *State, r *RecoveryRequest, status, de
 		return nil
 	}
 	r.Status, r.Detail = status, detail
+	if status == "proposal" {
+		r.recordProposal(detail)
+	}
 	st.recoveryEvent(r, "controller", status, detail)
 	return c.save(st)
 }

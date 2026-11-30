@@ -142,8 +142,14 @@ func (c *Controller) snapshot() (*State, error) {
 		if work == nil || work.ID != wp.ID {
 			return nil, fmt.Errorf("inconsistent RDAD package %s", wp.ID)
 		}
-		if r := work.RecoveryRequest; r != nil && !validStoredRecovery(&st, work, r) {
+		if r := work.RecoveryRequest; r != nil && (!validStoredRecovery(&st, work, r) || !r.restoreProposal(&st)) {
 			return nil, fmt.Errorf("%w: inconsistent recovery record for %s", ErrConflict, wp.ID)
+		}
+		for i := range work.RecoveryHistory {
+			r := &work.RecoveryHistory[i]
+			if !validStoredRecovery(&st, work, r) || !r.restoreProposal(&st) {
+				return nil, fmt.Errorf("%w: inconsistent recovery history for %s", ErrConflict, wp.ID)
+			}
 		}
 		// Earlier phases did not save a kind for a worker-capability refusal.
 		// Only restore pre-dispatch holds; an in-flight execution needs reconciliation.

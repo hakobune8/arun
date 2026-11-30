@@ -710,7 +710,7 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	switch path {
 	case "state", "overview":
 		method = http.MethodGet
-	case "recovery":
+	case "recovery", "recovery/decision":
 		if s.projectBinding == nil {
 			rdadFailure(w, 404, "unknown RDAD operation")
 			return
@@ -760,6 +760,26 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 		request, err = c.RequestRecovery(r.Context(), user.Login, input.WP, input.StopID, user.ExpiresAt)
 		if err == nil {
 			_ = json.NewEncoder(w).Encode(request)
+			return
+		}
+	case "recovery/decision":
+		var input struct {
+			WP             string `json:"wp"`
+			StopID         string `json:"stopId"`
+			RequestID      string `json:"requestId"`
+			ProposalDigest string `json:"proposalDigest"`
+			Action         string `json:"action"`
+			Reason         string `json:"reason"`
+		}
+		if rdadJSON(r, w, &input) != nil {
+			rdadFailure(w, http.StatusBadRequest, "invalid recovery proposal decision")
+			return
+		}
+		var review *rdad.RecoveryRequest
+		review, err = c.DecideRecoveryProposal(r.Context(), user.Login, input.WP, input.StopID,
+			input.RequestID, input.ProposalDigest, input.Action, input.Reason, user.ExpiresAt)
+		if err == nil {
+			_ = json.NewEncoder(w).Encode(review)
 			return
 		}
 	case "artifact":

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import WorkRecovery from './WorkRecovery'
-import { recoveryReason, waitingForAgent } from './recoveryState'
+import { proposalLink, recoveryReason, waitingForAgent } from './recoveryState'
 import type { RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -38,7 +38,7 @@ function projectRoute(hash: string) {
   const [path, query] = hash.split('?')
   const match = /^#projects\/([^/]+)$/.exec(path)
   const params = new URLSearchParams(query)
-  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined }
+  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined }
 }
 
 function stage(project: Project, t: T) {
@@ -145,13 +145,13 @@ function ProjectCard({ project, login, onRefresh, t }: {
       wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
       login={login} canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
     {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
-      <a data-testid="project-proposal-review" className={primary} href={projectLink(project.id) + '?' + new URLSearchParams({ proposal: wp })}>
-        {t('Review plan change', '変更案を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
+        {t('Review and decide on the proposal', '変更案を確認して判断')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a>
     </li>)}</ul>}
     {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
       <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-        {t('Review', '判断する')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review candidate', '検証済み候補を判断')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a>
     </li>)}</ul>}
   </article>
@@ -214,7 +214,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} proposalReviews={project.proposalReviews} canStart={project.canStart}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }
@@ -226,7 +226,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         <p className="mt-2 text-soft">{t('Verified candidates awaiting your decision', '自分の判断待ち（検証済み候補）')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
           {projects.some(project => project.status === 'unavailable') && <> ({t('available projects only', '取得できた案件のみ')})</>}
         </p>
-        {proposals > 0 && <p className="text-soft">{t('Plan changes for you to review', '自分が確認する変更案')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
+        {proposals > 0 && <p className="text-soft">{t('Plan changes awaiting your decision', '自分の判断待ち（計画の変更案）')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
       </div>
       <button type="button" className={button} onClick={refresh}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>

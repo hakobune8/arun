@@ -167,7 +167,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 			case "rechecking":
 				actor = "ARUN"
 			case "proposal":
-				if !p.Revoked && time.Now().Before(p.Expires) {
+				if r.Review == nil && !p.Revoked && time.Now().Before(p.Expires) {
 					status = "decision_required"
 					if strings.EqualFold(user.Login, p.Owner) {
 						rank = 3

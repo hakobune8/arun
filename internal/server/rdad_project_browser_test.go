@@ -30,7 +30,9 @@ import (
 
 // After rebuilding the embedded web assets, run ARUN_PROJECT_BROWSER=automated
 // go test -v -count=1 -run '^TestProjectBrowser$' ./internal/server.
-// observe and observe-mobile serve separate first-use tasks on loopback for up to 25 minutes.
+// observe and observe-mobile serve separate first-use tasks on loopback for up
+// to 25 minutes (use -timeout 30m). ARUN_PROJECT_OBSERVATION_STAGE=proposal
+// prepares a fresh pending plan change for a focused follow-up in either mode.
 func TestProjectBrowser(t *testing.T) {
 	mode := os.Getenv("ARUN_PROJECT_BROWSER")
 	switch mode {
@@ -75,6 +77,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		start := int(draw[0]) % len(names)
 		names = append(append([]string{}, names[start:]...), names[:start]...)
 	}
+	proposalTrial := observe && os.Getenv("ARUN_PROJECT_OBSERVATION_STAGE") == "proposal"
 	var stateA string
 	var states []string
 	recoveries := make(map[string]browserRecoveryTarget)
@@ -83,8 +86,13 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		t.Fatal(err)
 	}
 	for i, name := range names {
+		if proposalTrial && i != 2 {
+			continue
+		}
 		id := string(rune('a' + i))
-		if observe {
+		if proposalTrial {
+			id, name = "namiki-review", "並木（再評価）"
+		} else if observe {
 			id = map[string]string{"朝市": "asaichi", "並木": "namiki", "川岸": "kawagishi", "港町": "minato", "高原": "kogen", "夏木": "natsuki", "松風": "matsukaze", "水辺": "mizube"}[name]
 		}
 		cfg, grantPath := recoveryConfig(t)
@@ -183,7 +191,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe, "recoveryTargets": recoveries, "control": control})
+	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe, "proposalTrial": proposalTrial, "recoveryTargets": recoveries, "control": control})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,6 +241,9 @@ waitBrowser:
 		t.Fatalf("browser: %v", err)
 	}
 	if observe {
+		if proposalTrial {
+			t.Log("独立した再評価用ストアに変更案を用意済み。登録・再開依頼・AIの回答は試料の準備操作です。")
+		}
 		t.Logf("評価中の参加・再入場用リンク（25分間、同じ試験用評価者） %s", entries["participant"])
 		t.Logf("同じプロファイルでの再表示 %s", origin)
 		timer := time.NewTimer(25 * time.Minute)

@@ -1,11 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { ApiError, read } from './rdadApi'
 import type { T } from './rdadApi'
-import { recoveryReason } from './recoveryState'
+import { proposalOutcome, recoveryReason } from './recoveryState'
 import type { RecoveryFields, RecoveryRequest } from './recoveryState'
 
 function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, canReviewProposal: boolean, t: T) {
   const agent = request.agent || t('the recovery agent', '復旧エージェント')
+  if (request.review) return [proposalOutcome(request.review.action, t), request.review.action === 'approve'
+    ? t('The owner must prepare a revised plan and authorize its execution scope separately.', '案件オーナーが改訂計画を用意し、その実行範囲を別途承認する段階です。')
+    : t('The owner recorded the decision to decline this proposal.', '案件オーナーがこの変更案を見送った理由を記録しました。')]
   switch (request.status) {
     case 'accepted':
       if (request.detail) return [t('Awaiting the agent’s receipt', 'AIエージェントの受領を確認中'), mine
@@ -32,13 +35,13 @@ function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, ca
       return [t('Work resumed', '作業を再開済み'), t('ARUN resumed this work. Follow its current progress.', 'ARUN が作業を再開しました。現在の進捗を確認できます。')]
     case 'proposal':
       if (mine && !canReviewProposal) return [t('Recorded plan change', '変更案の記録'),
-        t('You can read the proposal here. Check the project’s current authorization before reviewing a revised plan.',
-          '変更案を閲覧できます。改訂した計画を判断するには、案件の現在の権限を確認してください。')]
-      return [t('Plan change proposed', '変更案の確認待ち'), mine
-        ? t('Review the agent’s proposal and its reason. To adopt it, approve a revised plan separately.',
-          '変更案とその根拠を確認してください。採用する場合は、改訂した計画を別途承認します。')
-        : t(owner + ' reviews the proposal and decides whether to approve a revised plan.',
-          owner + ' が変更案を確認し、改訂した計画を承認するか判断します。')]
+        t('You can read the proposal here. Check current project permissions to make a decision.',
+          '変更案を閲覧できます。この変更案について判断するには、現在の案件の権限を確認してください。')]
+      return [t('Plan change awaiting an owner decision', '変更案の判断待ち'), mine
+        ? t('Review the proposed change and its reason, then approve or decline the proposal.',
+          '変更案と根拠を確認し、変更方針を承認するか、見送るかを判断してください。')
+        : t(owner + ' will approve or decline the proposed change.',
+          owner + ' が変更案を確認して、承認または見送りを判断します。')]
     case 'stale':
       return [t('Previous recovery request closed', '以前の再開依頼は終了'), t('The work or its authorization changed. Check the current status before taking action.', '対象の作業または権限が変わりました。現在の状態を確認してください。')]
     default:
@@ -96,8 +99,9 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
     {step && request && <>
       <strong role="status" data-testid="recovery-status" data-status={request.status}>{step[0]}</strong>
       <p>{step[1]}</p>
+      {request.review?.reason && <p className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{t('Decision reason', '判断理由')} · {request.review.reason}</p>}
       {request.detail && <p data-testid={request.status === 'proposal' ? 'recovery-proposal' : 'recovery-detail'}
-        className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-os bg-void p-2">{recoveryReason(request.detail, t)}</p>}
+        className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-os bg-void p-2">{request.status === 'proposal' ? request.proposalDetail || request.detail : recoveryReason(request.detail, t)}</p>}
     </>}
     {request && <details className="max-w-full text-xs text-soft">
         <summary className="cursor-pointer">{historical ? t('Previous stop’s request', '以前の停止への依頼') : t('Request details', '依頼の記録')}</summary>

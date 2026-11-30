@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { text } from 'node:stream/consumers'
 import { chromium } from 'playwright'
 
-const { origin, entries, width, stateA, observe, control, recoveryTargets } = JSON.parse(await text(process.stdin))
+const { origin, entries, width, stateA, observe, proposalTrial, control, recoveryTargets } = JSON.parse(await text(process.stdin))
 const projectsURL = origin + '/api/rdad/projects'
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH })
 const viewport = width === 390 ? { width, height: 844 } : { width: 1440, height: 1000 }
@@ -323,6 +323,83 @@ async function checkRecoveryRecords(id, request, state) {
   assert.ok(Date.parse(record.receivedAt) >= Date.parse(request.requestedAt))
 }
 
+async function reviewReturnedProposal(owner, reviewer, proposed) {
+  const { page, api } = owner
+  const url = projectURL('c', 'recovery/decision')
+  const cCard = card(page, 'c')
+  const request = proposed.work[wp].recoveryRequest
+  const data = { wp, stopId: request.stopId, requestId: request.id, proposalDigest: request.proposalDigest, action: 'approve', reason: '' }
+  assert.match(data.proposalDigest, /^[a-f0-9]{64}$/)
+  await cCard.getByTestId('recovery-proposal').getByText(/Native/).waitFor()
+  assert.equal(await page.getByTestId('my-proposal-count').textContent(), '1')
+  await cCard.getByTestId('project-proposal-review').click()
+  const detail = page.getByTestId('project-detail')
+  const form = detail.getByTestId('proposal-decision')
+  await form.getByTestId('recovery-proposal').waitFor()
+  assert.equal(await form.getByTestId('recovery-proposal').innerText(), request.result.detail)
+  assert.match(await form.innerText(), /uninstalled/)
+  assert.match(await form.innerText(), /recovery-worker/)
+  await form.locator('summary').click()
+  await form.getByText(data.proposalDigest, { exact: true }).waitFor()
+  assert.equal(await detail.getAttribute('data-project-id'), 'c')
+  assert.equal(await detail.getByTestId('rdad-approve').count(), 0)
+  await checkLayout(page)
+
+  await reviewer.page.reload()
+  await card(reviewer.page, 'c').getByTestId('recovery-status').waitFor()
+  assert.equal(await reviewer.page.getByTestId('my-proposal-count').count(), 0)
+  assert.equal(await card(reviewer.page, 'c').getByTestId('project-proposal-review').count(), 0)
+  await reviewer.page.goto(page.url())
+  const readOnly = reviewer.page.getByTestId('project-detail')
+  await readOnly.getByTestId('recovery-proposal').getByText(/Native/).waitFor()
+  assert.equal(await readOnly.getByTestId('proposal-approve').count(), 0)
+  assert.equal((await reviewer.api.post(url, { data })).status(), 403)
+  assert.equal((await api.post(projectURL('d', 'recovery/decision'), { data })).status(), 409)
+  assert.equal((await api.post(url, { data: { ...data, proposalDigest: '0'.repeat(64) } })).status(), 409)
+  assert.equal((await json(api, projectURL('c', 'state'))).work[wp].recoveryRequest.review, undefined)
+
+  assert.equal(await form.getByTestId('proposal-decline').isDisabled(), true)
+  const reason = width === 1440 ? '' : '提示された実行環境への変更を確認'
+  if (reason) await form.getByTestId('proposal-decision-reason').fill(reason)
+  const posted = await clickAndRead(page, form.getByTestId('proposal-approve'), url)
+  const payload = posted.request().postDataJSON()
+  assert.deepEqual({ ...payload, reason: payload.reason ?? '' }, { ...data, reason })
+  const record = (await posted.json()).review
+  assert.equal(record.action, 'approve')
+  assert.equal(record.actor, 'owner')
+  assert.equal(record.reason ?? '', reason)
+  assert.equal(record.proposalDigest, data.proposalDigest)
+  assert.ok(Date.parse(record.at))
+  await page.reload()
+  const receipt = detail.getByTestId('proposal-review-record')
+  await receipt.waitFor()
+  assert.equal(await receipt.getAttribute('data-action'), 'approve')
+  assert.equal(await receipt.locator('time').getAttribute('datetime'), record.at)
+  assert.match(await receipt.innerText(), /owner/)
+  if (reason) assert.ok((await receipt.innerText()).includes(reason))
+  assert.equal(await detail.getByTestId('proposal-approve').count(), 0)
+  await page.getByTestId('projects-back').click()
+  await cCard.getByTestId('recovery-status').waitFor()
+  assert.equal(await page.getByTestId('my-proposal-count').count(), 0)
+  assert.equal(await cCard.getByTestId('project-proposal-review').count(), 0)
+  const saved = await json(api, projectURL('c', 'state'))
+  const row = (await json(api, projectsURL)).projects.find(p => p.id === 'c')
+  assert.equal(row.status, 'stopped')
+  assert.deepEqual(row.proposalReviews ?? [], [])
+  assert.deepEqual(saved.work[wp].recoveryRequest.review, record)
+  assert.equal(saved.work[wp].recoveryRequest.status, 'proposal')
+  assert.equal(saved.work[wp].state, 'blocked')
+  assert.deepEqual(saved.work[wp].attempts, proposed.work[wp].attempts)
+  assert.deepEqual(saved.ledger, proposed.ledger)
+  const events = saved.events.filter(e => e.requestId === request.id)
+  const reviewEvents = events.filter(e => e.action === 'recovery_proposal_reviewed')
+  assert.equal(reviewEvents.length, 1)
+  assert.equal(reviewEvents[0].targetSHA256, data.proposalDigest)
+  assert.equal(reviewEvents[0].actor, record.actor)
+  assert.equal(reviewEvents[0].decision, record.action)
+  return { payload, record, events }
+}
+
 async function verifyOwnerRecovery(owner, reviewer) {
   const { page, api } = owner
   const state = id => json(api, projectURL(id, 'state'))
@@ -370,19 +447,7 @@ async function verifyOwnerRecovery(owner, reviewer) {
   await recoveryStatus(owner, 'c', 'received')
   await signalAgent('c', 'result')
   const proposed = await recoveryStatus(owner, 'c', 'proposal')
-  const cCard = card(page, 'c')
-  await cCard.getByTestId('recovery-proposal').getByText(/Native/).waitFor()
-  assert.match(await cCard.innerText(), /改訂した計画を別途承認|approve a revised plan separately/)
-  assert.equal(await page.getByTestId('my-proposal-count').textContent(), '1')
-  await cCard.getByTestId('project-proposal-review').click()
-  await page.getByTestId('project-detail').getByTestId('recovery-proposal').getByText(/Native/).waitFor()
-  assert.equal(await page.getByTestId('project-detail').getByTestId('rdad-approve').count(), 0)
-  assert.equal(await page.getByTestId('project-detail').getAttribute('data-project-id'), 'c')
-  await page.getByTestId('projects-back').click()
-  await reviewer.page.reload()
-  await card(reviewer.page, 'c').getByTestId('recovery-status').waitFor()
-  assert.equal(await reviewer.page.getByTestId('my-proposal-count').count(), 0)
-  assert.equal(await card(reviewer.page, 'c').getByTestId('project-proposal-review').count(), 0)
+  const reviewed = await reviewReturnedProposal(owner, reviewer, proposed)
   assert.equal(proposed.work[wp].state, 'blocked')
   assert.equal((proposed.work[wp].attempts || []).length, 0)
   assert.equal(proposed.ledger.reserved, 0)
@@ -410,6 +475,16 @@ async function verifyOwnerRecovery(owner, reviewer) {
   const recorded = await waitForWork(api, 'd', 'durable recheck result', w => w.recoveryRequest?.status === 'rechecking')
   assert.equal(recorded.work[wp].recoveryRequest.result.outcome, 'recheck')
   await restartServer(api, 2)
+  const reviewURL = projectURL('c', 'recovery/decision')
+  const replayed = await replayOperation(api, reviewURL, reviewed.payload)
+  assert.deepEqual(replayed.review, reviewed.record)
+  assert.equal((await api.post(reviewURL, { data: { ...reviewed.payload, action: 'decline', reason: 'different decision' } })).status(), 409)
+  const afterRestart = await state('c')
+  assert.deepEqual(afterRestart.work[wp].recoveryRequest.review, reviewed.record)
+  assert.deepEqual(afterRestart.events.filter(e => e.requestId === proposal.id), reviewed.events)
+  assert.equal(afterRestart.work[wp].state, 'blocked')
+  assert.deepEqual(afterRestart.work[wp].attempts, proposed.work[wp].attempts)
+  assert.deepEqual(afterRestart.ledger, proposed.ledger)
   const resumed = await recoveryStatus(owner, 'd', 'resumed')
   const verified = await waitForWork(api, 'd', 'verified candidate after restart', w => w.state === 'awaiting_acceptance')
   const attempt = verified.work[wp].attempts[0]
@@ -456,7 +531,16 @@ try {
   const owner = await login('owner')
   const initial = await json(owner.api, projectsURL)
   assert.deepEqual(initial.projects, [])
-  if (observe) {
+  if (proposalTrial) {
+    assert.equal(initial.candidates.length, 1)
+    const id = initial.candidates[0].id
+    await registerAndStart(owner, [id])
+    await requestFromCard(owner, id, 'accepted')
+    await recoveryStatus(owner, id, 'proposal')
+    const participant = await login('participant', 'owner')
+    await card(participant.page, id).getByTestId('project-proposal-review').waitFor()
+    assert.equal(await participant.page.getByTestId('my-proposal-count').textContent(), '1')
+  } else if (observe) {
     assert.equal(initial.candidates.length, 4)
     await prepareObservation(owner, initial.candidates)
   } else {

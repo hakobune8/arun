@@ -2,9 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import ArtifactPreview from './ArtifactPreview'
+import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
-import { recoveryReason, waitingForAgent } from './recoveryState'
+import { proposalLink, proposalTarget, recoveryReason, waitingForAgent } from './recoveryState'
 import type { RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -424,9 +425,9 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
-  initialProposalWP?: string; proposalReviews?: string[]
+  initialProposalWP?: string; initialProposalTarget?: string; proposalReviews?: string[]
   myDecisions?: { requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
 }) {
@@ -442,8 +443,6 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   // Keep new requests behind explicit review before enabling their actions.
   const reviewedRequests = useRef<Set<string> | null>(null)
   const requested = useRef<{ id: string; target?: Target } | null>(initialRequestId ? { id: initialRequestId } : null)
-  const proposalToOpen = useRef(initialProposalWP)
-  const [proposalChanged, setProposalChanged] = useState(false)
   const [selectionChanged, setSelectionChanged] = useState(false)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
 
@@ -455,6 +454,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       throw err
     })]).then(([overview, phase]) => {
       if (controller.signal.aborted) return
+      if (projectId && initialProposalWP && !initialProposalTarget) {
+        const proposal = phase?.work[initialProposalWP]?.recoveryRequest
+        if (proposal?.projectId === projectId && proposal.wp === initialProposalWP && proposalTarget(proposal)) {
+          // Keep reloads and conflict responses on the exact recommendation first displayed.
+          window.location.replace(proposalLink(projectId, initialProposalWP, proposal))
+          return
+        }
+      }
       if (reviewedRequests.current === null) {
         reviewedRequests.current = new Set(Object.values(phase?.requests ?? {})
           .filter(request => request.state === 'pending').map(request => request.id))
@@ -464,29 +471,13 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       if (!controller.signal.aborted) { setSnapshot(null); setFailure({ error: err }) }
     })
     return () => controller.abort()
-  }, [revision, path])
+  }, [revision, path, projectId, initialProposalWP, initialProposalTarget])
 
   useEffect(() => {
     if (!projectId || !Object.values(snapshot?.phase?.work ?? {}).some(work => waitingForAgent(work.recoveryRequest))) return
     const timer = window.setTimeout(() => setRevision(value => value + 1), 4000)
     return () => window.clearTimeout(timer)
   }, [projectId, snapshot])
-
-  useEffect(() => {
-    const wp = proposalToOpen.current
-    if (!snapshot || !wp) return
-    proposalToOpen.current = undefined
-    const work = snapshot.phase?.work[wp]
-    const request = work?.recoveryRequest
-    if (work?.canRequestRecovery && request?.status === 'proposal' && request.wp === wp &&
-      work.stopId === request.stopId && proposalReviews?.includes(wp)) {
-      const target = document.getElementById('work-recovery-' + wp)
-      target?.focus({ preventScroll: true })
-      target?.scrollIntoView({ block: 'start' })
-    } else {
-      setProposalChanged(true)
-    }
-  }, [snapshot, proposalReviews])
 
   useEffect(() => {
     const selected = requested.current
@@ -539,6 +530,30 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }
 
   const phase = snapshot?.phase
+  if (projectId && initialProposalWP && snapshot && onProjectRefresh) {
+    const work = phase?.work[initialProposalWP]
+    const current = work?.recoveryRequest
+    const selected = [current, ...(work?.recoveryHistory ?? [])].find(request => request &&
+      request.projectId === projectId && request.wp === initialProposalWP && !!initialProposalTarget &&
+      proposalTarget(request) === initialProposalTarget)
+    const overview = snapshot.overview
+    const mine = !!overview.owner && overview.actor.toLowerCase() === overview.owner.toLowerCase()
+    const actionable = current && current.wp === initialProposalWP && current.projectId === projectId &&
+      current.status === 'proposal' && !current.review && !!current.proposalDigest && current.stopId === work?.stopId &&
+      !!work?.canRequestRecovery && !!proposalReviews?.includes(initialProposalWP) && mine && !overview.revoked &&
+      phase?.planVersion === overview.planVersion
+    return <div className="grid min-w-0 gap-3">
+      <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
+        {t('View project work', '案件の作業を表示')}</a>
+      {selected ? <ProposalReviewPanel key={initialProposalTarget} projectId={projectId} projectName={projectName || projectId}
+        request={selected} phase={phase?.phase || ''} login={overview.actor} canReview={!!actionable && selected === current}
+        expires={overview.expires} onRefresh={onProjectRefresh} t={t} />
+        : <p role="status" className="text-sm">{t('The selected proposal is no longer available. Check the project’s current work.',
+          '選んだ変更案を取得できません。案件の現在の作業を確認してください。')}</p>}
+      {actionable && current !== selected && <a className={button + ' justify-self-start'} href={proposalLink(projectId, initialProposalWP, current)}>
+        {t('Review the current proposal', '最新の変更案を確認して判断')}</a>}
+    </div>
+  }
   const Title = projectId ? 'h2' : 'h1'
   return <div className="grid min-w-0 gap-4">
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
@@ -555,9 +570,6 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         <summary className="cursor-pointer text-sm">{t('Permissions and scheduled decisions', '権限と判断予定')}</summary>
         <Grant snapshot={snapshot} onReview={refresh} t={t} />
       </details> : <Grant snapshot={snapshot} onReview={refresh} t={t} />}
-      {proposalChanged && <p role="status" className="text-sm text-amber-os">
-        {t('This proposal is no longer awaiting your review. Check the current work status.', 'この変更案は現在、あなたの確認待ちではありません。最新の作業状態を確認してください。')}
-      </p>}
       {selectionChanged && <p role="status" className="text-sm text-amber-os">
         {t('This decision is no longer current. Review the updated schedule.', '選んだ判断要求は更新または終了しました。最新の判断予定を確認してください。')}
       </p>}
@@ -587,6 +599,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}
           {projectId && onProjectRefresh && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
             owner={snapshot.overview.owner} login={snapshot.overview.actor} canReviewProposal={!!proposalReviews?.includes(work.id)} onRefresh={onProjectRefresh} t={t} />}
+          {projectId && work.recoveryRequest?.proposalDigest && <a className={button + ' justify-self-start'}
+            href={proposalLink(projectId, work.id, work.recoveryRequest)}>
+            {proposalReviews?.includes(work.id) && !work.recoveryRequest.review
+              ? t('Review and decide on the proposal', '変更案を確認して判断') : t('View proposal record', '変更案の記録を表示')}</a>}
           {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
             <dl className="grid gap-3 sm:grid-cols-2">
               <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>
