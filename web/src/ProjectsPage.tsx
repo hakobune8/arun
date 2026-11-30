@@ -3,7 +3,7 @@ import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
-import { executionLink, proposalLink, recoveryReason, revisionLinkLabel, waitingForAgent } from './recoveryState'
+import { evidenceRecoveryStep, executionLink, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
 import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -63,6 +63,9 @@ function currentPlan(project: Project) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
+  if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
+    return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
+  }
   if (currentPlan(project) && !project.decisions.length) return ''
   const actor = project.nextActor || t('the project owner', '案件オーナー')
   switch (project.status) {

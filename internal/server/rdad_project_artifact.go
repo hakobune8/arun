@@ -33,6 +33,10 @@ func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Contro
 		return
 	}
 	work := view.Work[gate.WP]
+	if work != nil && work.RequestID == gate.ID && work.BlockedKind == rdad.SignedEvidenceHold {
+		rdadFailure(w, 409, "verification evidence unavailable")
+		return
+	}
 	idx := slices.IndexFunc(cfg.Plan.Packages, func(p rdad.Package) bool { return p.ID == gate.WP })
 	if idx < 0 || !gate.MatchesCurrentWork(&cfg.Plan.Packages[idx], work) || gate.Target.ManifestSHA256 != q.Get("manifest") {
 		rdadFailure(w, 409, "review target changed")

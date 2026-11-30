@@ -167,7 +167,11 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in *Answer)
 	if key != want {
 		return refuse("verified target has changed", ErrConflict)
 	}
-	if in.Action == "approve" && (c.CheckEvidence == nil || c.CheckEvidence(ctx, contract, source, target.ManifestSHA256) != nil) {
+	if (c.IndependentVerifierKey != "" || in.Action == "approve") &&
+		(c.CheckEvidence == nil || c.CheckEvidence(ctx, contract, source, target.ManifestSHA256) != nil) {
+		if c.IndependentVerifierKey != "" {
+			return refuse(signedEvidenceUnavailable, ErrConflict)
+		}
 		return refuse("independent evidence could not be restored", ErrConflict)
 	}
 	// Evidence rechecking can take time. Re-read the live grant and expiry at

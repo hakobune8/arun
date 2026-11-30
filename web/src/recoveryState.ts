@@ -98,8 +98,21 @@ export function waitingForAgent(request?: RecoveryRequest, currentStop?: string)
     request?.status === 'received' || request?.status === 'rechecking'
 }
 
+export const signedEvidenceUnavailable = 'signed verification evidence unavailable'
+
+export function evidenceRecoveryStep(owner: string, login: string, t: T) {
+  if (owner && owner.toLowerCase() === login.toLowerCase()) {
+    return t('Restore the verification record and artifact from the protected backup, then refresh this project.',
+      '保護されたバックアップから検証記録と成果物を復元し、案件を更新してください。')
+  }
+  return t('Waiting for the project owner' + (owner ? ' (' + owner + ')' : '') + ' to restore the verification record.',
+    '案件オーナー' + (owner ? '（' + owner + '）' : '') + 'による検証記録の復元を待っています。')
+}
+
 export function recoveryReason(reason: string, t: T) {
   switch (reason) {
+    case signedEvidenceUnavailable:
+      return t('The artifact could not be matched to its signed verification record.', '成果物と署名付きの検証記録を照合できません。')
     case 'No authorized registered Native environment matches this draft':
       return t(reason, 'この案件・WP・下書きに許可された登録済み Native 環境を特定できません。')
     case 'The authorized Native worker is unavailable':

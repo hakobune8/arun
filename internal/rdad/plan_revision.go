@@ -202,6 +202,8 @@ func (c *Controller) revisionCandidate(ctx context.Context, st *State, w *Work, 
 	return r
 }
 
+const revisedEvidenceUnavailable = "The revised candidate verification evidence is unavailable"
+
 func (c *Controller) projectRevision(ctx context.Context, st *State, w *Work, p *Plan, actor string, now time.Time) *PlanRevision {
 	if w.PlanRevision == nil {
 		return c.revisionCandidate(ctx, st, w, p, actor, now)
@@ -218,7 +220,7 @@ func (c *Controller) projectRevision(ctx context.Context, st *State, w *Work, p 
 			contract := currentContract(c.spec(w.ID), w)
 			if req.ExecutionID != a.ID || req.Commit != a.CandidateSHA || !completeReceipt(contract, req, result) ||
 				c.CheckEvidence == nil || c.CheckEvidence(ctx, contract, req, result.ManifestSHA256) != nil {
-				r.Status, r.Reason = "blocked", "The revised candidate verification evidence is unavailable"
+				r.Status, r.Reason = "blocked", revisedEvidenceUnavailable
 				return &r
 			}
 			r.Status, r.CandidateSHA, r.ManifestSHA256 = "resumed", a.CandidateSHA, result.ManifestSHA256

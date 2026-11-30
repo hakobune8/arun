@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, read } from './rdadApi'
 import type { T } from './rdadApi'
-import { executionLink, recoveryReason } from './recoveryState'
+import { evidenceRecoveryStep, executionLink, recoveryReason, signedEvidenceUnavailable } from './recoveryState'
 import type { PlanRevision, RecoveryRequest } from './recoveryState'
 import useDeadlineClock from './useDeadlineClock'
 
@@ -13,7 +13,9 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
   const expired = Number.isFinite(deadline) && now >= deadline
   let blockedStep = mine ? t('Check the reason and the conditions for this plan.', '停止理由と、この計画の再開条件を確認してください。')
     : t(owner + ' checks the conditions for this plan.', owner + ' がこの実行計画の再開条件を確認します。')
-  if (plan.reason === 'No authorized registered Native environment matches this draft') {
+  if (plan.reason === signedEvidenceUnavailable) {
+    blockedStep = evidenceRecoveryStep(owner, login, t)
+  } else if (plan.reason === 'No authorized registered Native environment matches this draft') {
     blockedStep = t('The operator must register the Native environment authorized for this project, work package and draft. Then recheck the conditions.',
       '運用担当者が、この案件・WP・下書きに許可する Native 環境を登録する必要があります。登録後に条件を再確認してください。')
   } else if (plan.reason === 'The authorized Native worker is unavailable') {
@@ -28,7 +30,7 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
     blockedStep = t(owner + ' checks the required reservation against the project’s remaining budget.', owner + ' が必要な予約額と案件の残予算を照合します。')
   }
   const labels = {
-    blocked: t('Revised plan stopped', '改訂計画は停止中'),
+    blocked: plan.reason === signedEvidenceUnavailable ? t('Acceptance on hold', '受入判断は停止中') : t('Revised plan stopped', '改訂計画は停止中'),
     ready: expired ? t('Execution approval expired', '実行承認期限切れ') : t('Execution approval needed', '改訂計画の実行承認待ち'),
     approved: t('Execution approved', '実行を承認済み'),
     dispatched: t('Work sent to the execution worker', '実行担当に依頼済み'),

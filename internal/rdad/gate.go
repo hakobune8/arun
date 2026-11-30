@@ -334,6 +334,29 @@ func (c *Controller) materialize(st *State, p *Plan, now time.Time) (bool, error
 	return changed, nil
 }
 
+// SignedEvidenceHold is a read-time stop. Restoring the protected receipt and
+// its files reopens the same request without an execution or a state transition.
+const SignedEvidenceHold = "signed_evidence"
+const signedEvidenceUnavailable = "signed verification evidence unavailable"
+
+func (c *Controller) signedGateHeld(ctx context.Context, wp *Package, w *Work, r *GateRequest, p *Plan, now time.Time) bool {
+	if c.IndependentVerifierKey == "" || r == nil || p.Revoked || !now.Before(p.Expires) ||
+		!now.Before(r.Expires) || !slices.Contains(p.Operations, "decide") || !r.MatchesCurrentWork(wp, w) {
+		return false
+	}
+	// The revision view already checked this same terminal candidate locally.
+	if rev := w.PlanRevision; rev != nil && rev.ApprovedAt != nil {
+		if rev.Status == "resumed" {
+			return false
+		}
+		if rev.Status == "blocked" && rev.Reason == revisedEvidenceUnavailable {
+			return true
+		}
+	}
+	contract, _, req, ok := CurrentVerification(wp, w)
+	return !ok || c.CheckEvidence == nil || c.CheckEvidence(ctx, contract, req, r.Target.ManifestSHA256) != nil
+}
+
 func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor string, now time.Time) (*State, error) {
 	visible := map[string]*Work{}
 	requests := map[string]*GateRequest{}
@@ -352,12 +375,19 @@ func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor st
 		if work.State == "blocked" {
 			work.Recovery = &RecoveryAssignment{Owner: p.Owner, TargetOS: currentContract(wp, &work).TargetOS}
 		}
+		held := c.signedGateHeld(ctx, wp, &work, st.Requests[work.RequestID], p, now)
+		if held {
+			work.State, work.BlockedKind, work.Reason = "blocked", SignedEvidenceHold, signedEvidenceUnavailable
+			if work.PlanRevision != nil && work.PlanRevision.ApprovedAt != nil {
+				work.PlanRevision.Status, work.PlanRevision.Reason = "blocked", signedEvidenceUnavailable
+			}
+		}
 		visible[wp.ID] = &work
 		if !HumanGateRequired(p, wp.ID) {
 			continue
 		}
 		forecast := GateForecast{WP: wp.ID, Owner: p.Owner, Condition: "independent verification passes for the current candidate",
-			Expires: p.Expires, Operations: slices.Clone(p.Operations), RemainingUnits: c.available(st), Active: !p.Revoked && now.Before(p.Expires) && slices.Contains(p.Operations, "decide"),
+			Expires: p.Expires, Operations: slices.Clone(p.Operations), RemainingUnits: c.available(st), Active: !held && !p.Revoked && now.Before(p.Expires) && slices.Contains(p.Operations, "decide"),
 			RequestID: st.Work[wp.ID].RequestID, Delegates: []string{}}
 		for _, d := range p.Delegates {
 			if d.WP == wp.ID && p.actorAllowed(d.Actor, wp.ID, "decide", now) && !slices.Contains(forecast.Delegates, d.Actor) {

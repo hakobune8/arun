@@ -179,7 +179,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		case "blocked", "failed", "rejected", "changes_requested", "canceled", "awaiting_proposal", "indeterminate":
 			status, actor, rank = "stopped", p.Owner, 2
 		}
-		if r := w.RecoveryRequest; status == "stopped" && r != nil && r.StopID == w.StopID {
+		if r := w.RecoveryRequest; status == "stopped" && w.BlockedKind != rdad.SignedEvidenceHold && r != nil && r.StopID == w.StopID {
 			switch r.Status {
 			case "accepted", "received":
 				actor = r.Agent
@@ -207,7 +207,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
-		if rev != nil {
+		if rev != nil && w.BlockedKind != rdad.SignedEvidenceHold {
 			link := currentRevisionLink(st.ActivePlanSHA256, w, pending)
 			if link != nil {
 				row.RevisionLinks = append(row.RevisionLinks, *link)

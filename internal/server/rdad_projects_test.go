@@ -321,3 +321,23 @@ func TestProjectSummaryFollowsOnlyCurrentVisibleRevisions(t *testing.T) {
 		t.Fatalf("links from visible work: %+v", row)
 	}
 }
+
+func TestSignedEvidenceHoldSuppressesRevisionAndRecoveryActions(t *testing.T) {
+	now := time.Now()
+	p := rdad.Plan{Owner: "owner", Packages: []rdad.Package{{ID: "W"}}}
+	w := &rdad.Work{
+		ID: "W", State: "blocked", BlockedKind: rdad.SignedEvidenceHold, Reason: "signed verification evidence unavailable",
+		PlanRevision:    &rdad.PlanRevision{WP: "W", Status: "blocked", ApprovedAt: &now, NewPlanSHA256: "plan", RevisionDigest: "revision"},
+		RecoveryRequest: &rdad.RecoveryRequest{Status: "resumed"},
+	}
+	s := &rdad.State{ActivePlanSHA256: "plan", Work: map[string]*rdad.Work{"W": w}}
+	var row projectProgress
+	row.summarize(s, &p, &authUser{Login: "owner"})
+	if row.Status != "stopped" || row.Reason != w.Reason || row.NextActor != "owner" || row.CanRequestRecovery ||
+		len(row.Decisions)+len(row.PlanApprovals)+len(row.PreparedPlans)+len(row.ProposalReviews)+len(row.RevisionLinks)+len(row.RevisedPlans) != 0 {
+		t.Fatalf("evidence hold still offers an action: %+v", row)
+	}
+	if gate := plannedGate(&p, &p.Packages[0], s, now); gate.Trigger != "blocked" {
+		t.Fatalf("planned gate remains actionable: %+v", gate)
+	}
+}

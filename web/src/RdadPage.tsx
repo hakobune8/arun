@@ -7,7 +7,7 @@ import useDeadlineClock from './useDeadlineClock'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
-import { executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionLinkLabel, revisionPending, waitingForAgent } from './recoveryState'
+import { evidenceRecoveryStep, executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionLinkLabel, revisionPending, waitingForAgent } from './recoveryState'
 import type { PlanRevision, ProposalAction, RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -714,6 +714,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       </div>}
       {phase && Object.values(phase.work).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
+        const evidenceHeld = work.blockedKind === 'signed_evidence'
         const stoppedGate = work.state === 'awaiting_acceptance' && request && acceptanceStopped(request, snapshot.overview, Date.now())
         const comparison = phase.comparisons?.[work.id]
         const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
@@ -733,7 +734,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}
-          {projectId && onProjectRefresh && (!work.planRevision?.approvedAt || work.stopId && work.stopId !== work.planRevision.stopId) && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
+          {evidenceHeld && <p className="text-sm">{evidenceRecoveryStep(snapshot.overview.owner, snapshot.overview.actor, t)}</p>}
+          {!evidenceHeld && projectId && onProjectRefresh && (!work.planRevision?.approvedAt || work.stopId && work.stopId !== work.planRevision.stopId) && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
             owner={snapshot.overview.owner} login={snapshot.overview.actor} canReviewProposal={!!proposalReviews?.includes(work.id)} onRefresh={onProjectRefresh} t={t} />}
           {projectId && work.recoveryRequest?.proposalDigest && (!work.planRevision?.approvedAt || work.planRevision.requestId !== work.recoveryRequest.id) && <a className={button + ' justify-self-start'}
             href={proposalLink(projectId, work.id, work.recoveryRequest)}>
@@ -763,7 +765,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts attempts={attempts} checks={checks} t={t} />
-          {request && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
+          {request && !evidenceHeld && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
             ? <div className="grid justify-items-start gap-2 text-sm">
               <p>{t('The candidate for this work has changed.', 'この作業の判断候補が更新されました。')}</p>
               <button type="button" className={button} onClick={() => refresh(request)}>{t('Review the current candidate', '最新の候補を確認')}</button>
