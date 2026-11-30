@@ -48,7 +48,6 @@ try {
     return route.fulfill({ json: [] })
   })
   await page.goto('http://127.0.0.1:' + server.httpServer.address().port)
-  await page.getByRole('button', { name: 'RDAD', exact: true }).click()
 
   const action = page.getByRole('button', { name: wp, exact: true })
   const detail = page.getByTestId('rdad-request')
