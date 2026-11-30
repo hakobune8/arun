@@ -3,9 +3,13 @@ package rdad
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 )
 
@@ -20,9 +24,8 @@ type probeSuccession struct {
 	AuditSHA256          string       `json:"auditSHA256"`
 	Grant                gatewayGrant `json:"grant"`
 
-	original        *gatewayGrant
-	originalReserve int64
-	digest          string
+	Protocol             string `json:"protocol,omitempty"`
+	MaxReservationMicros *int64 `json:"maxReservationMicros,omitempty"`
 }
 
 type rejectionEvidence struct {
@@ -35,108 +38,212 @@ type rejectionEvidence struct {
 	SourceSHA256  string `json:"sourceSHA256"`
 }
 
-const successorClaim = "model-preflight-successor.claim"
-
-func loadProbeSuccession(directory string, original *gatewayGrant, ledger *probeLedger) (*probeSuccession, error) {
-	var s probeSuccession
-	err := readPreflight(filepath.Join(directory, "model-preflight-successor.json"), &s)
-	claimed, claimErr := os.Lstat(filepath.Join(directory, successorClaim))
-	if claimErr != nil && !errors.Is(claimErr, os.ErrNotExist) {
-		return nil, claimErr
-	}
-	if claimed != nil && (!claimed.IsDir() || ledger.SuccessorSHA256 == "") {
-		return nil, errors.New("goal ledger is missing its durable successor reservation")
-	}
-	if errors.Is(err, os.ErrNotExist) && ledger.SuccessorSHA256 == "" {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, errors.New("protected successor grant unavailable")
-	}
-	s.original = original
-	g := &s.Grant
-	oldID := s.PreviousExecutionID
-	if len(original.Executions) != 1 || original.Executions[0] != oldID || len(g.Executions) != 1 || g.Executions[0] == oldID ||
-		s.PreviousPolicySHA256 != ledger.Policy || !sha256Text.MatchString(s.PreviousLedgerSHA256) ||
-		!sha256Text.MatchString(s.AuditSHA256) || strings.TrimSpace(s.ApprovalRef) == "" ||
-		len(ledger.Calls) < 1 || len(ledger.Calls) > 2 || ledger.Calls[0].Execution != oldID {
-		return nil, errors.New("successor must name the original reservation and exactly one different execution")
-	}
-	if g.Directory != original.Directory || g.Environment != original.Environment || g.Goal != original.Goal || g.WorkPackage != original.WorkPackage ||
-		g.Provider != original.Provider || g.Endpoint != original.Endpoint || g.Owner != original.Owner || g.Operator != original.Operator ||
-		g.Pricing.Currency != original.Pricing.Currency || g.Pricing.GPUMode != original.Pricing.GPUMode || !reflect.DeepEqual(g.Pricing.GPUGoalMillisCap, original.Pricing.GPUGoalMillisCap) {
-		return nil, errors.New("successor changed the original goal, authority, destination or budget units")
-	}
-	if err := g.validate(directory, g.Executions[0], modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile}); err != nil {
-		return nil, err
-	}
-	if g.MaxCalls != 2 || *g.Pricing.MaxCostMicros > *original.Pricing.MaxCostMicros ||
-		g.MaxTokens > max(original.MaxTokens, original.InputTokenCap+original.OutputTokenCap+g.InputTokenCap+g.OutputTokenCap) ||
-		g.MaxSeconds > max(original.MaxSeconds, original.TimeoutSeconds+g.TimeoutSeconds) {
-		return nil, errors.New("successor exceeds the common goal or the one additional call")
-	}
-	if s.digest, err = fingerprint(s); err != nil {
-		return nil, err
-	}
-	if ledger.SuccessorSHA256 != "" && (s.digest != ledger.SuccessorSHA256 || len(ledger.Calls) != 2 || ledger.Calls[1].Execution != g.Executions[0]) {
-		return nil, errors.New("saved successor does not match the approved execution")
-	}
-	archive := "model-preflight-ledger-" + s.PreviousLedgerSHA256 + ".json"
-	archived, err := probeEvidenceBytes(directory, archive, s.PreviousLedgerSHA256)
-	if err != nil {
-		return nil, err
-	}
-	if err := verifyProbeEvidence(directory, "model-preflight-controls.evidence", original.Controls.EvidenceSHA256); err != nil {
-		return nil, err
-	}
-	var previous probeLedger
-	if err := decodeProbeJSON(archived, &previous); err != nil || previous.Policy != ledger.Policy || previous.SuccessorSHA256 != "" || len(previous.Calls) != 1 {
-		return nil, errors.New("invalid archived first reservation")
-	}
-	old := &previous.Calls[0]
-	o := old.Observation
-	if old.Execution != oldID || old.Billing != nil || o == nil || o.HTTPStatus != 403 || !identifier.MatchString(o.GatewayCallID) ||
-		o.Usage != nil || o.CompletionID != "" || o.Usable || o.Determinate || o.Model != "" || o.ResponseStatus != "" {
-		return nil, errors.New("first reservation lacks an unambiguous rejected gateway response")
-	}
-	current := ledger.Calls[0]
-	// Later independent accounting may be appended. It cannot rewrite
-	// the original observation, the reserved time or earlier evidence.
-	if ledger.SuccessorSHA256 != "" {
-		current.Billing = nil
-		current.BillingProofs = old.BillingProofs
-		if old.Comparison == nil {
-			current.Comparison = nil
-		}
-	}
-	if !reflect.DeepEqual(current, *old) {
-		return nil, errors.New("the original reserved execution has changed")
-	}
-	if ledger.SuccessorSHA256 == "" {
-		if len(ledger.Calls) != 1 {
-			return nil, errors.New("unexpected calls before succession")
-		}
-		if err := verifyProbeEvidence(directory, "model-preflight-ledger.json", s.PreviousLedgerSHA256); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.verifyRejection(directory, o.GatewayCallID); err != nil {
-		return nil, err
-	}
-	if s.originalReserve, err = original.Pricing.reservation(original.InputTokenCap, original.OutputTokenCap); err != nil {
-		return nil, err
-	}
-	return &s, nil
+// The first successor uses the dev.5 names and unmodified wire digest.
+// Each later slot has a separate immutable grant, controls, audit and claim.
+type probeApproval struct {
+	grant        *gatewayGrant
+	digest       string
+	reserve      int64
+	controlsFile string
+	claim        string
 }
 
-func (s *probeSuccession) verifyRejection(directory, gatewayCallID string) error {
-	normalized, err := probeEvidenceBytes(directory, "model-preflight-rejection.evidence", s.AuditSHA256)
+type probeHistory []probeApproval
+
+func (h probeHistory) latest() *probeApproval { return &h[len(h)-1] }
+func (h probeHistory) forExecution(id string) *probeApproval {
+	for i := range h {
+		if slices.Contains(h[i].grant.Executions, id) {
+			return &h[i]
+		}
+	}
+	return nil
+}
+
+const maxProbeApprovals = 4 // Approved Final per-goal call ceiling.
+
+func (l *probeLedger) approvalDigest(slot int) string {
+	switch {
+	case slot == 1:
+		return l.Policy
+	case slot == 2:
+		return l.SuccessorSHA256
+	case slot >= 3 && slot-3 < len(l.RevisionSHA256s):
+		return l.RevisionSHA256s[slot-3]
+	default:
+		return ""
+	}
+}
+
+func loadProbeHistory(directory string, original *gatewayGrant, ledger *probeLedger) (probeHistory, error) {
+	reserve, err := original.Pricing.reservation(original.InputTokenCap, original.OutputTokenCap)
+	if err != nil {
+		return nil, err
+	}
+	history := probeHistory{{grant: original, digest: ledger.Policy, reserve: reserve, controlsFile: "model-preflight-controls.evidence"}}
+	if len(ledger.RevisionSHA256s) > maxProbeApprovals-2 {
+		return nil, ErrInvalid
+	}
+	for _, digest := range ledger.RevisionSHA256s {
+		if !sha256Text.MatchString(digest) {
+			return nil, ErrInvalid
+		}
+	}
+	for slot := 2; slot <= maxProbeApprovals; slot++ {
+		stem := fmt.Sprintf("model-preflight-revision-%d", slot)
+		auditName := stem + "-rejection.evidence"
+		if slot == 2 {
+			stem = "model-preflight-successor"
+			auditName = "model-preflight-rejection.evidence"
+		}
+		sealed := ledger.approvalDigest(slot)
+		claim := stem + ".claim"
+		claimed, err := os.Lstat(filepath.Join(directory, claim))
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if claimed != nil && (!claimed.IsDir() || sealed == "") {
+			return nil, errors.New("goal ledger is missing its durable reservation")
+		}
+		// An observed request was sent only after claiming this slot. A crash
+		// between reservation and claim may leave an unobserved held attempt.
+		if sealed != "" && (len(ledger.Calls) < slot || (ledger.Calls[slot-1].Observation != nil && claimed == nil)) {
+			return nil, errors.New("claimed execution and durable goal ledger disagree")
+		}
+		var rev probeSuccession
+		err = readPreflight(filepath.Join(directory, stem+".json"), &rev)
+		if errors.Is(err, os.ErrNotExist) && sealed == "" {
+			continue
+		}
+		if err != nil {
+			return nil, errors.New("protected approval history is unavailable")
+		}
+		if len(history) != slot-1 || len(ledger.Calls) < slot-1 || (sealed == "" && len(ledger.Calls) != slot-1) {
+			return nil, errors.New("approval must extend a contiguous ledger by one execution")
+		}
+		entry, err := rev.validateRevision(directory, history, ledger, slot, auditName)
+		if err != nil {
+			return nil, err
+		}
+		if sealed != "" && (sealed != entry.digest || ledger.Calls[slot-1].Execution != entry.grant.Executions[0]) {
+			return nil, errors.New("saved authorization does not match its execution")
+		}
+		entry.controlsFile, entry.claim = stem+"-controls.evidence", claim
+		history = append(history, entry)
+	}
+	if len(history) > 1 && len(ledger.Calls) > len(history) {
+		return nil, ErrInvalid
+	}
+	return history, nil
+}
+
+func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *probeLedger, slot int, auditName string) (probeApproval, error) {
+	var empty probeApproval
+	parent := h.latest()
+	prior, g := parent.grant, &s.Grant
+	if len(prior.Executions) != 1 || prior.Executions[0] != s.PreviousExecutionID || len(g.Executions) != 1 || h.forExecution(g.Executions[0]) != nil ||
+		s.PreviousPolicySHA256 != parent.digest || !sha256Text.MatchString(s.PreviousLedgerSHA256) || !sha256Text.MatchString(s.AuditSHA256) || strings.TrimSpace(s.ApprovalRef) == "" {
+		return empty, errors.New("approval must name its parent, independent evidence and exactly one new execution")
+	}
+	if g.Directory != prior.Directory || g.Environment != prior.Environment || g.Goal != prior.Goal || g.WorkPackage != prior.WorkPackage ||
+		g.Provider != prior.Provider || g.Owner != prior.Owner || g.Operator != prior.Operator || g.Pricing.Currency != prior.Pricing.Currency ||
+		g.Pricing.GPUMode != prior.Pricing.GPUMode || !reflect.DeepEqual(g.Pricing.GPUGoalMillisCap, prior.Pricing.GPUGoalMillisCap) {
+		return empty, errors.New("approval changed the goal, authority, provider or budget units")
+	}
+	gateway := modelGateway{Endpoint: g.Endpoint, Provider: g.Provider, KeyFile: g.KeyFile}
+	if err := g.validate(directory, g.Executions[0], gateway); err != nil {
+		return empty, err
+	}
+	reserve, err := g.Pricing.reservation(g.InputTokenCap, g.OutputTokenCap)
+	if err != nil {
+		return empty, err
+	}
+	if slot == 2 {
+		if g.Endpoint != prior.Endpoint || s.Protocol != "" || s.MaxReservationMicros != nil {
+			return empty, errors.New("legacy successor requires its original endpoint contract")
+		}
+	} else {
+		// Both complete URLs pass gateway.validate. A new Responses route must
+		// be named by the approval and stay on the original TLS authority.
+		u, _ := url.Parse(g.Endpoint)
+		p, _ := url.Parse(prior.Endpoint)
+		if !gateway.responsesAPI() || s.Protocol != "responses" || !strings.EqualFold(u.Host, p.Host) || s.MaxReservationMicros == nil ||
+			*s.MaxReservationMicros < reserve || *s.MaxReservationMicros > *g.Pricing.MaxCostMicros {
+			return empty, errors.New("new approval lacks the same-origin Responses route or sufficient explicit per-call funds")
+		}
+	}
+	tokens, seconds := g.InputTokenCap+g.OutputTokenCap, g.TimeoutSeconds
+	for _, a := range h {
+		tokens += a.grant.InputTokenCap + a.grant.OutputTokenCap
+		seconds += a.grant.TimeoutSeconds
+	}
+	if g.MaxCalls != slot || *g.Pricing.MaxCostMicros > *prior.Pricing.MaxCostMicros ||
+		g.MaxTokens > max(prior.MaxTokens, tokens) || g.MaxSeconds > max(prior.MaxSeconds, seconds) {
+		return empty, errors.New("approval exceeds the cumulative goal or the single additional call")
+	}
+	archived, err := probeEvidenceLimited(directory, "model-preflight-ledger-"+s.PreviousLedgerSHA256+".json", s.PreviousLedgerSHA256, maxProbeLedgerBytes)
+	if err != nil {
+		return empty, err
+	}
+	var before probeLedger
+	if err := decodeProbeJSON(archived, &before); err != nil || before.Policy != l.Policy || len(before.Calls) != slot-1 || len(before.RevisionSHA256s) != max(0, slot-3) ||
+		before.approvalDigest(slot) != "" {
+		return empty, errors.New("invalid archived predecessor ledger")
+	}
+	for i, checkpoint := range before.Calls {
+		if len(h[i].grant.Executions) != 1 || checkpoint.Execution != h[i].grant.Executions[0] || before.approvalDigest(i+1) != h[i].digest || !preservesCall(&l.Calls[i], &checkpoint) {
+			return empty, errors.New("previous grant or execution history has changed")
+		}
+	}
+	if l.approvalDigest(slot) == "" {
+		if _, err := probeEvidenceLimited(directory, "model-preflight-ledger.json", s.PreviousLedgerSHA256, maxProbeLedgerBytes); err != nil {
+			return empty, err
+		}
+	}
+	if err := verifyProbeEvidence(directory, parent.controlsFile, prior.Controls.EvidenceSHA256); err != nil {
+		return empty, err
+	}
+	old := before.Calls[slot-2]
+	o := old.Observation
+	rejected := o != nil && (o.HTTPStatus == http.StatusForbidden || (slot > 2 && o.HTTPStatus == http.StatusUnauthorized))
+	if !rejected || old.Billing != nil || !identifier.MatchString(o.GatewayCallID) ||
+		o.Usage != nil || o.CompletionID != "" || o.Usable || o.Determinate || o.Model != "" || o.ResponseStatus != "" {
+		return empty, errors.New("parent lacks an unambiguous rejected gateway response")
+	}
+	if err := s.verifyRejection(directory, auditName, o.GatewayCallID, o.HTTPStatus); err != nil {
+		return empty, err
+	}
+	digest, err := fingerprint(s)
+	return probeApproval{grant: g, digest: digest, reserve: reserve}, err
+}
+
+// Previously observed responses and billing evidence can only be augmented by
+// separately verified accounting. A revised grant never rewrites history.
+func preservesCall(current, archived *probeCall) bool {
+	comparison := *current
+	if archived.Comparison == nil {
+		comparison.Comparison = nil
+	}
+	if len(current.BillingProofs) < len(archived.BillingProofs) || !slices.Equal(current.BillingProofs[:len(archived.BillingProofs)], archived.BillingProofs) {
+		return false
+	}
+	if archived.Billing != nil && !reflect.DeepEqual(current.Billing, archived.Billing) {
+		if current.Billing == nil || !current.Billing.extends(archived.Billing) || !slices.Contains(current.BillingProofs, archived.Billing.EvidenceSHA256) {
+			return false
+		}
+	}
+	comparison.Billing, comparison.BillingProofs = archived.Billing, archived.BillingProofs
+	return reflect.DeepEqual(comparison, *archived)
+}
+
+func (s *probeSuccession) verifyRejection(directory, auditName, gatewayCallID string, status int) error {
+	normalized, err := probeEvidenceBytes(directory, auditName, s.AuditSHA256)
 	if err != nil {
 		return err
 	}
 	var audit rejectionEvidence
 	if err := decodeProbeJSON(normalized, &audit); err != nil || audit.ExecutionID != s.PreviousExecutionID ||
-		audit.PolicySHA256 != s.PreviousPolicySHA256 || audit.GatewayCallID != gatewayCallID || audit.HTTPStatus != 403 || audit.Outcome != "terminal_rejection" ||
+		audit.PolicySHA256 != s.PreviousPolicySHA256 || audit.GatewayCallID != gatewayCallID || audit.HTTPStatus != status || audit.Outcome != "terminal_rejection" ||
 		strings.TrimSpace(audit.Source) == "" || !sha256Text.MatchString(audit.SourceSHA256) {
 		return errors.New("independent audit does not confirm the exact terminal rejection")
 	}
@@ -154,7 +261,7 @@ func (s *probeSuccession) verifyRejection(directory, gatewayCallID string) error
 		ModelResponse *bool  `json:"modelResponseReceived"`
 		Retries       *int   `json:"gatewayAttemptedRetries"`
 	}
-	if json.Unmarshal(source, &upstream) != nil || upstream.RequestID != gatewayCallID || upstream.ExecutionID != s.PreviousExecutionID || upstream.HTTP != 403 ||
+	if json.Unmarshal(source, &upstream) != nil || upstream.RequestID != gatewayCallID || upstream.ExecutionID != s.PreviousExecutionID || upstream.HTTP != status ||
 		upstream.ModelResponse == nil || *upstream.ModelResponse || upstream.Retries == nil || *upstream.Retries != 0 {
 		return errors.New("independent gateway readback does not confirm the original terminal rejection")
 	}

@@ -94,7 +94,11 @@ func verifyProbeEvidence(directory, name, digest string) error {
 }
 
 func probeEvidenceBytes(directory, name, digest string) ([]byte, error) {
-	b, err := privateProbeBytes(filepath.Join(directory, name), maxProbeFileBytes)
+	return probeEvidenceLimited(directory, name, digest, maxProbeFileBytes)
+}
+
+func probeEvidenceLimited(directory, name, digest string, limit int64) ([]byte, error) {
+	b, err := privateProbeBytes(filepath.Join(directory, name), limit)
 	if err != nil || len(b) == 0 {
 		return nil, errors.New("private probe evidence unavailable")
 	}
@@ -509,7 +513,9 @@ type probeGoalBalance struct {
 	RemainingGPUMillis  *int64 `json:"remainingGpuMillis,omitempty"`
 }
 
-func (l *probeLedger) gatewayBalance(goal *gatewayGrant, goalReserve int64, succession *probeSuccession) (gatewayBalance, error) {
+func (l *probeLedger) gatewayBalance(history probeHistory) (gatewayBalance, error) {
+	latest := history.latest()
+	goal := latest.grant
 	left := gatewayBalance{probeBalance: probeBalance{tokens: goal.MaxTokens, millis: int64(goal.MaxSeconds) * 1000}, cost: *goal.Pricing.MaxCostMicros}
 	if goal.Pricing.GPUGoalMillisCap != nil {
 		left.gpu = *goal.Pricing.GPUGoalMillisCap
@@ -523,18 +529,17 @@ func (l *probeLedger) gatewayBalance(goal *gatewayGrant, goalReserve int64, succ
 	var priorElapsed int64
 	for i := range l.Calls {
 		c := &l.Calls[i]
-		g, reserve, digest := goal, goalReserve, l.Policy
-		previous := succession != nil && c.Execution == succession.PreviousExecutionID
-		if previous {
-			g, reserve = succession.original, succession.originalReserve
-		} else if succession != nil {
-			digest = succession.digest
+		approval := history.forExecution(c.Execution)
+		if approval == nil {
+			return left, ErrInvalid
 		}
+		g, reserve, digest := approval.grant, approval.reserve, approval.digest
+		previous := approval != latest
 		gpuCap := int64(0)
 		if g.Pricing.GPUCallMillisCap != nil {
 			gpuCap = *g.Pricing.GPUCallMillisCap
 		}
-		if c.ReservedAt == nil || c.ReservedAt.IsZero() || !slices.Contains(g.Executions, c.Execution) || seenExecutions[c.Execution] || c.Receipt != nil || c.NoCompletion {
+		if c.ReservedAt == nil || c.ReservedAt.IsZero() || seenExecutions[c.Execution] || c.Receipt != nil || c.NoCompletion {
 			return left, ErrInvalid
 		}
 		seenExecutions[c.Execution] = true
@@ -751,7 +756,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 	var ledger probeLedger
 	// At most four bounded billing records are retained. JSON escaping when
 	// re-encoding operator source text can expand each input byte sixfold.
-	if err := readProbeFile(path, 4*7*maxProbeFileBytes, &ledger); err != nil {
+	if err := readProbeFile(path, maxProbeLedgerBytes, &ledger); err != nil {
 		return empty, errors.New("existing private goal ledger required")
 	}
 	if ledger.Policy == "" && ledger.Calls != nil && len(ledger.Calls) == 0 {
@@ -760,31 +765,19 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 	if ledger.Policy != digest || ledger.Calls == nil {
 		return empty, errors.New("goal ledger does not match the approved grant")
 	}
-	succession, err := loadProbeSuccession(directory, &base, &ledger)
+	history, err := loadProbeHistory(directory, &base, &ledger)
 	if err != nil {
 		return empty, err
 	}
-	goal := &base
-	controlsFile := "model-preflight-controls.evidence"
-	if succession != nil {
-		goal = &succession.Grant
-		if execution != succession.PreviousExecutionID {
-			g, digest, controlsFile = goal, succession.digest, "model-preflight-successor-controls.evidence"
-			gateway = modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
-		}
+	approval := history.forExecution(execution)
+	if approval == nil {
+		return empty, errors.New("execution absent from the approved grant history")
 	}
-	if !slices.Contains(g.Executions, execution) {
-		return empty, errors.New("execution absent from the approved grant")
-	}
-	goalReserve, err := goal.Pricing.reservation(goal.InputTokenCap, goal.OutputTokenCap)
-	if err != nil {
-		return empty, err
-	}
-	reserve := goalReserve
-	if succession != nil && g == &base {
-		reserve = succession.originalReserve
-	}
-	left, err := ledger.gatewayBalance(goal, goalReserve, succession)
+	latest := history.latest()
+	goal := latest.grant
+	g, digest, reserve := approval.grant, approval.digest, approval.reserve
+	gateway = modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
+	left, err := ledger.gatewayBalance(history)
 	if err != nil {
 		return empty, err
 	}
@@ -795,7 +788,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 			gpu := left.gpu
 			result.GoalBalance.RemainingGPUMillis = &gpu
 		}
-		if succession != nil && execution == succession.PreviousExecutionID {
+		if approval != latest {
 			result.Connectivity = "failed"
 		}
 		return result, err
@@ -812,7 +805,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		return result, nil
 	}
 	if billingFile != "" {
-		if succession != nil && ledger.SuccessorSHA256 == "" {
+		if len(history) > 1 && ledger.approvalDigest(len(history)) == "" {
 			return result, errors.New("the successor pins this initial ledger; reconcile after its reservation or withdraw the unconsumed successor")
 		}
 		if call == nil || !filepath.IsLocal(billingFile) || filepath.Base(billingFile) != billingFile {
@@ -860,7 +853,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 			result.Status = "blocked"
 			return result, errors.New("gateway probe held by an outstanding execution, expiry or insufficient goal budget")
 		}
-		if err := verifyProbeEvidence(directory, controlsFile, g.Controls.EvidenceSHA256); err != nil {
+		if err := verifyProbeEvidence(directory, approval.controlsFile, g.Controls.EvidenceSHA256); err != nil {
 			return empty, err
 		}
 		if inspect {
@@ -873,10 +866,13 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		now := time.Now().UTC()
 		ledger.Calls = append(ledger.Calls, probeCall{Execution: execution, ReservedAt: &now})
 		call = &ledger.Calls[len(ledger.Calls)-1]
-		if succession != nil {
-			ledger.SuccessorSHA256 = succession.digest
+		if len(history) == 2 {
+			ledger.SuccessorSHA256 = approval.digest
 		}
-		if _, err := ledger.gatewayBalance(goal, goalReserve, succession); err != nil {
+		if len(history) > 2 {
+			ledger.RevisionSHA256s = append(ledger.RevisionSHA256s, approval.digest)
+		}
+		if _, err := ledger.gatewayBalance(history); err != nil {
 			return empty, err
 		}
 		if err := ledger.save(path); err != nil {
@@ -884,14 +880,14 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		}
 		// Even if just the mutable ledger is accidentally restored to its old
 		// copy, this durable single-use claim prevents a second dispatch.
-		if succession != nil {
-			if err := protectedfs.ClaimDirectory(filepath.Join(directory, successorClaim)); err != nil {
+		if approval.claim != "" {
+			if err := protectedfs.ClaimDirectory(filepath.Join(directory, approval.claim)); err != nil {
 				return result, err
 			}
 		}
 		call.Observation = g.observe(ctx, gateway, execution, digest)
 	}
-	left, err = ledger.gatewayBalance(goal, goalReserve, succession)
+	left, err = ledger.gatewayBalance(history)
 	if err != nil {
 		return result, err
 	}

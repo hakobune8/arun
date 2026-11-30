@@ -104,6 +104,7 @@ type probeCall struct {
 }
 
 type probeLedger struct {
+	RevisionSHA256s []string    `json:"revisionSHA256s,omitempty"`
 	SuccessorSHA256 string      `json:"successorSHA256,omitempty"`
 	Policy          string      `json:"policySHA256"`
 	Calls           []probeCall `json:"calls"`
@@ -151,6 +152,7 @@ func (r *PreflightResult) settle(call *probeCall, overrun string) error {
 }
 
 const maxProbeFileBytes = 64 << 10
+const maxProbeLedgerBytes = 4 * 7 * maxProbeFileBytes
 
 func privateProbeBytes(path string, maxBytes int64) ([]byte, error) {
 	st, err := os.Lstat(path)
@@ -239,7 +241,7 @@ type probeBalance struct {
 func (l *probeLedger) balance(p *preflightPolicy) (probeBalance, error) {
 	left := probeBalance{tokens: p.MaxTokens, millis: int64(p.MaxSeconds) * 1000}
 	seenExecutions, seenReceipts := map[string]bool{}, map[string]bool{}
-	if l.SuccessorSHA256 != "" || len(l.Calls) > p.MaxCalls {
+	if len(l.RevisionSHA256s) != 0 || l.SuccessorSHA256 != "" || len(l.Calls) > p.MaxCalls {
 		return probeBalance{}, ErrInvalid
 	}
 	for _, c := range l.Calls {
