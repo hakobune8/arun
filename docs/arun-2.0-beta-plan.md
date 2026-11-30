@@ -154,4 +154,6 @@ Ubuntu 24.04 arm64・非 root・外部ネットワーク切断・Chromium の実
 
 実サーバーの両幅試験は `ARUN_PROJECT_BROWSER=automated go test -count=1 -v -run '^TestProjectBrowser$' ./internal/server` で再現する。Go 1.22.12 の全パッケージ試験、RDAD の race 検査、go vet、golangci-lint v2.1.0、Web の lint・build・smoke・Pilot 判断回帰が通過。配信した `index-faE_nOXj.js` の SHA-256 は `6f5f0abfa9468be82950dd93ed8dc57397d57c9a29977dceadbac0337ce197d2`。
 
+試験追補 `4b07cfe` では、表示後に権限を失効させ、元の停止 ID による再開依頼が HTTP 403 となり、依頼が0件のままであることも確認した。Linux の両幅は43.74秒、macOS の両幅は45.61秒でこの実ブラウザ試験を通過した。2回の再起動では HTTP サーバーを停止・再生成し、親の Go 試験プロセスは稼働を続けた。
+
 10:07 JST に同じオーナーで再入場できる PC 用・モバイル幅用の別ストアを用意した。本人の言葉と保存された操作を照合して初見評価を判定する。10:08 時点では評価中。追加実装・検査は09:52から約16分、09:45までの約40分と合わせて計測済み作業は約56分。評価の返答待ちは別記する。
