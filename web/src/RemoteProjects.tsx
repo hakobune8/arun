@@ -47,7 +47,7 @@ function statusOf(p: RemoteProject, t: T) {
 }
 
 export function RepositoryLink({ project }: { project: RemoteProject }) {
-  return <a className={'text-cyan-os underline ' + wrap} href={remoteLink(project)}>{project.fullName}<span aria-hidden="true"> →</span></a>
+  return <a className={'text-cyan-os underline ' + wrap} href={remoteLink(project)}>{project.fullName}</a>
 }
 
 export function RepositoryStatus({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {

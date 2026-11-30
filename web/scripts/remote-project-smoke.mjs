@@ -181,7 +181,8 @@ export async function checkRemoteProjects(browser, origin, width) {
     await back()
     const beta = overview.getByRole('article').filter({has:repoLink(page,'sample/beta',1)})
     const decision = localCard.getByRole('link',{name:'成果物を確認 · WP-01',exact:true})
-    await localCard.getByText(projectName,{exact:true}).waitFor()
+    const projectLink = localCard.getByRole('link',{name:projectName,exact:true})
+    await projectLink.waitFor()
     await repoLink(localCard,'sample/alpha',1).waitFor()
     await decision.waitFor()
     await localCard.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
@@ -192,6 +193,11 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(await repoLink(overview,'sample/alpha',1).count(),1)
     const cards = overview.getByRole('article')
     assert.equal(await cards.count(),2)
+    assert.deepEqual(await beta.getByRole('heading').allInnerTexts(),['sample/beta'])
+    for (const card of [localCard,beta]) {
+      assert.doesNotMatch(await card.innerText(),/→/)
+      assert.equal(await card.locator('svg.lucide-arrow-right').count(),0)
+    }
     assert.ok(await cards.evaluateAll(([alpha,beta]) =>
       alpha.parentElement === beta.parentElement && getComputedStyle(alpha.parentElement).display === 'grid'
     ),'both active project cards must share the same grid')
@@ -199,6 +205,10 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(await beta.getByText(/通知設定を見直す/).count(),0)
     await layout()
     await page.screenshot({path:`../tmp/wp02-active-issue-titles-${width}.png`,fullPage:true})
+    await projectLink.click()
+    await page.getByTestId('project-detail').getByRole('heading',{name:projectName,exact:true}).waitFor()
+    assert.equal(new URL(page.url()).hash,'#projects/legacy')
+    await back()
     await decision.click()
     await page.getByTestId('rdad-request').getByText(projectName + ' · WP-01',{exact:true}).waitFor()
     assert.ok(await page.getByTestId('rdad-request').getByRole('button',{name:'承認',exact:true}).isEnabled())

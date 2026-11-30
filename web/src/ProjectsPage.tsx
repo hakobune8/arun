@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
+import { ArrowLeft, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import RemoteProjects, { RepositoryLink, RepositoryStatus } from './RemoteProjects'
 import type { RemoteProject } from './RemoteProjects'
@@ -159,8 +159,8 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
       {source && <p className="text-sm font-semibold"><RepositoryLink project={source} /></p>}
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h2 className="min-w-0 break-words text-lg font-semibold">
-          <a data-testid="project-open" className="inline-flex items-center gap-2 hover:text-cyan-os" href={firstPlan ? executionLink(project.id, firstPlan.wp, firstPlan.revisionDigest) : projectLink(project.id)}>
-            {project.name}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+          <a data-testid="project-open" className="underline decoration-line underline-offset-2 hover:text-cyan-os" href={firstPlan ? executionLink(project.id, firstPlan.wp, firstPlan.revisionDigest) : projectLink(project.id)}>
+            {project.name}
           </a>
         </h2>
         <span className={project.status === 'in_progress' || project.status === 'complete' ? 'text-sm text-soft' : 'text-sm text-amber-os'}>{stage(project, t)}</span>
@@ -169,7 +169,7 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     </div>
     {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
       <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
-        {t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {plan.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {plan.wp}
       </a></li>)}</ul>}
     {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
       <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
@@ -185,20 +185,20 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
       <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
         className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
-        {revisionLinkLabel(link.status, t)} · {link.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {revisionLinkLabel(link.status, t)} · {link.wp}
       </a></li>)}</ul>}
     {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
       <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
-        {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}
       </a></li>)}</ul>}
     {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
       <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
-        {t('Review proposal', '変更案を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review proposal', '変更案を確認')} · {wp}
       </a>
     </li>)}</ul>}
     {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
       <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-        {t('Review artifact', '成果物を確認')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review artifact', '成果物を確認')} · {decision.wp}
       </a>
     </li>)}</ul>}
   </article>
