@@ -194,14 +194,14 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
 
   return <section id={requestElementId(request.id)} tabIndex={-1} data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
     <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Artifact', '成果物') : t('Review this change', '変更の判断')}</h3>
-      {!decision && <span className="text-sm text-amber-os">{stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span>}</div>
+      {!decision && (!path || request.state !== 'pending') && <span className="text-sm text-amber-os">{stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span>}</div>
     {stopped && <p className="text-sm">{t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
       <p className="break-words font-semibold">{projectName} · {request.wp}</p>
       <p>{t('Candidate', '候補')} <code>{request.target.candidateSHA.slice(0, 12)}</code> · {request.target.contractVersion}</p>
       {request.target.artifacts.map(a => request.state === 'pending' && current?.result.status === 'Pass'
         ? <ArtifactPreview key={a.path + a.sha256} api={path} request={request.id} manifest={request.target.manifestSHA256} artifact={a} t={t} />
-        : <p key={a.path} className="break-words">{t('Artifact', '成果物')} · {a.path}</p>)}
+        : <p key={a.path} className="break-words">{a.path}</p>)}
       <p>{current?.result.status === 'Pass' ? t('Independently verified', '独立検証に合格')
         : t('Matching independent verification is unavailable.', 'この候補の独立検証結果を確認できません。')}</p>
       {!decision && <p className="text-soft">{decisionExpires ? t('Your deadline', '回答期限') : t('Decision deadline', '判断期限')} · {when(decisionExpires ?? request.expires)}</p>}
@@ -714,6 +714,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
         const evidenceHeld = work.blockedKind === 'signed_evidence'
         const stoppedGate = work.state === 'awaiting_acceptance' && request && acceptanceStopped(request, snapshot.overview, Date.now())
+        const myDecision = work.state === 'awaiting_acceptance' && request?.state === 'pending' &&
+          myDecisions?.some(item => item.requestId === request.id)
         const comparison = phase.comparisons?.[work.id]
         const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
         const attempts = work.attempts ?? []
@@ -723,7 +725,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         const prior = Object.values(phase.requests ?? {}).filter(r => r.wp === work.id && r.id !== request?.id)
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
-            <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') : workLabel(work.state, t)}</span></div>
+            <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') :
+              myDecision ? t('Your decision needed', 'あなたの判断待ち') : workLabel(work.state, t)}</span></div>
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}

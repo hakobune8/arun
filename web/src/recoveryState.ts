@@ -109,6 +109,10 @@ export function evidenceRecoveryStep(owner: string, login: string, t: T) {
     'プロジェクトオーナー' + (owner ? '（' + owner + '）' : '') + 'による検証記録の復元を待っています。')
 }
 
+export function pendingWorker(reason?: string) {
+  return reason && /^waiting for (.+) worker result$/.exec(reason)?.[1]
+}
+
 export function recoveryReason(reason: string, t: T) {
   switch (reason) {
     case signedEvidenceUnavailable:
@@ -171,10 +175,10 @@ export function recoveryReason(reason: string, t: T) {
     case 'Decision target is no longer current':
       return t(reason, '判断対象が変更されています。')
     default: {
-      const worker = /^waiting for (.+) worker result$/.exec(reason)?.[1]
+      const worker = pendingWorker(reason)
       if (worker) {
         const name = worker === 'codex' ? 'Codex' : worker === 'native' ? 'Native' : worker
-        return t('Waiting for the ' + name + ' worker result.', name + ' の実行結果を待っています。')
+        return t('ARUN is waiting for the ' + name + ' result.', 'ARUN が ' + name + ' の実行結果を待っています。')
       }
       const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
       return engine ? t(reason, '計画が指定する実行環境「' + engine + '」を利用できません。') : reason

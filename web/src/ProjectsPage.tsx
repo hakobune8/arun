@@ -5,7 +5,7 @@ import RemoteProjects, { RepositoryLink, RepositoryStatus } from './RemoteProjec
 import type { RemoteProject } from './RemoteProjects'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
-import { evidenceRecoveryStep, executionLink, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
+import { evidenceRecoveryStep, executionLink, pendingWorker, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
 import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -88,7 +88,7 @@ function nextStep(project: Project, login: string, t: T) {
       return mine ? t('Review the stop reason and recovery instructions.', '停止理由と再開条件を確認してください。')
         : t(actor + ' will review the stop reason.', actor + ' が停止理由を確認します。')
     }
-    case 'in_progress': return t('ARUN is working.', 'ARUN が作業中です。')
+    case 'in_progress': return pendingWorker(project.reason) ? '' : t('ARUN is working.', 'ARUN が作業中です。')
     case 'complete': return ''
     case 'unavailable': return t('Refresh to check again. Contact your operator if this continues.', '再取得してください。取得できない場合は運用担当者に連絡してください。')
   }
@@ -258,13 +258,14 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'このプロジェクトは閲覧できません。')}</p></>
     const next = nextStep(project, login, t)
     const focused = !!(route.execution || route.proposal)
+    const reviewingDecision = project.status === 'decision_required' && project.decisions.some(item => item.requestId === route.request)
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
         {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('Project work', '作業一覧')}</a>}
       </nav>
       {!focused && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
-        <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>
+        {!reviewingDecision && <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>}
       </div>}
       {!focused && !!project.planApprovals?.length && <div className="flex flex-wrap gap-2">{project.planApprovals.map(item =>
         <a key={item.wp} data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'}

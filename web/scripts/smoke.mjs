@@ -51,7 +51,8 @@ async function checkViewport(browser, name, width, height) {
   await page.screenshot({ path: `../tmp/webui-${name}.png`, fullPage: true })
   await page.getByRole('combobox', { name: 'UI language' }).selectOption('ja')
   const sampleCard = page.locator('article[data-project-id="sample"]')
-  await sampleCard.getByText('Codex の実行結果を待っています。', { exact: true }).waitFor()
+  await sampleCard.getByText('ARUN が Codex の実行結果を待っています。', { exact: true }).waitFor()
+  assert.equal(await sampleCard.getByText('ARUN が作業中です。', { exact: true }).count(), 0)
   assert.equal(await sampleCard.getByTestId('recovery-status').count(), 0)
   const card = page.locator('[data-project-id="hold"]')
   const next = actor === 'owner' ? /バックアップから検証記録と成果物を復元/ : /プロジェクトオーナー（owner）による検証記録の復元を待って/

@@ -219,6 +219,8 @@ async function verifyBrowsers({ page, api }) {
   const detail = page.getByTestId('project-detail')
   await detail.getByTestId('rdad-request').waitFor()
   await detail.getByTestId('rdad-request').getByRole('heading', { name: /^(成果物|Artifact)$/ }).waitFor()
+  assert.equal(await detail.getByText(mine).filter({ visible: true }).count(), 1)
+  assert.equal(await detail.getByText(/^(判断待ち|Awaiting a decision)$/).filter({ visible: true }).count(), 0)
   assert.equal(await detail.getAttribute('data-project-id'), 'b')
   const artifact = await readVerifiedArtifact(page, 'b', reqB, 'Project B\n')
   for (const url of [artifactURL('a', reqB, artifact.sha256), artifactURL('b', reqB, reqA.target.artifacts[0].sha256)]) {
