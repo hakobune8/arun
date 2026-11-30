@@ -10,7 +10,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXE
 const viewport = width === 390 ? { width, height: 844 } : { width: 1440, height: 1000 }
 const unexpected = []
 
-async function login(actor) {
+async function login(invitation, actor = invitation) {
   const context = await browser.newContext({ viewport, locale: 'ja-JP' })
   const page = await context.newPage()
   await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort())
@@ -19,7 +19,7 @@ async function login(actor) {
     const path = new URL(request.url()).pathname
     if (/^\/api\/(?:runs|orchestrate|orchestrates|schedules|agents|storage|audit)(?:\/|$)/.test(path)) unexpected.push(path)
   })
-  await page.goto(entries[actor])
+  await page.goto(entries[invitation])
   await page.getByTestId('project-list').waitFor()
   // Chromium handles Secure session cookies on loopback. Issue each API
   // request in that signed-in page, including the direct-detail checks.
@@ -216,7 +216,7 @@ async function verifyBrowsers({ page, api }) {
 try {
   const owner = await login('owner')
   await registerAndStart(owner)
-  const reviewer = await login('reviewer')
+  const reviewer = observe ? await login('reviewer') : await login('participant', 'reviewer')
   if (observe) {
     const rows = await listWithStates(reviewer.api, ['in_progress', 'decision_required', 'stopped'])
     assert.equal(rows.reduce((n, row) => n + row.decisions.length, 0), 1)
@@ -235,6 +235,10 @@ try {
     await card(reviewer.page, pending.id).getByTestId('project-decision').click()
     await readVerifiedArtifact(reviewer.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
   } else {
+    await reviewer.page.context().clearCookies()
+    await reviewer.page.goto(entries.participant)
+    await reviewer.page.getByTestId('project-list').waitFor()
+    assert.equal((await json(reviewer.api, origin + '/api/auth/session')).user.login, 'reviewer')
     await verifyBrowsers(reviewer)
   }
   assert.deepEqual(unexpected, [])

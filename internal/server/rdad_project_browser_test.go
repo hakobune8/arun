@@ -188,8 +188,8 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		t.Fatalf("browser: %v", err)
 	}
 	if observe {
-		t.Logf("初見評価の入口（1回限り、25分間） %s", entries["participant"])
-		t.Logf("同じプロファイルでの再表示 %s / 別プロファイル用の予備入口（1回限り） %s", origin, entries["participant-resume"])
+		t.Logf("評価中の参加・再入場用リンク（25分間、同じ試験用評価者） %s", entries["participant"])
+		t.Logf("同じプロファイルでの再表示 %s", origin)
 		timer := time.NewTimer(25 * time.Minute)
 		defer timer.Stop()
 		poll := time.NewTicker(3 * time.Second)
@@ -236,14 +236,23 @@ func projectBrowserLogin(t *testing.T, origin string) map[string]string {
 	t.Setenv("GITHUB_OAUTH_USER_URL", provider.URL+"/user")
 	var entries, tickets, codes, tokens sync.Map
 	links := map[string]string{}
-	for key, actor := range map[string]string{"owner": "owner", "reviewer": "reviewer", "reader": "reader", "participant": "reviewer", "participant-resume": "reviewer"} {
+	for _, actor := range []string{"owner", "reviewer", "reader"} {
 		nonce := randomToken() + randomToken()
 		entries.Store(nonce, actor)
-		links[key] = provider.URL + "/entry/" + nonce
+		links[actor] = provider.URL + "/entry/" + nonce
 	}
+	// Only the synthetic participant can reenter their timed fixture from
+	// the same invitation. Every visit still performs a fresh OAuth exchange.
+	participant := randomToken() + randomToken()
+	links["participant"] = provider.URL + "/entry/" + participant
 	mux.HandleFunc("GET /entry/{nonce}", func(w http.ResponseWriter, r *http.Request) {
-		actor, ok := entries.LoadAndDelete(r.PathValue("nonce"))
+		nonce := r.PathValue("nonce")
+		actor, ok := entries.LoadAndDelete(nonce)
+		if nonce == participant {
+			actor, ok = "reviewer", true
+		}
 		if !ok {
+			t.Log("fixture entry rejected: HTTP 404")
 			http.NotFound(w, r)
 			return
 		}
