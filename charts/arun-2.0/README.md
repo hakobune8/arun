@@ -1,6 +1,6 @@
 # ARUN 2.0 control plane の検証用 chart
 
-この版は WP-01 のローカル検証用。Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を公開する。モデル・GitHub App の資格を使用する機能や Native の独立した実行・検証環境は、後続の結合試験で確認する。
+この版は WP-01 の検証用。Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を公開する。
 
 ## ローカルで確かめる
 
@@ -16,6 +16,8 @@ tlsSecret: arun-web-tls
 ```
 
 ## 運用者が用意するもの
+
+指定 Issue の読取試験には、同じイメージの `arun issue-preflight --repository OWNER/REPO --repository-id ID --issue NUMBER` を使う。実行環境に `GITHUB_APP_ID` と `GITHUB_APP_INSTALLATION_ID` を設定する。検証 Pod では `--app-jwt-stdin` を付け、運用者の Mac で署名した短命 JWT を標準入力から渡す。署名鍵を置く環境で直接試す場合は `GITHUB_APP_PRIVATE_KEY_FILE` に鍵ファイルのパスを指定できる。コマンドは対象リポジトリの Issues 読取に限定したトークンを要求し、リポジトリの不変 ID と名前を照合してから指定 Issue を取得する。成功時の JSON は App・installation・リポジトリ・Issue の識別情報と、取得した内容の SHA-256 を含む。
 
 - **永続領域。** 検証対象 namespace に Bound の専用 PVC を用意する。`ReadWriteOncePod`、または同じ実体のレジストリをマウントし OS の排他ロックを共有できる `ReadWriteOnce` を使う。Controller は稼働中このロックを保持し、競合する起動は復旧・受付の前に止める。対象ストレージで2プロセスの競合と再起動後の引継ぎを試す。元の writer が停止したことを確認してから別の領域へ復元する。運用者は配備直前に context・namespace と claim 名を照合し、以下が失敗する場合は配備を保留する。Pod には Kubernetes API トークンを配布しない。
 

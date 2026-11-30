@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hakobune8/arun/internal/llm"
@@ -35,6 +36,9 @@ type preflightPolicy struct {
 }
 
 const probePrompt = "Reply with OK."
+
+var errProbeOverrun = errors.New("probe usage exceeded its reservation or goal budget; new model calls are blocked")
+var errProbeNoCompletion = errors.New("fixture usage recorded; probe returned no usable completion")
 
 func (p *preflightPolicy) validate() error {
 	u, err := url.Parse(p.Endpoint)
@@ -85,8 +89,9 @@ func (r *ProbeReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type probeCall struct {
-	Execution string        `json:"executionId"`
-	Receipt   *ProbeReceipt `json:"receipt,omitempty"`
+	Execution    string        `json:"executionId"`
+	Receipt      *ProbeReceipt `json:"receipt,omitempty"`
+	NoCompletion bool          `json:"noCompletion,omitempty"`
 }
 
 type probeLedger struct {
@@ -96,13 +101,31 @@ type probeLedger struct {
 
 // PreflightResult contains only fixture usage. Its evidence cannot settle a live invoice.
 type PreflightResult struct {
-	Environment    string        `json:"environment"`
-	Execution      string        `json:"executionId"`
-	Policy         string        `json:"policySHA256"`
-	Status         string        `json:"status"`
-	ReservedTokens int           `json:"reservedTokens"`
-	ReservedMillis int64         `json:"reservedMillis"`
-	Receipt        *ProbeReceipt `json:"receipt,omitempty"`
+	Environment      string        `json:"environment"`
+	Execution        string        `json:"executionId"`
+	Policy           string        `json:"policySHA256"`
+	Status           string        `json:"status"`
+	ReservedTokens   int           `json:"reservedTokens"`
+	ReservedMillis   int64         `json:"reservedMillis"`
+	Receipt          *ProbeReceipt `json:"receipt,omitempty"`
+	OverrunExecution string        `json:"overrunExecutionId,omitempty"`
+	NoCompletion     bool          `json:"noCompletion,omitempty"`
+}
+
+func (r *PreflightResult) settle(call *probeCall, overrun string) error {
+	r.Receipt, r.NoCompletion, r.OverrunExecution = call.Receipt, call.NoCompletion, overrun
+	r.ReservedTokens, r.ReservedMillis = 0, 0
+	switch {
+	case overrun == call.Execution:
+		r.Status = "over_budget"
+		return errProbeOverrun
+	case call.NoCompletion:
+		r.Status = "no_completion"
+		return errProbeNoCompletion
+	default:
+		r.Status = "settled"
+		return nil
+	}
 }
 
 func readPreflight(path string, v any) error {
@@ -149,40 +172,55 @@ func (l *probeLedger) save(path string) error {
 	return protectedfs.SyncParent(path)
 }
 
-func (p *preflightPolicy) matches(r *ProbeReceipt, execution, policy string) bool {
+func (r *ProbeReceipt) matches(execution, policy string) bool {
 	return r.ExecutionID == execution && r.PolicySHA256 == policy && identifier.MatchString(r.ReceiptID) &&
-		r.InputTokens >= 0 && r.InputTokens <= p.InputTokenCap && r.OutputTokens >= 0 && r.OutputTokens <= p.OutputTokenCap &&
-		r.ElapsedMillis > 0 && r.ElapsedMillis <= int64(p.TimeoutSeconds)*1000
+		r.InputTokens >= 0 && r.OutputTokens >= 0 && r.ElapsedMillis > 0
 }
 
-func (l *probeLedger) balance(p *preflightPolicy) (remainingTokens int, remainingMillis int64, err error) {
-	remainingTokens, remainingMillis = p.MaxTokens, int64(p.MaxSeconds)*1000
+func (r *ProbeReceipt) exceedsReservation(p *preflightPolicy) bool {
+	return r.InputTokens > p.InputTokenCap || r.OutputTokens > p.OutputTokenCap || r.ElapsedMillis > int64(p.TimeoutSeconds)*1000
+}
+
+type probeBalance struct {
+	tokens           int
+	millis           int64
+	overrunExecution string
+}
+
+func (l *probeLedger) balance(p *preflightPolicy) (probeBalance, error) {
+	left := probeBalance{tokens: p.MaxTokens, millis: int64(p.MaxSeconds) * 1000}
 	seenExecutions, seenReceipts := map[string]bool{}, map[string]bool{}
 	if len(l.Calls) > p.MaxCalls {
-		return 0, 0, ErrInvalid
+		return probeBalance{}, ErrInvalid
 	}
 	for _, c := range l.Calls {
 		if !identifier.MatchString(c.Execution) || seenExecutions[c.Execution] {
-			return 0, 0, ErrInvalid
+			return probeBalance{}, ErrInvalid
 		}
 		seenExecutions[c.Execution] = true
+		input, output, millis := p.InputTokenCap, p.OutputTokenCap, int64(p.TimeoutSeconds)*1000
 		if c.Receipt == nil {
-			remainingTokens -= p.InputTokenCap + p.OutputTokenCap
-			remainingMillis -= int64(p.TimeoutSeconds) * 1000
-			continue
+			if c.NoCompletion || input+output > left.tokens || millis > left.millis {
+				return probeBalance{}, ErrInvalid
+			}
+		} else {
+			r := c.Receipt
+			if !r.matches(c.Execution, l.Policy) || seenReceipts[r.ReceiptID] {
+				return probeBalance{}, ErrInvalid
+			}
+			seenReceipts[r.ReceiptID] = true
+			input, output, millis = r.InputTokens, r.OutputTokens, r.ElapsedMillis
+			// A receipt may exceed the entire integer-sized budget. Compare
+			// each debit separately and keep the full values in the receipt.
+			if left.overrunExecution == "" && (r.exceedsReservation(p) || input > left.tokens || output > left.tokens-input || millis > left.millis) {
+				left.overrunExecution = c.Execution
+			}
 		}
-		r := c.Receipt
-		if !p.matches(r, c.Execution, l.Policy) || seenReceipts[r.ReceiptID] {
-			return 0, 0, ErrInvalid
-		}
-		seenReceipts[r.ReceiptID] = true
-		remainingTokens -= r.InputTokens + r.OutputTokens
-		remainingMillis -= r.ElapsedMillis
+		left.tokens -= min(left.tokens, input)
+		left.tokens -= min(left.tokens, output)
+		left.millis -= min(left.millis, millis)
 	}
-	if remainingTokens < 0 || remainingMillis < 0 {
-		return 0, 0, ErrInvalid
-	}
-	return remainingTokens, remainingMillis, nil
+	return left, nil
 }
 
 // ModelPreflight durably reserves the shared fixture budget before its only send.
@@ -225,7 +263,7 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 	if ledger.Policy != result.Policy {
 		return result, errors.New("saved probe budget belongs to a different policy")
 	}
-	tokens, millis, err := ledger.balance(&p)
+	left, err := ledger.balance(&p)
 	if err != nil {
 		return result, err
 	}
@@ -239,10 +277,11 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 		unresolved = unresolved || c.Receipt == nil
 	}
 	result.Status = "held"
+	result.OverrunExecution = left.overrunExecution
 	result.ReservedTokens = p.InputTokenCap + p.OutputTokenCap
 	result.ReservedMillis = int64(p.TimeoutSeconds) * 1000
 	if call != nil && call.Receipt != nil {
-		result.Status, result.ReservedTokens, result.ReservedMillis, result.Receipt = "settled", 0, 0, call.Receipt
+		_ = result.settle(call, left.overrunExecution)
 	}
 	var receipt *ProbeReceipt
 	if receiptFile != "" {
@@ -254,10 +293,14 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 			return result, err
 		}
 	} else if call == nil {
+		if left.overrunExecution != "" {
+			result.Status, result.ReservedTokens, result.ReservedMillis = "blocked_by_overrun", 0, 0
+			return result, errProbeOverrun
+		}
 		if err := ctx.Err(); err != nil {
 			return PreflightResult{}, err
 		}
-		if unresolved || len(ledger.Calls) >= p.MaxCalls || tokens < result.ReservedTokens || millis < result.ReservedMillis ||
+		if unresolved || len(ledger.Calls) >= p.MaxCalls || left.tokens < result.ReservedTokens || left.millis < result.ReservedMillis ||
 			!time.Now().Add(time.Duration(p.TimeoutSeconds)*time.Second).Before(p.Expires) {
 			return PreflightResult{}, errors.New("probe held by outstanding usage, expiry or budget")
 		}
@@ -266,18 +309,19 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 		if err := ledger.save(path); err != nil {
 			return PreflightResult{}, err
 		}
-		receipt, err = p.send(ctx, execution, result.Policy)
+		observation, err := p.send(ctx, execution, result.Policy)
 		if err != nil {
 			return result, err
 		}
+		receipt, call.NoCompletion = observation.Receipt, observation.NoCompletion
 	}
 	if receipt != nil {
-		if !p.matches(receipt, execution, result.Policy) || (call.Receipt != nil && *receipt != *call.Receipt) {
+		if !receipt.matches(execution, result.Policy) || (call.Receipt != nil && *receipt != *call.Receipt) {
 			return result, errors.New("receipt does not match the reserved probe")
 		}
 		if call.Receipt == nil {
 			call.Receipt = receipt
-			if _, _, err := ledger.balance(&p); err != nil {
+			if left, err = ledger.balance(&p); err != nil {
 				return result, err
 			}
 			if err := ledger.save(path); err != nil {
@@ -288,11 +332,11 @@ func ModelPreflight(ctx context.Context, directory, execution, receiptFile strin
 	if call.Receipt == nil {
 		return result, errors.New("probe outcome unknown; reconcile the fixture receipt")
 	}
-	result.Status, result.ReservedTokens, result.ReservedMillis, result.Receipt = "settled", 0, 0, call.Receipt
-	return result, nil
+	err = result.settle(call, left.overrunExecution)
+	return result, err
 }
 
-func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*ProbeReceipt, error) {
+func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*probeCall, error) {
 	start := time.Now()
 	deadline := start.Add(time.Duration(p.TimeoutSeconds) * time.Second)
 	if deadline.After(p.Expires) {
@@ -319,24 +363,48 @@ func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*
 		return nil, fmt.Errorf("probe response unavailable: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		return nil, fmt.Errorf("probe returned HTTP %d; reservation retained", resp.StatusCode)
 	}
+	for _, name := range []string{"X-ARUN-Execution-ID", "X-ARUN-Policy-SHA256"} {
+		if values := resp.Header.Values(name); len(values) > 0 && (len(values) != 1 || values[0] != req.Header.Get(name)) {
+			return nil, errors.New("fixture response identity does not match the reserved probe; reservation retained")
+		}
+	}
 	var wire struct {
-		ID    string `json:"id"`
-		Model string `json:"model"`
-		llm.ChatResponse
+		ID      string          `json:"id"`
+		Model   string          `json:"model"`
+		Choices json.RawMessage `json:"choices"`
+		Usage   *struct {
+			Input  *int    `json:"prompt_tokens"`
+			Output *int    `json:"completion_tokens"`
+			Total  *uint64 `json:"total_tokens"`
+		} `json:"usage"`
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, (64<<10)+1))
-	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &wire) != nil || wire.Model != p.Model ||
-		len(wire.Choices) == 0 || wire.Choices[0].Message.Content == "" || wire.Usage == nil {
+	if err != nil || len(data) > 64<<10 || json.Unmarshal(data, &wire) != nil || wire.Model != p.Model || wire.Usage == nil {
 		return nil, errors.New("incomplete probe response; reservation retained")
 	}
 	u := wire.Usage
-	if u.PromptTokens < 1 || u.PromptTokens > p.InputTokenCap || u.CompletionTokens < 1 || u.CompletionTokens > p.OutputTokenCap ||
-		u.TotalTokens != u.PromptTokens+u.CompletionTokens {
+	if u.Input == nil || u.Output == nil || u.Total == nil {
+		return nil, errors.New("missing probe usage; reservation retained")
+	}
+	input, output := *u.Input, *u.Output
+	if input < 0 || output < 0 || *u.Total != uint64(input)+uint64(output) {
 		return nil, errors.New("invalid probe usage; reservation retained")
 	}
 	elapsed := (time.Since(start) + time.Millisecond - 1).Milliseconds()
-	return &ProbeReceipt{ExecutionID: execution, PolicySHA256: policy, ReceiptID: wire.ID, InputTokens: u.PromptTokens, OutputTokens: u.CompletionTokens, ElapsedMillis: elapsed}, nil
+	receipt := &ProbeReceipt{ExecutionID: execution, PolicySHA256: policy, ReceiptID: wire.ID, InputTokens: input, OutputTokens: output, ElapsedMillis: elapsed}
+	// Usage and generation are independent. A refused or filtered completion
+	// can carry authoritative usage even when it has no usable text.
+	var choices []struct {
+		Message struct {
+			Content string `json:"content"`
+			Refusal string `json:"refusal"`
+		} `json:"message"`
+		FinishReason string `json:"finish_reason"`
+	}
+	usable := resp.StatusCode == http.StatusOK && input > 0 && output > 0 && json.Unmarshal(wire.Choices, &choices) == nil &&
+		len(choices) > 0 && strings.TrimSpace(choices[0].Message.Content) != "" && choices[0].Message.Refusal == "" && choices[0].FinishReason != "content_filter"
+	return &probeCall{Execution: execution, Receipt: receipt, NoCompletion: !usable}, nil
 }

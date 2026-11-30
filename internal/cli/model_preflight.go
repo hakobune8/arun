@@ -17,6 +17,10 @@ The operator installs model-preflight-policy.json in the private state directory
 Every execution shares this directory's pinned policy, call, token and time budgets.
 Retry with the same execution ID to read its result. A lost response holds the
 reservation until the operator supplies a matching private fixture receipt.
+An over-budget receipt records actual usage and blocks new calls across restarts.
+The result identifies the execution that exceeded its reservation or goal budget.
+A response with complete usage but no usable completion records its charge and
+reports a failed probe, including when the same execution is read again.
 The private directory holds one policy for the entire local test goal. For example:
 
   {"environment":"local-fixture","goal":"wp01","model":"fixture",
