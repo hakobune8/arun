@@ -342,7 +342,7 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		defer fence.Unlock()
 		active, historical, err := s.legacyMapping(id)
 		if err != nil || historical && (!active || op == "start") {
-			rdadFailure(w, http.StatusConflict, "この案件の旧計画を開始・変更することはできません。案件一覧を更新してください。")
+			rdadFailure(w, http.StatusConflict, "このプロジェクトの旧計画を開始・変更することはできません。プロジェクト一覧を更新してください。")
 			return
 		}
 	}

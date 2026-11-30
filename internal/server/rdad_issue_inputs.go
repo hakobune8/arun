@@ -280,18 +280,18 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 }
 
 func issueFailure(w http.ResponseWriter, err error) {
-	status, msg := http.StatusServiceUnavailable, "GitHub または案件台帳に接続できません。案件を開き直して状態を確認してください。"
+	status, msg := http.StatusServiceUnavailable, "GitHub またはプロジェクト台帳に接続できません。プロジェクトを開き直して状態を確認してください。"
 	switch {
 	case errors.Is(err, errRemoteRecordFull):
 		status, msg = http.StatusInsufficientStorage, remoteCapacityMessage
 	case errors.Is(err, rdad.ErrForbidden), errors.Is(err, github.ErrProjectGitHubDenied):
-		status, msg = http.StatusForbidden, "この案件または Issue を操作する権限がありません。"
+		status, msg = http.StatusForbidden, "このプロジェクトまたは Issue を操作する権限がありません。"
 	case errors.Is(err, rdad.ErrConflict):
-		status, msg = http.StatusConflict, "案件の登録世代または操作が変わりました。案件を開き直してください。"
+		status, msg = http.StatusConflict, "プロジェクトの登録世代または操作が変わりました。プロジェクトを開き直してください。"
 	case errors.Is(err, rdad.ErrInvalid), errors.Is(err, github.ErrProjectGitHubTarget):
-		status, msg = http.StatusBadRequest, "この案件のリポジトリにある Issue 番号または URL を確認してください。"
+		status, msg = http.StatusBadRequest, "このプロジェクトのリポジトリにある Issue 番号または URL を確認してください。"
 	case errors.Is(err, os.ErrNotExist):
-		status, msg = http.StatusNotFound, "案件が見つかりません。"
+		status, msg = http.StatusNotFound, "プロジェクトが見つかりません。"
 	}
 	rdadFailure(w, status, msg)
 }

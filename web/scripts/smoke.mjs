@@ -45,7 +45,7 @@ async function checkViewport(browser, name, width, height) {
   await page.screenshot({ path: `../tmp/webui-${name}.png`, fullPage: true })
   await page.getByRole('combobox', { name: 'UI language' }).selectOption('ja')
   const card = page.locator('[data-project-id="hold"]')
-  const next = actor === 'owner' ? /バックアップから検証記録と成果物を復元/ : /案件オーナー（owner）による検証記録の復元を待って/
+  const next = actor === 'owner' ? /バックアップから検証記録と成果物を復元/ : /プロジェクトオーナー（owner）による検証記録の復元を待って/
   await card.getByText('停止', { exact: true }).waitFor()
   await card.getByText(next).waitFor()
   await card.getByRole('link', { name: 'Recovery project' }).click()

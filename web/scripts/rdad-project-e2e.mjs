@@ -182,6 +182,9 @@ async function verifyBrowsers({ page, api }) {
   assert.deepEqual(rows.map(row => [row.id, row.completed, row.total, row.decisions.length]), [['a', 0, 1, 0], ['b', 0, 1, 1]])
   await page.reload()
   await card(page, 'b').getByTestId('project-decision').waitFor()
+  const mine = /^(あなたの判断待ち|Your decision needed)$/
+  await card(page, 'b').getByText(mine).waitFor()
+  assert.equal(await card(page, 'a').getByText(mine).count(), 0)
   assert.equal(await card(page, 'a').getByTestId('project-decision').count(), 0)
   assert.equal(await page.getByTestId('my-decision-count').innerText(), '1')
   await checkLayout(page)

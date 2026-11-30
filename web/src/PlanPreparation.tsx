@@ -51,11 +51,11 @@ export default function PlanPreparation({ request, owner, login, current, compac
     case 'stale':
       heading = t('Previous draft request closed', '以前の改訂案の作成依頼は終了')
       next = t('The target or its authorization changed. Check the current work and its permissions.',
-        '対象または権限が変わりました。案件の現在の作業と権限を確認してください。')
+        '対象または権限が変わりました。プロジェクトの現在の作業と権限を確認してください。')
       break
     case 'draft':
       heading = ready ? t('Revised plan draft ready', '改訂計画の下書きが届きました') : t('Draft content unavailable', '改訂案の本文を確認できません')
-      next = !ready ? t('Refresh the project to check the complete draft.', '案件を更新し、改訂案の全文を確認してください。')
+      next = !ready ? t('Refresh the project to check the complete draft.', 'プロジェクトを再読み込みし、改訂案の全文を確認してください。')
         : hasExecutionPlan ? t('This signed draft is the basis for the execution plan.', 'この署名済みの下書きは実行計画の根拠として保存されています。')
         : !current ? t('This is the draft for an earlier stop.', '以前の停止時点の改訂案です。')
         : mine ? t('Review the changes and their scope. Execution requires a separately approved plan.', 'あなたが変更内容と対象範囲を確認してください。実行には改訂計画の別途承認が必要です。')
@@ -64,7 +64,7 @@ export default function PlanPreparation({ request, owner, login, current, compac
   }
 
   if (!current && (!preparation || ['accepted', 'received', 'undelivered'].includes(status))) {
-    next = t('This is a record of an earlier stop. Check the current work for its next step.', '以前の停止時点の記録です。次の対応は案件の現在の作業で確認してください。')
+    next = t('This is a record of an earlier stop. Check the current work for its next step.', '以前の停止時点の記録です。次の対応はプロジェクトの現在の作業で確認してください。')
     if (!preparation) heading = t('No draft request recorded at this stop', 'この停止に対する改訂案の依頼記録はありません')
   }
   const detail = preparation?.result?.detail || (preparation?.detail && recoveryReason(preparation.detail, t))

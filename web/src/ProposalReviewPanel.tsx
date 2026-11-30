@@ -111,8 +111,8 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
       </dl>
     </details>
     {!review && (eligible ? <div className="grid gap-3 border-t border-line pt-3">
-      <p className="text-sm">{t('Approval automatically requests a draft for this work from the same authorized recovery agent. The owner reviews the returned draft. Execution requires separate plan approval. Declining records your reason.',
-        '承認すると、同じ復旧エージェントにこの作業の改訂案の下書き作成を自動で依頼します。届いた下書きはオーナーが確認します。実行には改訂計画の別途承認が必要です。見送る場合は理由を記録します。')}</p>
+      <p className="text-sm">{t('Approval asks the recovery agent to draft a revised plan. The owner must approve that plan before work starts.',
+        '承認すると、復旧エージェントに改訂案の作成を依頼します。再開にはオーナーによる改訂計画の承認が必要です。')}</p>
       <label className="grid gap-1 text-sm">{t('Reason (optional to approve, required to decline)', '変更案の判断理由（承認は任意、見送りは必須）')}
         <textarea data-testid="proposal-decision-reason" rows={2} maxLength={2048} value={reason} disabled={sending}
           onChange={event => setReason(event.target.value)} className="min-w-0 resize-y rounded-os border border-line bg-void px-3 py-2 focus:border-cyan-os" /></label>
@@ -123,7 +123,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
         <button type="button" data-testid="proposal-decline" disabled={sending || tooLong || !trimmed} onClick={() => void submit('decline')}
           className={button + ' border-line'}>{t('Decline proposal', '見送り')}</button>
       </div>
-    </div> : !locked && <p className="text-sm text-soft">{t('This proposal is available to read. Check the current project and owner permissions to make a decision.', '変更案を閲覧できます。判断するには、現在の案件とオーナー権限を確認してください。')}</p>)}
+    </div> : !locked && <p className="text-sm text-soft">{t('This proposal is available to read. Check the current project and owner permissions to make a decision.', '変更案を閲覧できます。判断するには、現在のプロジェクトとオーナー権限を確認してください。')}</p>)}
     {error && <div role="alert" className="text-sm text-amber-os">{error} <button type="button" className="underline" onClick={() => onRefresh('')}>{t('Refresh record', '記録を再取得')}</button></div>}
   </section>
 }

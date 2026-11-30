@@ -51,7 +51,8 @@ function stage(project: Project, t: T) {
   switch (project.status) {
     case 'not_started': return project.remoteHistoryOnly ? t('Previous registration', '以前の登録履歴') : t('Not started', '開始前')
     case 'in_progress': return t('In progress', '進行中')
-    case 'decision_required': return t('Awaiting a decision', '判断待ち')
+    case 'decision_required': return project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length
+      ? t('Your decision needed', 'あなたの判断待ち') : t('Awaiting a decision', '判断待ち')
     case 'stopped': return t('Stopped', '停止')
     case 'complete': return t('Complete', '完了')
     case 'unavailable': return t('Status unavailable', '取得失敗')
@@ -70,27 +71,25 @@ function nextStep(project: Project, login: string, t: T) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
   if (currentPlan(project) && !project.decisions.length) return ''
-  const actor = project.nextActor || t('the project owner', '案件オーナー')
+  const actor = project.nextActor || t('the project owner', 'プロジェクトオーナー')
   switch (project.status) {
     case 'not_started': return project.canStart
-      ? t('Open this project to start its phase.', '案件を開いて Phase を開始してください。')
+      ? t('Open this project to start its phase.', 'プロジェクトを開いて Phase を開始してください。')
       : t('Waiting for ' + actor + ' to start the phase.', actor + ' が Phase を開始するのを待っています。')
     case 'decision_required':
-      if (!project.decisions.length && project.proposalReviews?.length) return ''
-      return project.decisions.length
-      ? t('Review the verified change and record your decision.', '検証された変更を確認し、判断を記録してください。')
-      : t('Waiting for a decision from ' + actor + '.', actor + ' の判断を待っています。')
+      if (project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length) return ''
+      return t(actor + ' will decide.', actor + ' が判断します。')
     case 'stopped': {
       if (project.stopId || (project.recoveryRequest && !project.planRevision?.approvedAt)) return ''
       const mine = actor.toLowerCase() === login.toLowerCase()
       const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
-      if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこの案件の再開担当です。')
+      if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこのプロジェクトの再開担当です。')
         : t(' You (' + login + ') can wait for the owner.', 'あなた（' + login + '）はオーナーの対応を待ってください。'))
       return mine ? t('Review the stop reason and recovery instructions.', '停止理由と再開条件を確認してください。')
         : t('Waiting for ' + actor + ' to review the stop reason.', actor + ' が停止理由を確認するのを待っています。')
     }
-    case 'in_progress': return t('ARUN is running this work. No action needed now.', 'ARUN が作業を進めています。今は対応不要です。')
-    case 'complete': return t('No further action is needed.', '対応は完了しています。')
+    case 'in_progress': return t('ARUN is working. No action needed.', 'ARUN が作業中です。対応は不要です。')
+    case 'complete': return ''
     case 'unavailable': return t('Refresh to check again. Contact your operator if this continues.', '再取得してください。取得できない場合は運用担当者に連絡してください。')
   }
 }
@@ -133,7 +132,7 @@ function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoi
         {candidates.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
       </select>
     </label>
-    <button data-testid="project-register" className={button} disabled={busy}>{t('Register project', '案件を登録')}</button>
+    <button data-testid="project-register" className={button} disabled={busy}>{t('Register project', 'プロジェクトを登録')}</button>
     {error != null && <p role="alert" className="w-full text-red-os">{explain(error, t)}</p>}
   </form>
 }
@@ -168,7 +167,7 @@ function ProjectCard({ project, login, onRefresh, t }: {
         {t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {plan.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a></li>)}</ul>}
     {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
-      {t('Visible work completed', '閲覧できる作業の完了数')} {project.completed} / {project.total}
+      <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
       {project.currentWP && <> · {project.currentWP}</>}
     </p>}
     {next && <p className="text-sm">{next}</p>}
@@ -176,7 +175,7 @@ function ProjectCard({ project, login, onRefresh, t }: {
     {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
     {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
     {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
-      wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
+      wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', 'プロジェクトオーナー')}
       login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
     {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
       <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
@@ -242,11 +241,11 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   }, [index, route.id, hash])
 
   const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">
-    <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', '案件一覧に戻る')}</a>
+    <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', 'プロジェクト一覧に戻る')}</a>
   if (failure != null) return <>{route.id && back}<div role="alert">{explain(failure, t)}
     <button type="button" className={button + ' ml-2'} onClick={refresh}>{t('Refresh', '再取得')}</button>
     {failure instanceof ApiError && failure.status === 401 && <a href="/auth/login" className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
-  if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', '案件を読み込み中…')}</p></>
+  if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', 'プロジェクトを読み込み中…')}</p></>
   const projects = index.projects.map(project => ({ ...project,
     decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
     planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) }))
@@ -254,12 +253,12 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   if (hash.startsWith('#repositories/')) return <RemoteProjects {...remotes} />
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
-    if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'この案件は閲覧できません。')}</p></>
+    if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'このプロジェクトは閲覧できません。')}</p></>
     const next = nextStep(project, login, t)
     const focused = !!(route.execution || route.proposal)
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
-        {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('View project work', '案件の作業を表示')}</a>}
+        {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('View project work', 'プロジェクトの作業を表示')}</a>}
       </nav>
       {!focused && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
@@ -281,17 +280,19 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   const proposals = projects.reduce((sum, project) => sum + (project.proposalReviews?.length ?? 0), 0)
   return <section data-testid="project-list" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
-      <div><h1 className="text-2xl font-semibold">{t('Projects', '案件一覧')}</h1>
-        <p className="mt-2 text-soft">{t('Verified candidates awaiting your decision', '自分の判断待ち（検証済み候補）')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
-          {projects.some(project => project.status === 'unavailable') && <> ({t('available projects only', '取得できた案件のみ')})</>}
+      <div><h1 className="text-2xl font-semibold">{t('Projects', 'プロジェクト一覧')}</h1>
+        <p className="mt-2 flex flex-wrap gap-x-2 text-soft">
+          <span>{t('Awaiting your decision', '自分の判断待ち')}</span>
+          <span>{(approvals > 0 || proposals > 0) && t('Artifacts ', '成果物 ')}<strong data-testid="my-decision-count" className="text-ink">{count}</strong>{t('', '件')}</span>
+          {approvals > 0 && <span>{t('Restart plans ', '再開計画 ')}<strong data-testid="my-plan-approval-count" className="text-ink">{approvals}</strong>{t('', '件')}</span>}
+          {proposals > 0 && <span>{t('Proposals ', '変更案 ')}<strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong>{t('', '件')}</span>}
+          {projects.some(project => project.status === 'unavailable') && <span>({t('available projects only', '取得できたプロジェクトのみ')})</span>}
         </p>
-        {approvals > 0 && <p className="text-soft">{t('Execution plans awaiting your approval', '自分の判断待ち（再開する実行計画）')} · <strong data-testid="my-plan-approval-count" className="text-ink">{approvals}</strong></p>}
-        {proposals > 0 && <p className="text-soft">{t('Plan changes awaiting your decision', '自分の判断待ち（計画の変更案）')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
       </div>
       <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初の案件を登録してください。')}</p>}
+    {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初のプロジェクトを登録してください。')}</p>}
     <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} onRefresh={afterAction} t={t} />)}</div>
     <RemoteProjects {...remotes} />
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />

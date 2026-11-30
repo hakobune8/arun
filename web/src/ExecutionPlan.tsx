@@ -17,17 +17,17 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
     blockedStep = evidenceRecoveryStep(owner, login, t)
   } else if (plan.reason === 'No authorized registered Native environment matches this draft') {
     blockedStep = t('The operator must register the Native environment authorized for this project, work package and draft. Then recheck the conditions.',
-      '運用担当者が、この案件・WP・下書きに許可する Native 環境を登録する必要があります。登録後に条件を再確認してください。')
+      '運用担当者が、このプロジェクト・WP・下書きに許可する Native 環境を登録する必要があります。登録後に条件を再確認してください。')
   } else if (plan.reason === 'The authorized Native worker is unavailable') {
     blockedStep = t('The operator checks the registered Native worker and its executable. Recheck the conditions when it is available.',
       '運用担当者が登録済み Native ワーカーの稼働と実行ファイルを確認します。復旧後に条件を再確認してください。')
   } else if (plan.reason === 'The execution grant is unavailable or expired') {
-    blockedStep = t('Ask the project owner to check the execution grant and its deadline.', '案件オーナーが実行権限と期限を確認する段階です。')
+    blockedStep = t('Ask the project owner to check the execution grant and its deadline.', 'プロジェクトオーナーが実行権限と期限を確認する段階です。')
   } else if (plan.reason === 'The revised candidate verification evidence is unavailable') {
     blockedStep = t('The verification operator checks that the evidence matches this execution and its candidate. Recheck the conditions once the evidence is available.',
       '検証担当者が、この実行と候補に対応する検証記録を確認します。証拠がそろったら「条件を再確認」で表示を更新してください。')
   } else if (plan.reason === 'The reservation exceeds the remaining project budget') {
-    blockedStep = t(owner + ' checks the required reservation against the project’s remaining budget.', owner + ' が必要な予約額と案件の残予算を照合します。')
+    blockedStep = t(owner + ' checks the required reservation against the project’s remaining budget.', owner + ' が必要な予約額とプロジェクトの残予算を照合します。')
   }
   const labels = {
     blocked: plan.reason === signedEvidenceUnavailable ? t('Acceptance on hold', '受入判断は停止中') : t('Revised plan stopped', '改訂計画は停止中'),
@@ -38,7 +38,7 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
   }
   const next = {
     blocked: blockedStep,
-    ready: expired ? t('The project owner must check the execution grant and its deadline.', '案件オーナーが現在の実行権限と期限を確認する段階です。') : mine && plan.canApprove ? t('You can approve resuming this work under the revised plan.', 'あなたがこの計画で作業を再開するか判断してください。')
+    ready: expired ? t('The project owner must check the execution grant and its deadline.', 'プロジェクトオーナーが現在の実行権限と期限を確認する段階です。') : mine && plan.canApprove ? t('You can approve resuming this work under the revised plan.', 'あなたがこの計画で作業を再開するか判断してください。')
       : t(owner + ' reviews the plan and authorizes execution.', owner + ' が計画を確認して実行を承認します。'),
     approved: t('ARUN will ask the execution worker to resume the work under this plan.', 'ARUN がこの計画での作業再開を実行担当に依頼します。'),
     dispatched: t((plan.worker || 'ARUN') + ' has been assigned the work. Wait for its candidate and verification.',
@@ -141,11 +141,11 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
     <details className="grid min-w-0 gap-3 rounded-os border border-line p-3">
       <summary data-testid="execution-plan-details" className="cursor-pointer text-sm font-semibold">{t('Execution conditions and plan versions', '実行条件・予算・計画の版を確認')}</summary>
     <dl className="grid min-w-0 gap-3 rounded-os bg-void p-3 sm:grid-cols-2">
-      <Field label={t('Repository scope', '対象リポジトリ')}>{t('Repository registered for project ', 'この案件に登録されたリポジトリ · ')}{projectId}</Field>
-      <Field label={t('Project owner', '案件オーナー')}>{owner}</Field>
+      <Field label={t('Repository scope', '対象リポジトリ')}>{t('Repository registered for project ', 'このプロジェクトに登録されたリポジトリ · ')}{projectId}</Field>
+      <Field label={t('Project owner', 'プロジェクトオーナー')}>{owner}</Field>
       <Field label={t('Previous engine', '変更前の実行環境')}>{plan.fromEngine}</Field>
       <Field label={t('Revised engine', '変更後の実行環境')}>{plan.toEngine || unknown}</Field>
-      <Field label={t('Registered environment', '案件に登録された環境')}>{plan.environmentId || unknown}</Field>
+      <Field label={t('Registered environment', 'プロジェクトに登録された環境')}>{plan.environmentId || unknown}</Field>
       <Field label={t('Assigned worker', '実行担当ワーカー')}>{plan.worker || unknown}</Field>
       <Field label={t('Approved files', '変更対象ファイル')}>{plan.files?.join('\n')}</Field>
       <Field label={t('Contract / target OS', '検証契約 / 対象 OS')}>{plan.contract?.version} · {plan.contract?.target_os}</Field>

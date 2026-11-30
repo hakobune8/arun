@@ -196,7 +196,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
     <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Review the artifact and decide', '成果物を確認して判断') : t('Review this change', '変更の判断')}</h3>
       <span className="text-sm text-amber-os">{decision ? actionName(decision.action, t) :
         stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span></div>
-    {stopped && <p className="text-sm">{t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')}</p>}
+    {stopped && <p className="text-sm">{t('The project owner checks the decision authority and deadline.', 'プロジェクトオーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
       <p className="break-words font-semibold">{projectName} · {request.wp}</p>
       <p>{t('Candidate', '候補')} <code>{request.target.candidateSHA.slice(0, 12)}</code> · {request.target.contractVersion}</p>
@@ -321,14 +321,14 @@ function ExecutionEvidence({ work, plan, phase, overview, projectName, path, rev
       next = t('The acceptance decision for this candidate is complete.', 'この候補の受入判断は完了しました。')
     } else if (decision.action === 'return') {
       label = t('Candidate returned for changes', '成果物は差戻し済み')
-      next = t('The decision is recorded. The project owner reviews the requested changes.', 'この候補への判断は完了しました。案件オーナーが差戻し理由を確認します。')
+      next = t('The owner reviews the requested changes.', 'オーナーが差戻し理由を確認します。')
     } else {
       label = t('Candidate rejected', '成果物は却下済み')
-      next = t('The decision is recorded. The project owner reviews the rejection reason.', 'この候補への判断は完了しました。案件オーナーが却下理由を確認します。')
+      next = t('The owner reviews the rejection reason.', 'オーナーが却下理由を確認します。')
     }
   } else if (gate && work.state === 'awaiting_acceptance' && acceptanceStopped(gate, overview, now)) {
     label = t('Acceptance on hold', '受入判断は停止中')
-    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+    next = t('The project owner checks the decision authority and deadline.', 'プロジェクトオーナーが判断権限と期限を確認します。')
   } else if (eligible) {
     label = t('Result verified · candidate acceptance pending', '検証結果が届きました・成果物の受入判断待ち')
     next = changed && myGrant ? t('The candidate has changed. Open the latest result before deciding.', '判断対象が変わりました。最新の候補を開いて、成果物を確認してください。')
@@ -337,12 +337,12 @@ function ExecutionEvidence({ work, plan, phase, overview, projectName, path, rev
         gate!.owner + ' または判断権限を持つ担当者が回答します。あなたは下の成果物と検証結果を確認できます。')
   } else if (pending && currentPlan) {
     label = t('Acceptance on hold', '受入判断は停止中')
-    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+    next = t('The project owner checks the decision authority and deadline.', 'プロジェクトオーナーが判断権限と期限を確認します。')
   } else if (work.state === 'verified' && check?.result.status === 'Pass') {
     label = t('Verification complete', '検証完了')
     next = t('This work has finished its required checks.', 'この作業の必須検査は完了しています。')
   } else {
-    next = t('For the current work and its next step, open project work.', '次の対応は「案件の作業を表示」で確認できます。')
+    next = t('For the current work and its next step, open project work.', '次の対応は「プロジェクトの作業を表示」で確認できます。')
   }
   return <section className="grid min-w-0 gap-2">
     <strong role="status" data-testid="execution-plan-status" data-status="resumed">{label}</strong>
@@ -650,14 +650,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       owner={overview.owner} login={overview.actor} revision={selectedRevision} source={source} authorized={authorized} grantExpiry={overview.expires}
       onRefresh={onProjectRefresh} t={t}>
       {plan.status === 'resumed' && <><ExecutionEvidence work={work} plan={plan} phase={phase} overview={overview} projectName={projectName || projectId}
-        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p></>}
+        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在のプロジェクトの予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p></>}
     </ExecutionPlan>
   }
   if (projectId && executionWP && snapshot) {
     const work = phase?.work[executionWP]
     return <div className="grid min-w-0 gap-3">
       {work?.planRevision && executionPanel(work, work.planRevision) ||
-        <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。案件の現在の作業を確認してください。')}</p>}
+        <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。プロジェクトの現在の作業を確認してください。')}</p>}
     </div>
   }
   if (projectId && initialProposalWP && snapshot && onProjectRefresh) {
@@ -682,7 +682,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         hasExecutionPlan={work?.planRevision?.requestId === selected.id} currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
         expires={overview.expires} onRefresh={onProjectRefresh} t={t} />
         : <p role="status" className="text-sm">{t('The selected proposal is no longer available. Check the project’s current work.',
-          '選んだ変更案を取得できません。案件の現在の作業を確認してください。')}</p>}
+          '選んだ変更案を取得できません。プロジェクトの現在の作業を確認してください。')}</p>}
       {actionable && current !== selected && <a className={button + ' justify-self-start'} href={proposalLink(projectId, initialProposalWP, current)}>
         {t('Review the current proposal', '最新の変更案を確認して判断')}</a>}
     </div>
@@ -711,7 +711,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         : t('This phase has not started.', 'この Phase は開始前です。')}</p>
         {!remoteHistoryOnly && projectId && (canStart
           ? <button data-testid="project-start" type="button" className={button} onClick={() => void start()} disabled={starting}>{t('Start phase', 'Phase を開始')}</button>
-          : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', '案件オーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
+          : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', 'プロジェクトオーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
         {startError != null && <p role="alert">{explain(startError, t)}</p>}
       </div>}
       {phase && Object.values(phase.work).map(work => {
@@ -729,10 +729,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
             <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') : workLabel(work.state, t)}</span></div>
           {(work.state === 'verified' || work.state === 'awaiting_acceptance') && <p className="text-sm text-soft">
-            {stoppedGate ? t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
-              : work.state === 'awaiting_acceptance' ? t('Contract verified. Awaiting a human decision for this candidate.', '契約検証に合格しました。この候補は人による受入判断を待っています。')
-              : t('Contract verified. This package finished its required checks.', '契約検証に合格しました。この WP の必須検査は完了しています。')}</p>}
-          {work.state === 'accepted' && <p className="text-sm text-green-os">{t('Human acceptance recorded for this candidate.', 'この候補に対する受入判断が記録されています。')}</p>}
+            {stoppedGate ? t('The project owner checks the decision authority and deadline.', 'プロジェクトオーナーが判断権限と期限を確認します。')
+              : t('Contract checks passed.', '契約検証に合格しました。')}</p>}
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}

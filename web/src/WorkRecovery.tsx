@@ -7,7 +7,7 @@ import type { RecoveryFields, RecoveryRequest } from './recoveryState'
 
 function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, canReviewProposal: boolean, t: T) {
   const agent = request.agent || t('the recovery agent', '復旧エージェント')
-  if (request.review) return [proposalOutcome(request.review.action, t), request.review.action === 'approve' ? '' : t('The owner recorded the decision to decline this proposal.', '案件オーナーがこの変更案を見送った理由を記録しました。')]
+  if (request.review) return [proposalOutcome(request.review.action, t), request.review.action === 'approve' ? '' : t('The owner recorded the decision to decline this proposal.', 'プロジェクトオーナーがこの変更案を見送った理由を記録しました。')]
   switch (request.status) {
     case 'accepted':
       if (request.detail) return [t('Awaiting the agent’s receipt', 'AIエージェントの受領を確認中'), mine
@@ -35,7 +35,7 @@ function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, ca
     case 'proposal':
       if (mine && !canReviewProposal) return [t('Recorded plan change', '変更案の記録'),
         t('You can read the proposal here. Check current project permissions to make a decision.',
-          '変更案を閲覧できます。この変更案について判断するには、現在の案件の権限を確認してください。')]
+          '変更案を閲覧できます。この変更案について判断するには、現在のプロジェクトの権限を確認してください。')]
       return [t('Plan change awaiting an owner decision', '変更案の判断待ち'), mine
         ? t('Review the proposed change and its reason, then approve or decline the proposal.',
           '変更案と根拠を確認し、変更方針を承認するか、見送るかを判断してください。')
@@ -117,9 +117,9 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
         </dl>
     </details>}
     {stopId && !sameStop && <p>{maySend
-      ? t('Ask the AI agent to check this stop and resume work under the current plan if possible.',
-        'AIエージェントに停止理由の確認と、現在の計画で可能な範囲での再開を依頼できます。')
-      : mine ? t('Check the permission and expiry for requesting recovery on this project.', 'この案件の再開依頼権限と期限を確認してください。')
+      ? t('The agent checks whether the current plan can resume.',
+        'エージェントが現在の計画で再開できるか確認します。')
+      : mine ? t('Check the permission and expiry for requesting recovery on this project.', 'このプロジェクトの再開依頼権限と期限を確認してください。')
         : t('Wait for ' + owner + ' to request recovery from the AI agent.', owner + ' からAIエージェントへの再開依頼を待っています。')}</p>}
     {maySend && <button data-testid="recovery-request" type="button" disabled={sending} onClick={() => void submit()}
       className="min-h-10 rounded-os border border-cyan-os/50 px-3 text-cyan-os hover:bg-panel-2 disabled:opacity-50">

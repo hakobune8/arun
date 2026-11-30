@@ -59,7 +59,7 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
         : session.rdadProjectsEnabled ? <ProjectsPage language={language} login={session.user?.login ?? ''} />
         : pilot ? <><div><button className="text-sm text-cyan-os" type="button" onClick={() => setPilotRevision(value => value + 1)}>RDAD</button></div>
           <RdadPage key={pilotRevision} language={language} /></>
-        : <section><h1 className="text-xl font-semibold">{t('Project setup required', '案件の初期設定が必要です')}</h1>
+        : <section><h1 className="text-xl font-semibold">{t('Project setup required', 'プロジェクトの初期設定が必要です')}</h1>
           <p className="mt-2 text-soft">{t('Ask your operator to configure the repositories and plans that the project owner may register.',
             '運用担当者に、オーナーが登録できるリポジトリと計画の設定を依頼してください。')}</p></section>}
     </main>

@@ -29,7 +29,7 @@ var rootCmd = &cobra.Command{
 Start the server with ARUN_RDAD_PROJECTS=/absolute/path/catalog.json arun serve.
 Sign in to the Web UI to register a project, start its Phase, and review results.
 
-案件は Web の案件一覧で登録し、案件詳細から Phase を開始します。
+Web のプロジェクト一覧で登録し、登録したプロジェクトの詳細画面から Phase を開始します。
 導入手順は配布物の docs/arun-2.0-install.md を参照してください。`,
 	SilenceUsage:  true,
 	SilenceErrors: true,
@@ -43,7 +43,7 @@ func Execute() {
 	}
 }
 
-const retiredGuidance = "2.0 では arun serve で起動し、Web の案件一覧で登録、案件詳細で Phase を開始します。終了する機能は docs/arun-1.x-end-of-support.md を参照してください。"
+const retiredGuidance = "2.0 では arun serve で起動し、Web のプロジェクト一覧で登録し、詳細画面から Phase を開始します。終了する機能は docs/arun-1.x-end-of-support.md を参照してください。"
 
 func init() {
 	rootCmd.AddCommand(versionCmd)

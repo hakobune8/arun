@@ -121,7 +121,7 @@ const remoteRecordLimit = 64 << 20
 
 var errRemoteRecordFull = errors.New("remote project registry capacity reached")
 
-const remoteCapacityMessage = "案件台帳の保存上限に達しました。運用担当者に台帳の容量を確認してください。"
+const remoteCapacityMessage = "プロジェクト台帳の保存上限に達しました。運用担当者に台帳の容量を確認してください。"
 
 // Reserve room to record an unlink and, while a POST is outstanding, the
 // largest admissible Issue plus its operation metadata. Concurrent activity

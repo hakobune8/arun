@@ -114,18 +114,18 @@ func (s *Server) remoteHoldReason(p *remoteProject, actor string) string {
 	}
 	phase, cfg, err := s.legacyPhase(p.LegacyProjectID, actor)
 	if err != nil {
-		return "所管者が元の案件の権限と保存先を確認してください。"
+		return "所管者が元のプロジェクトの権限と保存先を確認してください。"
 	}
 	c, err := phase.rdadController(*cfg)
 	if err != nil {
-		return "所管者が元の案件の状態と予算を確認してください。"
+		return "所管者が元のプロジェクトの状態と予算を確認してください。"
 	}
 	state, err := c.Snapshot()
 	if errors.Is(err, rdad.ErrNotStarted) {
 		return ""
 	}
 	if err != nil {
-		return "所管者が元の案件の状態と予算を確認してください。"
+		return "所管者が元のプロジェクトの状態と予算を確認してください。"
 	}
 	return remotePhaseHold(&cfg.Plan, state)
 }
@@ -161,14 +161,14 @@ func remotePhaseHold(plan *rdad.Plan, state *rdad.State) string {
 		case "awaiting_acceptance":
 			return wp + " の成果物について、所管者が判断を記録してください。"
 		case "rejected":
-			return wp + " の成果物は却下済みです。所管者が元の案件で却下理由を確認し、計画の見直しを判断してください。"
+			return wp + " の成果物は却下済みです。所管者が元のプロジェクトで却下理由を確認し、計画の見直しを判断してください。"
 		case "blocked", "failed", "changes_requested", "awaiting_proposal", "indeterminate":
 			if plan.Revoked || !time.Now().Before(plan.Expires) {
-				return wp + " は停止中です。所管者が元の案件の計画と権限の有効期限を確認してください。"
+				return wp + " は停止中です。所管者が元のプロジェクトの計画と権限の有効期限を確認してください。"
 			}
-			return wp + " は停止中です。所管者が元の案件で停止理由を確認し、必要に応じて AI エージェントに再開を依頼してください。"
+			return wp + " は停止中です。所管者が元のプロジェクトで停止理由を確認し、必要に応じて AI エージェントに再開を依頼してください。"
 		default:
-			return wp + " の作業が残っています。所管者が元の案件で担当と進捗を確認してください。"
+			return wp + " の作業が残っています。所管者が元のプロジェクトで担当と進捗を確認してください。"
 		}
 	}
 	return ""
@@ -181,13 +181,13 @@ func remoteFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, rdad.ErrForbidden), errors.Is(err, arungh.ErrProjectGitHubDenied):
 		rdadFailure(w, 403, "このリポジトリを操作する権限を確認できません。所管者が登録権限と GitHub App の設定を確認してください。")
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, arungh.ErrProjectGitHubTarget):
-		rdadFailure(w, 404, "対象の案件またはリポジトリを確認できません。案件一覧を更新してください。")
+		rdadFailure(w, 404, "対象のプロジェクトまたはリポジトリを確認できません。プロジェクト一覧を更新してください。")
 	case errors.Is(err, rdad.ErrConflict):
-		rdadFailure(w, 409, "登録状態または操作の対象が変わりました。案件一覧を更新してください。")
+		rdadFailure(w, 409, "登録状態または操作の対象が変わりました。プロジェクト一覧を更新してください。")
 	case errors.Is(err, rdad.ErrInvalid):
-		rdadFailure(w, 400, "案件、世代、操作 ID を確認してください。")
+		rdadFailure(w, 400, "プロジェクト、世代、操作 ID を確認してください。")
 	default:
-		rdadFailure(w, 503, "案件台帳または GitHub との接続を確認できません。所管者が接続状態を確認してください。")
+		rdadFailure(w, 503, "プロジェクト台帳または GitHub との接続を確認できません。所管者が接続状態を確認してください。")
 	}
 }
 
