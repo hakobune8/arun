@@ -5,8 +5,8 @@ import ArtifactPreview from './ArtifactPreview'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
-import { proposalLink, proposalTarget, recoveryReason, waitingForAgent } from './recoveryState'
-import type { RecoveryFields } from './recoveryState'
+import { proposalLink, proposalOutcome, proposalTarget, recoveryReason, waitingForAgent } from './recoveryState'
+import type { ProposalAction, RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
@@ -56,7 +56,7 @@ type Phase = {
   comparisons?: Record<string, Comparison>
   goal: string; phase: string; planVersion: string; planSHA256: string
   work: Record<string, Work>; requests?: Record<string, Gate>
-  events?: { sequence: number; at: string; wp?: string; actor: string; action: string; reason?: string; requestId?: string; targetSHA256?: string; decision?: Action; outcome?: string }[]
+  events?: { sequence: number; at: string; wp?: string; actor: string; action: string; reason?: string; requestId?: string; targetSHA256?: string; decision?: Action | ProposalAction; outcome?: string }[]
 }
 type Overview = {
   actor: string; role: string; owner: string; planVersion: string; expires: string; revoked: boolean
@@ -582,6 +582,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       {phase && Object.values(phase.work).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
         const comparison = phase.comparisons?.[work.id]
+        const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
         const attempts = work.attempts ?? []
         const checks = checksFor(attempts)
         const current = request && matchingCheck(request, checks)
@@ -603,6 +604,13 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             href={proposalLink(projectId, work.id, work.recoveryRequest)}>
             {proposalReviews?.includes(work.id) && !work.recoveryRequest.review
               ? t('Review and decide on the proposal', '変更案を確認して判断') : t('View proposal record', '変更案の記録を表示')}</a>}
+          {projectId && earlierProposals.length > 0 && <details className="min-w-0 border-t border-line pt-3">
+            <summary className="cursor-pointer text-sm">{t('Earlier plan proposals', '過去の変更案')} ({earlierProposals.length})</summary>
+            <ul className="mt-2 grid gap-2 text-sm">{earlierProposals.map(record =>
+              <li key={record.id}><a className="text-cyan-os underline" href={proposalLink(projectId, work.id, record)}>
+                {record.review ? proposalOutcome(record.review.action, t) : t('View previous proposal', '過去の変更案を表示')}
+                {record.requestedAt && <> · {when(record.requestedAt)}</>}
+              </a></li>)}</ul></details>}
           {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
             <dl className="grid gap-3 sm:grid-cols-2">
               <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>
@@ -632,8 +640,11 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       {!!phase?.events?.length && <details className={panel}>
         <summary className="cursor-pointer font-medium">{t('Phase history', 'Phase 履歴')} ({phase.events.length})</summary>
         <ol className="mt-3 grid gap-2">{phase.events.map(e => <li key={e.sequence} className="grid gap-1 border-t border-line pt-2 text-sm">
-          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action}</p>
-          {e.requestId && <p className="break-all text-xs text-soft">{t('Request ID', '要求 ID')} · {e.requestId} · {e.decision && actionName(e.decision, t)} · {e.outcome}</p>}
+          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action}</p>
+          {e.requestId && <p className="break-all text-xs text-soft">{t('Request ID', '要求 ID')} · {e.requestId}
+            {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
+              ? <> · {proposalOutcome(e.decision, t)}</> : <>{e.decision && e.decision !== 'decline' && <> · {actionName(e.decision, t)}</>}{e.outcome && <> · {e.outcome}</>}</>}
+          </p>}
           {e.targetSHA256 && <p className="break-all text-xs text-soft">Target SHA-256 · <code>{e.targetSHA256}</code></p>}
           {e.reason && <p className="whitespace-pre-wrap break-words text-soft">{e.reason}</p>}
         </li>)}</ol></details>}
