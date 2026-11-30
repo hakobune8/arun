@@ -19,7 +19,7 @@ cd "$candidate"
 バージョン表示は `ARUN 2.0.0-beta.1` です。Web 画面は `bin/arun` に同梱されています。サーバーとローカル Native ワーカーを通常ユーザーで実行します。この例に必要なのは次の環境です。
 
 - コミットのある2つの Git 作業ツリー、システムの `/usr/bin/git`、案件の状態を保存できる領域。サンプル設定の生成には Python 3.8 以降を使います。
-- Linux の非特権ユーザー名前空間と `/usr/bin/bwrap`。ディストリビューションが提供する root 所有・非 setuid の bubblewrap を使い、`--unshare-all` と `--disable-userns` を使用できるようにします。隔離を作成できないと、Phase を開始した後の WP は停止し、画面に理由が表示されます。
+- Linux の非特権ユーザー名前空間と `/usr/bin/bwrap`。ディストリビューションが提供する root 所有・非 setuid の bubblewrap を使い、`--unshare-all` と `--disable-userns` を使用できるようにします。コンテナでは、コンテナ内からワーカー用の名前空間と専用の `/proc` を作成できる環境が必要です。隔離を作成できないと、Phase を開始した後の WP は停止し、画面に理由が表示されます。
 - GitHub へサインインできるブラウザと、OAuth のトークン取得と利用者照会を行えるサーバー。ここで使う組み込み Native ワーカーは、設定した編集を実行します。
 
 ## 2件の案件の計画と保存先を用意する
@@ -38,7 +38,7 @@ python3 examples/beta/init-projects.py \
 
 ## サインインを設定して起動する
 
-到達先のオリジンと OAuth App の Authorization callback URL を揃えます。この例では両方に `http://127.0.0.1:8080` を使い、callback URL は `http://127.0.0.1:8080/auth/callback` です。リモート Linux で運用する場合は、ブラウザ側の同じポートを SSH 転送するか、管理する HTTPS リバースプロキシのオリジンと callback URL を設定します。GitHub のユーザー照会には `read:user` スコープを使います。
+到達先のオリジンと OAuth App の Authorization callback URL を揃えます。この例では両方に `http://127.0.0.1:8080` を使い、callback URL は `http://127.0.0.1:8080/auth/callback` です。リモート Linux を使う場合は、ブラウザを使う端末で `ssh -N -L 8080:127.0.0.1:8080 USER@LINUX_HOST` を起動し、同じローカル URL を開きます。Web の開始・判断には、サーバーが受ける要求と一致するオリジンが必要です。GitHub のユーザー照会には `read:user` スコープを使います。
 
 Bash で以下を実行します。サービス管理ツールから起動する場合の設定項目は [同梱の環境変数例](../.env.example) にあります。セッション署名鍵は初回に作成した十分長い乱数（32バイト以上を推奨）を運用者の秘密保管先に保持し、再起動時にも同じ値を渡してください。
 
