@@ -7,6 +7,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     {repositoryId: 42, fullName: 'sample/alpha', canCreate: true, canLink: true},
     {repositoryId: 51, fullName: 'sample/beta', canCreate: false, canLink: true},
   ]
+  const projectName = 'お知らせポータル'
   const projects = []
   const writes = []
   const unexpected = []
@@ -32,7 +33,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     const path = new URL(route.request().url()).pathname
     const method = route.request().method()
     if (path === '/api/auth/session') return route.fulfill({json:{authenticated:true,rdadProjectsEnabled:true,user:{login:'owner'}}})
-    if (path === '/api/rdad/projects') return route.fulfill({json:{candidates:[],projects:[{id:'legacy',name:'リリース準備',owner:'owner',phase:'Beta',
+    if (path === '/api/rdad/projects') return route.fulfill({json:{candidates:[],projects:[{id:'legacy',name:projectName,owner:'owner',phase:'Beta',
       status:'decision_required',decisions:[{wp:gate.wp,requestId:gate.id,expires}],completed:0,total:1,canStart:false}]}})
     if (method === 'GET' && path === '/api/rdad/projects/legacy/overview') return route.fulfill({json:{
       actor:'owner', owner:'owner', role:'owner', planVersion:'v1', expires, operations:['view','decide'], budget:{},
@@ -102,7 +103,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     await button('紐付け先を確認').click()
     const before=writes.filter(w=>w.op==='link').length
     const confirmation = legacy
-      ? '既存のプロジェクト「リリース準備」の履歴を保持して ' + repo.fullName + ' に紐付けますか。'
+      ? '既存のプロジェクト「' + projectName + '」の履歴を保持して ' + repo.fullName + ' に紐付けますか。'
       : repo.fullName + ' を ARUN のプロジェクトとして登録しますか。'
     await page.getByText(confirmation, {exact:true}).waitFor()
     assert.equal(writes.filter(w=>w.op==='link').length,before)
@@ -112,12 +113,12 @@ export async function checkRemoteProjects(browser, origin, width) {
   }
   async function back() {
     await page.getByRole('link',{name:'プロジェクト一覧に戻る',exact:true}).click()
-    await localCard.getByRole('link',{name:'リリース準備',exact:true}).waitFor()
+    await localCard.getByRole('link',{name:projectName,exact:true}).waitFor()
   }
   try {
     await page.goto(origin)
     await page.getByRole('heading',{level:1,name:'プロジェクト一覧',exact:true}).waitFor()
-    await localCard.getByRole('link',{name:'リリース準備',exact:true}).waitFor()
+    await localCard.getByRole('link',{name:projectName,exact:true}).waitFor()
     const firstDecision = localCard.getByTestId('project-decision')
     await firstDecision.focus()
     showRepositories()
@@ -180,7 +181,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     await back()
     const beta = overview.getByRole('article').filter({has:repoLink(page,'sample/beta',1)})
     const decision = localCard.getByRole('link',{name:'成果物を確認 · WP-01',exact:true})
-    await localCard.getByText('リリース準備',{exact:true}).waitFor()
+    await localCard.getByText(projectName,{exact:true}).waitFor()
     await repoLink(localCard,'sample/alpha',1).waitFor()
     await decision.waitFor()
     await localCard.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
@@ -199,7 +200,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     await layout()
     await page.screenshot({path:`../tmp/wp02-active-issue-titles-${width}.png`,fullPage:true})
     await decision.click()
-    await page.getByTestId('rdad-request').getByText('リリース準備 · WP-01',{exact:true}).waitFor()
+    await page.getByTestId('rdad-request').getByText(projectName + ' · WP-01',{exact:true}).waitFor()
     assert.ok(await page.getByTestId('rdad-request').getByRole('button',{name:'承認',exact:true}).isEnabled())
     assert.equal(new URL(page.url()).hash,'#projects/legacy?request=review')
     await back()
