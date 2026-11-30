@@ -85,7 +85,7 @@ Dir.mktmpdir('beta-distribution-') do |tmp|
     #!/bin/sh
     case "$*" in
       *"/git/ref/heads/main "*) echo "commit ${REMOTE_MAIN:-$GITHUB_SHA}" ;;
-      *"/git/ref/tags/$RELEASE_TAG "*) echo "${TAG_TYPE:-commit} ${REMOTE_TAG:-$GITHUB_SHA}" ;;
+      *"/git/ref/tags/$RELEASE_TAG "*) [ "${TAG_MISSING:-}" != yes ] || exit 1; echo "${TAG_TYPE:-commit} ${REMOTE_TAG:-$GITHUB_SHA}" ;;
       *"/git/tags/"*) echo "commit ${PEELED_TAG:-$GITHUB_SHA}" ;;
       *"/releases?per_page=100 "*) echo "${EXISTING_TAG:-}" ;;
       "release create "*) printf '%s\n' "$@" > "$RUNNER_TEMP/published" ;;
@@ -106,6 +106,9 @@ Dir.mktmpdir('beta-distribution-') do |tmp|
     ['short commit', {'APPROVED_COMMIT' => '1234'}, false], ['different checkout', {'APPROVED_COMMIT' => 'f'*40}, false],
     ['moved main', {'REMOTE_MAIN' => 'f'*40}, false], ['different local tag', {'LOCAL_TAG_SHA' => 'f'*40}, false],
     ['moved remote tag', {'REMOTE_TAG' => 'f'*40}, false], ['wrong annotated target', {'TAG_TYPE' => 'tag', 'PEELED_TAG' => 'f'*40}, false],
+    ['missing remote tag', {'TAG_MISSING' => 'yes'}, false],
+    ['different branch case', {'GITHUB_REF' => 'refs/heads/Main'}, false],
+    ['changed archive after build', {}, false], ['changed checksum after build', {}, false],
     ['existing release or draft', {'EXISTING_TAG' => tag}, false]
   ]
   exercises.each_with_index do |(label, changes, allowed), index|
@@ -114,8 +117,12 @@ Dir.mktmpdir('beta-distribution-') do |tmp|
     env = base.merge('AMD64_SHA256' => digest.call('amd64')).merge(changes)
     env['AMD64_SHA256'] = '' if ['no selection', 'arm64 annotated tag'].include?(label)
     env['RUNNER_TEMP'] = target
-    ok = steps.last(2).all? do |step|
+    ok = steps.last(2).each_with_index.all? do |step, phase|
       _out, status = Open3.capture2e(env, 'bash', '-eu', '-o', 'pipefail', '-c', step.fetch('run'), chdir: tmp, unsetenv_others: true)
+      if phase.zero? && status.success? && label.end_with?('after build')
+        pattern = label.include?('checksum') ? '*.sha256' : '*.tar.gz'
+        File.write(Dir[File.join(target, 'beta-release', pattern)].fetch(0), 'changed')
+      end
       status.success?
     end
     record = File.join(target, 'published')

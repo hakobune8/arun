@@ -22,6 +22,7 @@ def output(*args):
 def approved_target():
     tag = os.environ["RELEASE_TAG"]
     commit = os.environ["APPROVED_COMMIT"]
+    check(os.environ["GITHUB_REF"] == "refs/heads/main", "dispatch must use the main branch")
     check(re.fullmatch(r"v2\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.(0|[1-9][0-9]*)", tag), "invalid Beta tag")
     check(re.fullmatch("[0-9a-f]{40}", commit) and commit == os.environ["GITHUB_SHA"], "invalid workflow commit")
     check(output("git", "rev-parse", "HEAD") == commit and
