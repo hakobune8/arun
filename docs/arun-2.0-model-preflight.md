@@ -55,6 +55,25 @@ grant のキーは次のとおり。SHA-256 は小文字の16進64桁を使う�
 
 `settled` は疎通と精算を両方確認できた状態。`no_completion` と `completion_unknown` では精算できた場合も疎通成功を計上しない。`over_budget` と `route_mismatch` は根拠を保存して新規送信を停止する。欠測と実測の件数は別々に数える。
 
+## 終端403を確認した後、同じ Goal で一度だけ追加承認する
+
+元の通信で HTTP 403 とゲートウェイ呼出 ID を観測し、同じ呼出が拒否されて終了したことを運用者が独立した上流監査でも確認できた場合、所管者は別のモデル経路・実行 ID を1件指定して追加承認できる。元の実行の接続結果は拒否、個別原価は引き続き不明。タイムアウト、応答喪失、実行中、呼出 ID 不一致ではこの手順を使えない。
+
+同じ永続ディレクトリで元の grant・controls・台帳を保持する。運用者は旧台帳ファイルをバイト単位で複写し、その SHA-256 をファイル名 `model-preflight-ledger-<SHA256>.json` に含める。以下を同じ権限で設置する。
+
+| ファイル | 内容 |
+| --- | --- |
+| `model-preflight-audit-<SHA256>.evidence` | 上流運用者が取得した、元のゲートウェイ呼出 ID の終端拒否記録。機密情報を除いた運用者の JSON 抜粋で `requestId`・`executionId`・`responseHTTP`（403）・`modelResponseReceived`（false）・`gatewayAttemptedRetries`（0）を照合する。その他の出典・取得時刻を含められる。 |
+| `model-preflight-rejection.evidence` | 独立した拒否記録の正規化 JSON。`executionId`、`policySHA256`、`gatewayCallId`、`httpStatus`（403）、`outcome`（`terminal_rejection`）、`source`（監査の出典）、`sourceSHA256`（上の原資料）を記入する。 |
+| `model-preflight-successor.json` | `previousPolicySHA256`、`previousLedgerSHA256`、`previousExecutionId`、`approvalRef`（この追加実行への記名承認記録）、`auditSHA256`（正規化 JSON の実ファイル digest）と、追加承認のすべての条件を表す `grant`。 |
+| `model-preflight-successor-controls.evidence` | 追加実行のモデル・資格・上限に対応する上流の制限根拠。追加 grant の `controls.evidenceSHA256` と照合する。 |
+
+追加 grant の `executions` は新しい実行 ID 1件、`maxCalls` は累積2回。同じ環境・Goal・WP・提供元・接続先・所管者・運用者・通貨・GPU 計測方式を使う。`maxTokens` と `maxSeconds` は旧予約を含む累積値で、追加1回分の承認を超えて増やせない。Goal の金額上限は元の上限以下。新しいモデル別名・実モデル名・適用単価・1回の上限・資格・失効時刻を明示する。
+
+`arun model-preflight --approved-gateway --directory "$goal_dir" --execution "$new_execution" --inspect` は送信せずに `goalBalance` と追加予約の可否を返す。旧 ID でも同じ台帳の残額と、その実行が保持する予約を照会できる。例えば全体 50,000 マイクロ USD のうち旧予約が 23,962 なら、追加前の `remainingCostMicros` は 26,038。追加予約が残額・残トークン・残時間・該当 GPU 枠に収まることを確認する。承認された1回を送る際にだけ `--inspect` を外す。
+
+追加送信前に元の台帳へ新しい承認 digest と実行予約を追記し、永続の `model-preflight-successor.claim` を一度取得する。同じ実行 ID の再指定は保存済みの観測を返す。クラッシュや復元の際はこの印・台帳・旧記録・上流監査を併せて照合する。両実行の請求が届いたら、それぞれ元の実行 ID と grant digest で精算する。
+
 ## Pilot と Beta の比較基準
 
 Pilot では全10件の応答の利用量からモデル費を 0.10836140 USD と推計した。うち9件で推計と専用キーの日次差額が一致し、その合計は 0.08368140 USD だった。10件とも個別請求を確認できず、1,680円の予約を保持した。比較対象の6件すべてが一致した部分も同じ扱いとした。Beta WP-02 では模擬計量の2案件で実績3単位・1単位、予約残0を検証した。Final の疎通・実額・欠測もそれぞれ区別して示す。[Pilot の受入記録](arun-2.0.md)・[Beta WP-02 の検証記録](arun-2.0-beta-plan.md)

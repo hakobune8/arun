@@ -10,7 +10,7 @@ import (
 
 func init() {
 	var directory, execution, receipt, billing string
-	var gateway bool
+	var gateway, inspect bool
 	cmd := &cobra.Command{
 		Use:   "model-preflight",
 		Short: "Check a model connection under a protected goal budget",
@@ -48,9 +48,14 @@ The loopback mode uses no cluster or production model credential.`,
 			if (gateway && receipt != "") || (!gateway && billing != "") {
 				return errors.New("--receipt is for the fixture and --billing-record requires --approved-gateway")
 			}
+			if inspect && (!gateway || billing != "") {
+				return errors.New("--inspect requires --approved-gateway and cannot import billing")
+			}
 			var result rdad.PreflightResult
 			var err error
-			if gateway {
+			if inspect {
+				result, err = rdad.InspectModelGatewayPreflight(cmd.Context(), directory, execution)
+			} else if gateway {
 				result, err = rdad.ModelGatewayPreflight(cmd.Context(), directory, execution, billing)
 			} else {
 				result, err = rdad.ModelPreflight(cmd.Context(), directory, execution, receipt)
@@ -66,6 +71,7 @@ The loopback mode uses no cluster or production model credential.`,
 	cmd.Flags().StringVar(&directory, "directory", "", "Absolute path to the private persistent state directory for this goal")
 	cmd.Flags().StringVar(&execution, "execution", "", "Stable execution ID for this probe")
 	cmd.Flags().StringVar(&receipt, "receipt", "", "Private fixture receipt to reconcile a reserved execution")
+	cmd.Flags().BoolVar(&inspect, "inspect", false, "Inspect the durable gateway goal balance and execution without sending")
 	cmd.Flags().BoolVar(&gateway, "approved-gateway", false, "Use the separately approved WP-01 Rancher Desktop gateway grant")
 	cmd.Flags().StringVar(&billing, "billing-record", "", "Private independently sourced billing record filename in the gateway grant directory")
 	rootCmd.AddCommand(cmd)

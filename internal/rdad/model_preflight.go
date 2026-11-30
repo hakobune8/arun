@@ -104,12 +104,14 @@ type probeCall struct {
 }
 
 type probeLedger struct {
-	Policy string      `json:"policySHA256"`
-	Calls  []probeCall `json:"calls"`
+	SuccessorSHA256 string      `json:"successorSHA256,omitempty"`
+	Policy          string      `json:"policySHA256"`
+	Calls           []probeCall `json:"calls"`
 }
 
 // PreflightResult distinguishes a model response from independently accounted usage.
 type PreflightResult struct {
+	GoalBalance             *probeGoalBalance   `json:"goalBalance,omitempty"`
 	Environment             string              `json:"environment"`
 	Execution               string              `json:"executionId"`
 	Policy                  string              `json:"policySHA256"`
@@ -183,6 +185,10 @@ func readProbeFile(path string, limit int64, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeProbeJSON(data, v)
+}
+
+func decodeProbeJSON(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -233,7 +239,7 @@ type probeBalance struct {
 func (l *probeLedger) balance(p *preflightPolicy) (probeBalance, error) {
 	left := probeBalance{tokens: p.MaxTokens, millis: int64(p.MaxSeconds) * 1000}
 	seenExecutions, seenReceipts := map[string]bool{}, map[string]bool{}
-	if len(l.Calls) > p.MaxCalls {
+	if l.SuccessorSHA256 != "" || len(l.Calls) > p.MaxCalls {
 		return probeBalance{}, ErrInvalid
 	}
 	for _, c := range l.Calls {
