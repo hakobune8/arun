@@ -71,14 +71,14 @@ function nextStep(project: Project, login: string, t: T) {
 function stoppedWorkGuidance(reason: string, owner: string, t: T) {
   const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
   if (engine && engine !== 'native' && engine !== 'codex') {
-    return t('The plan requires “' + engine + '”, which this server cannot run. ' + owner +
-      ' needs to agree on an available execution engine with the operator and have a revised plan approved before work can start.',
-      '計画が指定する「' + engine + '」をこのサーバーでは実行できません。' + owner +
-      ' が運用担当者に利用できる実行環境を確認し、その環境を使う計画を用意して、改めて承認を受ける必要があります。')
+    return t('This server cannot run the planned engine “' + engine + '”. Work can start under a revised plan once ' + owner +
+      ' approves an available execution engine.',
+      '計画が指定する「' + engine + '」をこのサーバーでは実行できません。利用できる実行環境を指定した計画を ' +
+      owner + ' が承認すると、その計画で作業を開始できます。')
   }
   if (engine || /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(reason)) {
-    return t(owner + ' needs to have the operator restore the execution environment required by the plan, then recheck dispatch.',
-      owner + ' が運用担当者に、計画の指定を満たす実行環境の準備を依頼します。準備後、オーナーが配車を再確認します。')
+    return t('The execution environment must meet the approved requirements. ' + owner + ' can recheck dispatch once it is ready.',
+      '計画の指定を満たす実行環境が必要です。環境が整った後、' + owner + ' が配車を再確認できます。')
   }
   return ''
 }

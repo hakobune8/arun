@@ -252,8 +252,7 @@ try {
     await stoppedCard.getByText(/あなた（reviewer）はオーナーの対応を待ってください/).waitFor()
     const recovery = await stoppedCard.innerText()
     assert.match(recovery, /uninstalled/)
-    assert.match(recovery, /owner が運用担当者に利用できる実行環境を確認/)
-    assert.match(recovery, /計画を用意して、改めて承認を受ける/)
+    assert.match(recovery, /利用できる実行環境を指定した計画を owner が承認/)
     await card(reviewer.page, pending.id).getByTestId('project-decision').click()
     await readVerifiedArtifact(reviewer.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
   } else {
