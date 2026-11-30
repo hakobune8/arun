@@ -1,43 +1,61 @@
-name: Release
+name: Publish approved Linux/Web Beta archives
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Reviewed full commit SHA at main and the existing version tag
+        required: true
+        type: string
+      tag:
+        description: Existing protected tag (v2.x.y-beta.N)
+        required: true
+        type: string
+      amd64_sha256:
+        description: Approved Linux amd64 archive SHA-256 (leave empty to omit)
+        type: string
+      arm64_sha256:
+        description: Approved Linux arm64 archive SHA-256 (leave empty to omit)
+        type: string
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
+concurrency:
+  group: beta-distribution
+  cancel-in-progress: false
 
 jobs:
-  goreleaser:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'hakobune8/arun' &&
+      github.ref == 'refs/heads/main' &&
+      github.sha == inputs.commit &&
+      github.run_attempt == '1' &&
+      github.actor == vars.ARUN_DISTRIBUTION_OWNER
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
+    env:
+      APPROVED_COMMIT: ${{ inputs.commit }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      AMD64_SHA256: ${{ inputs.amd64_sha256 }}
+      ARM64_SHA256: ${{ inputs.arm64_sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@v6
+      - uses: actions/setup-go@v6
         with:
-          go-version: "1.22"
-          cache: true
+          go-version: "1.22.12"
+          cache: false
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Rebuild only the selected archives at the reviewed commit
+        run: python3 scripts/beta-distribution.py build "$RUNNER_TEMP/beta-release"
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@v7
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean
+      - name: Recheck the live refs and publish the verified bytes once
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/beta-distribution.py publish "$RUNNER_TEMP/beta-release"
