@@ -50,4 +50,4 @@
 
 同日、オーナーは一つの ARUN で複数案件の進捗と自分の判断待ちを確認できることを求めた。この要件を B1〜B6 に追加した案に対し、同じチャットで「RFC v0.2を採択します。」と回答した。採択対象はコミット `6202bd91b903e0806c302004525a8d01621e487f` の本 RFC v0.2。条件文の修正はない。
 
-次は [PD v0.3 の Contract Gate](arun-2.0-beta-plan.md#contract-gate)。PD 承認後に IP を具体化し、Plan Gate で対象 WP・担当・環境・予算・実装開始権限を判断する。Beta 実装・外部モデル利用・リモート push・`main` マージ・配布は別判断。
+[PD v0.3 は Contract Gate で承認済み](arun-2.0-beta-plan.md#contract-gate)。次は [IP v0.3 の Plan Gate](arun-2.0-beta-plan.md#plan-gate) で作業範囲・担当・環境・予算と実装開始権限を判断する。外部モデル利用・リモート push・`main` マージ・配布は別判断。
