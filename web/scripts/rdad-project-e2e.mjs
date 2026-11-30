@@ -85,6 +85,24 @@ async function checkLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'horizontal overflow')
 }
 
+async function checkApprovalInViewport(page, approve, entry) {
+  // Inspect the first settled layout. Clicking or focusing the button here would scroll it into view.
+  await approve.waitFor({ state: 'visible' })
+  await page.evaluate(async () => {
+    await document.fonts.ready
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+  })
+  const box = await approve.boundingBox()
+  assert.ok(box && box.width > 0 && box.height > 0)
+  assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= viewport.width && box.y + box.height <= viewport.height,
+    'Execution approval must be fully in view on entry: ' + JSON.stringify({ entry, viewport, box }))
+  assert.equal(await approve.evaluate(button => {
+    const rect = button.getBoundingClientRect()
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  }), true, 'Execution approval must be reachable without dismissing an overlay')
+  console.log(JSON.stringify({ entry, viewport, approvalButtonOnEntry: box }))
+}
+
 function artifactURL(project, req, digest) {
   return projectsURL + '/' + project + '/artifact?' + new URLSearchParams({
     request: req.id, manifest: req.target.manifestSHA256, digest,
@@ -421,14 +439,22 @@ async function verifyDraftPreparation(owner, proposed, reviewed) {
   await page.reload()
   await status(listRow, 'received').waitFor()
   await signalAgent('c', 'draft-result')
-  await status(listRow, 'draft').waitFor()
-  await listRow.getByTestId('project-plan-draft').click()
-  const details = page.getByTestId('project-detail')
-  await status(details, 'draft').waitFor()
-  state = await json(api, projectURL('c', 'state'))
-  const preparation = state.work[wp].recoveryRequest.preparation
+  state = await waitForWork(api, 'c', 'the signed draft', w => w.recoveryRequest.preparation?.status === 'draft')
+  const work = state.work[wp]
+  const preparation = work.recoveryRequest.preparation
   const draft = preparation.result.draft
+  let details = page.getByTestId('project-detail')
+  const draftLink = work.planRevision?.canApprove ? 'project-plan-approval' : 'project-plan-draft'
+  await listRow.getByTestId(draftLink).click()
+  if (work.planRevision) {
+    details = details.getByTestId('execution-plan')
+    const history = details.locator('details').filter({ has: page.getByTestId('execution-plan-history') })
+    await history.getByTestId('execution-plan-history').click()
+    await history.getByText(draft.after, { exact: true }).waitFor()
+    await history.getByText(draft.rationale, { exact: true }).waitFor()
+  }
   for (const [testId, field] of [['before', 'before'], ['after', 'after'], ['rationale','rationale'], ['next-action', 'nextAction']]) {
+    await details.getByTestId('plan-draft-' + testId).waitFor()
     assert.equal(await details.getByTestId('plan-draft-' + testId).innerText(), draft[field])
   }
   assert.match(draft.before, /uninstalled/)
@@ -480,7 +506,8 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   const url = projectURL('c', 'recovery/plan/approve')
   const readyState = await waitForWork(api, 'c', 'signed draft matched to its preinstalled Native environment', w => w.planRevision?.canApprove === true)
   const plan = readyState.work[wp].planRevision
-  assert.equal(readyState.work[wp].recoveryRequest.preparation.result.draft.targetEnvironment, plan.environmentId)
+  const draft = readyState.work[wp].recoveryRequest.preparation.result.draft
+  assert.equal(draft.targetEnvironment, plan.environmentId)
   const payload = { wp, stopId: plan.stopId, requestId: plan.requestId, proposalDigest: plan.proposalDigest, revisionDigest: plan.revisionDigest }
   assert.equal(plan.oldPlanSHA256, readyState.planSHA256)
   assert.notEqual(plan.oldPlanSHA256, plan.newPlanSHA256)
@@ -491,14 +518,39 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   assert.equal(plan.reserve, 1)
   assert.ok(plan.remaining >= plan.reserve)
   await page.reload()
+  await page.getByRole('combobox', { name: /UI language|表示言語/ }).selectOption('ja')
   const row = card(page, 'c')
-  await row.getByTestId('project-plan-approval').click()
   const panel = page.getByTestId('execution-plan')
   const approve = panel.getByTestId('execution-plan-approve')
-  await approve.waitFor()
-  assert.match(await panel.innerText(), /result\.txt/)
-  assert.match(await panel.innerText(), /uninstalled/)
-  assert.match(await panel.innerText(), /native/i)
+  await row.getByTestId('project-plan-approval').waitFor()
+  assert.equal(await row.getByTestId('project-plan-draft').count(), 0)
+  await row.getByTestId('project-open').click()
+  await checkApprovalInViewport(page, approve, 'project name')
+  await page.getByTestId('projects-back').click()
+  await row.getByTestId('project-plan-approval').click()
+  await checkApprovalInViewport(page, approve, 'pending approval')
+  assert.equal(await page.getByRole('button', { name: /再開.*承認|承認.*再開/ }).count(), 1)
+  assert.equal(await page.getByTestId('execution-plan-approve').count(), 1)
+  assert.doesNotMatch(await panel.innerText(), /配車/)
+  for (const field of ['after', 'rationale']) {
+    const source = panel.getByTestId('plan-draft-' + field)
+    assert.ok(await source.isVisible(), 'Show the signed ' + field + ' before opening additional records')
+    assert.equal(await source.innerText(), draft[field])
+    assert.equal(await page.getByText(draft[field], { exact: true }).filter({ visible: true }).count(), 1)
+  }
+  await panel.getByTestId('execution-plan-details').click()
+  const conditions = await panel.innerText()
+  const budget = [plan.reserve, plan.remaining, plan.budget].join(' / ')
+  for (const value of [plan.environmentId, plan.worker, plan.fromEngine, plan.toEngine, plan.contract.target_os,
+    budget, plan.oldPlanSHA256, plan.newPlanSHA256, plan.revisionDigest, ...plan.files]) {
+    assert.ok(conditions.includes(value), 'Missing execution condition: ' + value)
+  }
+  for (const condition of plan.contract.conditions) {
+    for (const value of [condition.id, condition.path, condition.sha256]) {
+      assert.ok(conditions.includes(value), 'Missing signed verification condition: ' + value)
+    }
+  }
+  assert.ok(await panel.locator('time').evaluateAll((times, expires) => times.some(t => t.dateTime === expires), plan.expires))
   await checkLayout(page)
   await reviewer.page.goto(page.url())
   await reviewer.page.getByTestId('execution-plan').waitFor()
@@ -540,7 +592,10 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   assert.equal(job.engine, 'native')
   assert.equal(job.request.execution_id, jobID)
   await page.reload()
-  await panel.locator('[data-status="dispatched"]').waitFor()
+  const dispatchStatus = panel.locator('[data-status="dispatched"]')
+  await dispatchStatus.waitFor()
+  assert.match(await dispatchStatus.innerText(), /実行担当に依頼済み/)
+  assert.doesNotMatch(await panel.innerText(), /配車/)
   await restartServer(api, 5)
   await signalAgent('c', 'run-native')
   const final = await waitForWork(api, 'c', 'independently verified result from the revised WP', w => w.state === 'awaiting_acceptance' && w.planRevision?.status === 'resumed')
@@ -553,7 +608,9 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   assert.equal(final.ledger.reserved, 0)
   assert.equal(final.ledger.spent, 1)
   assert.deepEqual((await readdir(join(fixture.revision.exchange, 'jobs'))).filter(f => f.endsWith('.json')), [jobID + '.json'])
-  await panel.locator('[data-status="resumed"]').waitFor()
+  const resumedStatus = panel.locator('[data-status="resumed"]')
+  await resumedStatus.waitFor()
+  assert.match(await resumedStatus.innerText(), /作業を再開し、検証結果が届きました/)
   await checkLayout(page)
   await page.getByTestId('projects-back').click()
   await card(page, 'c').getByTestId('project-decision').click()

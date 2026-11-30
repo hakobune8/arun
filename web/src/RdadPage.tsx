@@ -566,11 +566,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       plan.projectId !== projectId || plan.phase !== phase.phase) return null
     const overview = snapshot.overview
     const request = work.recoveryRequest
+    const source = [request, ...(work.recoveryHistory ?? [])].find(item => item && item.projectId === projectId &&
+      item.wp === work.id && item.stopId === plan.stopId && item.id === plan.requestId && item.proposalDigest === plan.proposalDigest &&
+      item.review?.action === 'approve' && item.review.proposalDigest === plan.proposalDigest &&
+      item.preparation?.id === plan.preparationId && item.preparation?.status === 'draft')
     const authorized = overview.actor.toLowerCase() === overview.owner.toLowerCase() && !overview.revoked &&
-      work.stopId === plan.stopId && request?.id === plan.requestId && request.proposalDigest === plan.proposalDigest &&
-      request.review?.action === 'approve' && phase.planSHA256 === plan.oldPlanSHA256
+      work.stopId === plan.stopId && !!source && source === request && phase.planSHA256 === plan.oldPlanSHA256
     return <ExecutionPlan key={selectedRevision || plan.wp} projectId={projectId} name={projectName || projectId} plan={plan}
-      owner={overview.owner} login={overview.actor} revision={selectedRevision} authorized={authorized} grantExpiry={overview.expires}
+      owner={overview.owner} login={overview.actor} revision={selectedRevision} source={source} authorized={authorized} grantExpiry={overview.expires}
       onRefresh={onProjectRefresh} t={t}>
       {plan.status === 'resumed' && <><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p>
         <ExecutionEvidence work={work} plan={plan} phase={phase} path={path} t={t} /></>}
@@ -579,8 +582,6 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   if (projectId && executionWP && snapshot) {
     const work = phase?.work[executionWP]
     return <div className="grid min-w-0 gap-3">
-      <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
-        {t('View project work', '案件の作業を表示')}</a>
       {work?.planRevision && executionPanel(work, work.planRevision) ||
         <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。案件の現在の作業を確認してください。')}</p>}
     </div>
@@ -597,11 +598,11 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       current.status === 'proposal' && !current.review && !!current.proposalDigest && current.stopId === work?.stopId &&
       !!work?.canRequestRecovery && !!proposalReviews?.includes(initialProposalWP) && mine && !overview.revoked &&
       phase?.planVersion === overview.planVersion
+    if (selected && work?.planRevision?.requestId === selected.id && work.planRevision.proposalDigest === selected.proposalDigest) {
+      const combined = executionPanel(work, work.planRevision)
+      if (combined) return combined
+    }
     return <div className="grid min-w-0 gap-3">
-      <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
-        {t('View project work', '案件の作業を表示')}</a>
-      {selected && work?.planRevision?.requestId === selected.id && work.planRevision.proposalDigest === selected.proposalDigest &&
-        executionPanel(work, work.planRevision)}
       {selected ? <ProposalReviewPanel key={initialProposalTarget} projectId={projectId} projectName={projectName || projectId}
         request={selected} phase={phase?.phase || ''} login={overview.actor} owner={overview.owner}
         hasExecutionPlan={work?.planRevision?.requestId === selected.id} currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
@@ -677,7 +678,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
               <Item name={t('Target OS', '対象 OS')}>{work.recovery.targetOS}</Item>
             </dl>
             {work.blockedKind === 'preflight' && <p className="text-sm text-soft">
-              {t('The owner can recheck dispatch once the approved execution requirements are met.', '計画の実行条件がそろった後、オーナーが配車を再確認できます。')}
+              {t('The owner can recheck dispatch once the approved execution requirements are met.', '計画の実行条件がそろった後、オーナーが実行担当に依頼できるか再確認できます。')}
             </p>}
           </>}
           {Object.entries(work.publications ?? {}).filter(([, record]) => record.status === 'conflict').map(([operation, record]) =>
