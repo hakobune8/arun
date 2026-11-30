@@ -22,7 +22,7 @@ import (
 )
 
 // Version is the current ARUN version, set at build time via ldflags.
-var Version = "2.0.0-beta.1"
+var Version = "2.0.0-beta.2"
 
 var versionCmd = &cobra.Command{
 	Use:   "version",

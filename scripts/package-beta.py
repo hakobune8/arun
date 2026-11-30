@@ -36,7 +36,8 @@ def main():
         ], cwd=ROOT, env=env, check=True)
         files = {"bin/arun": binary}
         for name in (".env.example", "LICENSE", "NOTICE", "docs/arun-2.0-install.md",
-                     "docs/arun-1.x-end-of-support.md", "examples/beta/init-projects.py"):
+                     "docs/arun-1.x-end-of-support.md", "docs/arun-2.0-recovery.md",
+                     "scripts/beta-recovery.py", "examples/beta/init-projects.py"):
             files[name] = ROOT / name
         archive = stage / (product + ".tar.gz")
         with archive.open("wb") as stream:

@@ -8,7 +8,7 @@
 
 ```sh
 arch=amd64
-candidate="arun-2.0.0-beta.1-linux-$arch"
+candidate="arun-2.0.0-beta.2-linux-$arch"
 sha256sum -c "$candidate.tar.gz.sha256"
 tar -xzf "$candidate.tar.gz"
 cd "$candidate"
@@ -16,7 +16,7 @@ cd "$candidate"
 ./bin/arun --help
 ```
 
-バージョン表示は `ARUN 2.0.0-beta.1` です。Web 画面は `bin/arun` に同梱されています。サーバーとローカル Native ワーカーを通常ユーザーで実行します。この例に必要なのは次の環境です。
+バージョン表示は `ARUN 2.0.0-beta.2` です。Web 画面は `bin/arun` に同梱されています。サーバーとローカル Native ワーカーを通常ユーザーで実行します。この例に必要なのは次の環境です。
 
 - コミットのある2つの Git 作業ツリー、システムの `/usr/bin/git`、案件の状態を保存できる領域。サンプル設定の生成には Python 3.8 以降を使います。
 - Linux の非特権ユーザー名前空間と `/usr/bin/bwrap`。ディストリビューションが提供する root 所有・非 setuid の bubblewrap を使い、`--unshare-all` と `--disable-userns` を使用できるようにします。コンテナでは、コンテナ内からワーカー用の名前空間と専用の `/proc` を作成できる環境が必要です。隔離を作成できないと、Phase を開始した後の WP は停止し、画面に理由が表示されます。
@@ -64,6 +64,8 @@ export GITHUB_OAUTH_CLIENT_ID GITHUB_OAUTH_CLIENT_SECRET ARUN_SESSION_SECRET
 4. `$beta_root/registry/` に案件登録が、`project-1/controller/phase.json` と `project-2/controller/phase.json` にそれぞれの Phase と監査イベントが保存されます。検証後の証拠は各 `evidence/` にあります。同じカタログ、保存先、署名鍵でサーバーを起動し直すと、登録された案件と進捗を再表示します。
 
 認証セッションで個別に操作する場合は `GET /api/rdad/projects` で候補を読み、`POST /api/rdad/projects` に `{"id":"project-1"}` を送ります。開始は `POST /api/rdad/projects/project-1/start` に `{"key":"initial-phase"}` を送ります。同じ開始要求の再送には同じキーを使い、状態は `GET /api/rdad/projects/project-1/state` で確認できます。
+
+稼働中の2案件のバックアップ、展開に失敗したときの復元、現在の権限での照合には同梱の手順とツールを使えます。[Linux/Web の復旧手順](arun-2.0-recovery.md)
 
 ## 対応するソースから配布候補を再作成する
 

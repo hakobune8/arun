@@ -1,4 +1,4 @@
-VERSION ?= 2.0.0-beta.1
+VERSION ?= 2.0.0-beta.2
 BETA_ARCH ?= $(shell go env GOARCH)
 BETA_DIST ?= dist
 LDFLAGS := -ldflags "-X github.com/hakobune8/arun/internal/cli.Version=$(VERSION)"

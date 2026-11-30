@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -223,8 +224,10 @@ def packaged(archive, checksum, root, env, resultdir):
     binary = pkg / 'bin/arun'
     for name in ('docs/arun-2.0-install.md', 'docs/arun-1.x-end-of-support.md'):
         require((pkg / name).stat().st_size > 0, name)
+    package = re.fullmatch(r'arun-(2\.\d+\.\d+-beta\.\d+)-linux-(amd64|arm64)', top)
+    require(package, 'unexpected Linux Beta archive name: ' + top)
     version = run(binary, 'version', env=env)
-    require('2.0.0-beta.1' in version, version)
+    require(version == 'ARUN ' + package.group(1), 'binary version differs from archive: ' + version)
     repos = [root / name for name in ('repo-one', 'repo-two')]
     heads = [clone_fixture(repo, env) for repo in repos]
     config = root / 'operator'
