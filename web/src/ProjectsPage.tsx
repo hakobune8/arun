@@ -67,7 +67,7 @@ function currentPlan(project: Project) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
-  if (project.remoteHistoryOnly) return t('Open the GitHub repository in the project list to check its link and source issues.', '一覧の GitHub リポジトリから、現在の紐付けと着手元の Issue を確認してください。')
+  if (project.remoteHistoryOnly) return t('Open the repository details to check its link and source issues.', 'リポジトリの詳細で、紐付けと着手元の Issue を確認してください。')
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
@@ -298,10 +298,9 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初のプロジェクトを登録してください。')}</p>}
-    <RemoteProjects {...remotes} renderWorkList={sources => projects.length > 0 &&
-      <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project =>
-        <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login} onRefresh={afterAction} t={t} />
-      )}</div>} />
+    <RemoteProjects {...remotes} renderWorkCards={sources => projects.map(project =>
+      <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login} onRefresh={afterAction} t={t} />
+    )} />
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
   </section>
 }

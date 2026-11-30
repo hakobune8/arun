@@ -11,6 +11,8 @@ export async function checkRemoteProjects(browser, origin, width) {
   const writes = []
   const unexpected = []
   const clientErrors = []
+  let showRepositories
+  const initialRepositoryLoad = new Promise(resolve => { showRepositories = resolve })
   let alphaReadable = true
   let loseResponse = true
   let dropBeforeServer = false
@@ -39,7 +41,10 @@ export async function checkRemoteProjects(browser, origin, width) {
       phase:'Beta', planVersion:'v1', requests:{[gate.id]:gate}, work:{[gate.wp]:{id:gate.wp, state:'awaiting_acceptance',
         requestId:gate.id, attempts:[{id:'run-1', number:1, state:'verified', candidateSHA:target.candidateSHA, verification}]}}}})
     const base = '/api/rdad/projects/remotes'
-    if (method === 'GET' && path === base) return route.fulfill({json:{repositories:repositories.filter(r=>alphaReadable || r.repositoryId!==42),projects}})
+    if (method === 'GET' && path === base) {
+      await initialRepositoryLoad
+      return route.fulfill({json:{repositories:repositories.filter(r=>alphaReadable || r.repositoryId!==42),projects}})
+    }
     if (method !== 'POST' || !path.startsWith(base + '/')) {unexpected.push(path);return route.fulfill({status:404,json:{error:'unexpected'}})}
     const payload=route.request().postDataJSON()
     const op=path.slice(base.length+1)
@@ -82,10 +87,10 @@ export async function checkRemoteProjects(browser, origin, width) {
   const button = name => page.getByRole('button',{name,exact:true})
   const detail = page.getByTestId('remote-project-detail')
   const localCard = page.locator('article[data-testid="project-card"][data-project-id="legacy"]')
-  const remoteList = page.getByTestId('remote-projects')
+  const overview = page.getByTestId('project-list')
   const repoLink = (region, name, generation) => region.getByRole('link',{name,exact:true}).and(page.locator('[href$="/'+generation+'"]'))
   async function layout() {assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'horizontal overflow at '+width)}
-  async function open(name, generation, region=remoteList) {
+  async function open(name, generation, region=overview) {
     await repoLink(region,name,generation).click()
     await detail.getByRole('heading',{name,exact:true}).waitFor()
   }
@@ -103,20 +108,25 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(writes.filter(w=>w.op==='link').length,before)
     const nextGeneration = Math.max(0,...projects.filter(p=>p.repositoryId===repo.repositoryId).map(p=>p.generation))+1
     await button('紐付けを確定').click()
-    await repoLink(legacy ? localCard : remoteList, repo.fullName, nextGeneration).waitFor()
+    await repoLink(legacy ? localCard : overview, repo.fullName, nextGeneration).waitFor()
   }
   async function back() {
     await page.getByRole('link',{name:'プロジェクト一覧に戻る',exact:true}).click()
-    await page.getByTestId('remote-projects').waitFor()
+    await localCard.getByRole('link',{name:'リリース準備',exact:true}).waitFor()
   }
   try {
     await page.goto(origin)
     await page.getByRole('heading',{level:1,name:'プロジェクト一覧',exact:true}).waitFor()
-    await page.getByTestId('remote-projects').waitFor()
+    await localCard.getByRole('link',{name:'リリース準備',exact:true}).waitFor()
+    const firstDecision = localCard.getByTestId('project-decision')
+    await firstDecision.focus()
+    showRepositories()
+    await page.getByText('GitHub リポジトリを紐付ける',{exact:true}).waitFor()
+    assert.ok(await firstDecision.evaluate(link => link === document.activeElement), 'repository load moved focus away from the decision')
     assert.equal(await page.getByTestId('my-decision-count').innerText(),'1')
     const waiting=await page.getByTestId('my-decision-count').boundingBox()
-    const remote=await page.getByTestId('remote-projects').boundingBox()
-    assert.ok(waiting.y<remote.y)
+    const firstCard=await localCard.boundingBox()
+    assert.ok(waiting.y<firstCard.y)
     await layout()
     await link(repositories[0],true)
     assert.equal(writes.at(-1).legacyProjectId,'legacy')
@@ -168,14 +178,22 @@ export async function checkRemoteProjects(browser, origin, width) {
     await detail.getByText('取得時の本文。',{exact:true}).waitFor()
     assert.equal(await detail.getByRole('link',{name:'sample/beta#7'}).getAttribute('href'),'https://github.com/sample/beta/issues/7')
     await back()
-    const beta = remoteList.getByRole('article').filter({has:repoLink(page,'sample/beta',1)})
+    const beta = overview.getByRole('article').filter({has:repoLink(page,'sample/beta',1)})
     const decision = localCard.getByRole('link',{name:'成果物を確認 · WP-01',exact:true})
     await localCard.getByText('リリース準備',{exact:true}).waitFor()
     await repoLink(localCard,'sample/alpha',1).waitFor()
     await decision.waitFor()
     await localCard.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
-    assert.equal(await repoLink(remoteList,'sample/alpha',1).count(),0)
+    await localCard.getByText('あなたの判断待ち',{exact:true}).waitFor()
+    await beta.getByText('Issue 登録済み',{exact:true}).waitFor()
+    assert.doesNotMatch(await beta.innerText(), /進行中|停止|判断待ち/)
+    assert.equal(await repoLink(overview,'sample/alpha',1).count(),1)
+    const cards = overview.getByRole('article')
+    assert.equal(await cards.count(),2)
+    assert.ok(await cards.evaluateAll(([alpha,beta]) =>
+      alpha.parentElement === beta.parentElement && getComputedStyle(alpha.parentElement).display === 'grid'
+    ),'both active project cards must share the same grid')
     assert.equal(await localCard.getByText(/在庫表を更新する/).count(),0)
     assert.equal(await beta.getByText(/通知設定を見直す/).count(),0)
     await layout()
@@ -188,7 +206,7 @@ export async function checkRemoteProjects(browser, origin, width) {
 
     alphaReadable=false
     await button('更新').click()
-    await repoLink(remoteList,'sample/alpha',1).waitFor()
+    await repoLink(overview,'sample/alpha',1).waitFor()
     assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
     assert.equal(await page.getByText(/通知設定を見直す/).count(),0)
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
@@ -210,12 +228,19 @@ export async function checkRemoteProjects(browser, origin, width) {
     await detail.getByText(/解除済み/).waitFor()
     assert.equal(await button('この Issue を着手元にする').count(),0)
     await back()
-    await repoLink(remoteList,'sample/alpha',1).waitFor()
+    await repoLink(overview,'sample/alpha',1).waitFor()
     assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
     assert.equal(await localCard.getByText(/通知設定を見直す/).count(),0)
     await link(repositories[0])
+    await overview.getByRole('heading',{name:'登録履歴',exact:true}).waitFor()
+    const oldAlpha = overview.getByRole('article').filter({has:repoLink(page,'sample/alpha',1)})
+    const newAlpha = overview.getByRole('article').filter({has:repoLink(page,'sample/alpha',2)})
     assert.equal(await repoLink(localCard,'sample/alpha',2).count(),0)
-    assert.equal(await repoLink(remoteList,'sample/alpha',1).count(),1)
+    assert.equal(await oldAlpha.count(),1)
+    assert.ok(await beta.or(newAlpha).evaluateAll(([first,second]) => first.parentElement === second.parentElement),
+      'both active repositories belong in the current project grid')
+    assert.ok(await newAlpha.or(oldAlpha).evaluateAll(([first,second]) => first.parentElement !== second.parentElement),
+      'the unlinked generation belongs in history')
     await open('sample/alpha',2)
     await detail.getByText('着手元の Issue はまだ記録されていません。').waitFor()
     assert.equal(await detail.getByText(/通知設定を見直す|取得時の本文/).count(),0)
@@ -236,5 +261,5 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(writes.filter(w=>w.op.endsWith('/create')).length,1)
     assert.deepEqual(unexpected,[])
     assert.deepEqual(clientErrors,[])
-  } finally { await page.close() }
+  } finally { showRepositories(); await page.close() }
 }

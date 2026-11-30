@@ -14,7 +14,7 @@ type Remotes = { repositories: Repository[]; projects: RemoteProject[] }
 type Legacy = { id: string; name: string; owner?: string }
 type Props = {
   t: T; login: string; legacyProjects: Legacy[]; hash: string; legacyId?: string; refreshVersion: number; emptyLocal: boolean
-  renderWorkList?: (sources: ReadonlyMap<string, RemoteProject>) => ReactNode
+  renderWorkCards?: (sources: ReadonlyMap<string, RemoteProject>) => ReactNode
 }
 const base = 'projects/remotes'
 const panel = 'grid min-w-0 content-start gap-3 rounded-os border border-line bg-panel p-4'
@@ -42,7 +42,7 @@ function statusOf(p: RemoteProject, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
   if (p.holdReason) return p.holdReason
-  if (p.goals?.length) return t('Source issue saved', '着手元を記録済み')
+  if (p.goals?.length) return t('Issue registered', 'Issue 登録済み')
   return t('No source issue yet', '着手元は未設定')
 }
 
@@ -67,6 +67,19 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
       {pending ? t('Check creation result', '起票結果を照合') : t('Choose a source issue', '着手元の Issue を指定')}
     </a>}
   </>
+}
+
+function RepositoryCard({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  const active = project.state === 'active'
+  const Heading = active ? 'h2' : 'h3'
+  return <article className={panel}>
+    <div className="flex flex-wrap items-baseline justify-between gap-2">
+      <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} /></Heading>
+      {active && canRead && !project.pending && !!project.goals?.length &&
+        <span className="text-sm text-soft">{t('Issue registered', 'Issue 登録済み')}</span>}
+    </div>
+    <RepositoryStatus project={project} canRead={canRead} t={t} />
+  </article>
 }
 
 function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy: Legacy[]; changed: () => void; t: T }) {
@@ -247,7 +260,7 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
   </section>
 }
 
-export default function RemoteProjects({ t, login, legacyProjects, hash, legacyId, refreshVersion, emptyLocal, renderWorkList }: Props) {
+export default function RemoteProjects({ t, login, legacyProjects, hash, legacyId, refreshVersion, emptyLocal, renderWorkCards }: Props) {
   const [index, setIndex] = useState<Remotes | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [revision, setRevision] = useState(0)
@@ -268,22 +281,31 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   }, [revision, refreshVersion])
   const back = <a className="justify-self-start text-sm text-cyan-os underline" href="#projects">{t('Back to all projects', 'プロジェクト一覧に戻る')}</a>
   const sources = new Map<string, RemoteProject>()
-  if (renderWorkList && index && !error) {
+  const readableRepos = new Set(index?.repositories.map(r => r.repositoryId))
+  if (renderWorkCards && index && !error) {
     const visibleWork = new Set(legacyProjects.map(p => p.id))
-    const readableRepos = new Set(index.repositories.map(r => r.repositoryId))
     for (const p of index.projects) {
       if (p.state === 'active' && p.legacyProjectId && visibleWork.has(p.legacyProjectId) && readableRepos.has(p.repositoryId)) {
         sources.set(p.legacyProjectId, p)
       }
     }
   }
-  const workList = renderWorkList?.(sources)
+  const standalone = renderWorkCards && index && !error ? index.projects.filter(p =>
+    p.state === 'active' && (!p.legacyProjectId || sources.get(p.legacyProjectId) !== p)) : []
+  const repoCard = (p: RemoteProject) =>
+    <RepositoryCard key={remoteLink(p)} project={p} canRead={readableRepos.has(p.repositoryId)} t={t} />
+  const workList = renderWorkCards && (legacyProjects.length > 0 || standalone.length > 0) &&
+    <div className="grid min-w-0 gap-3 md:grid-cols-2">{renderWorkCards(sources)}{standalone.map(repoCard)}</div>
+  const overview = (content?: ReactNode) => workList || content
+    ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>{workList}{content}</div>
+    : null
   if (error) {
-    if (!detail && error instanceof ApiError && error.status === 404) return workList ?? null
-    return <>{workList}<div className={panel}>{detail && back}<p role="alert">{t('Could not load repository links.', 'リポジトリの紐付けを取得できません。')} {errorText(error, t)}</p>
-      <button className={button} onClick={reload}>{t('Refresh links', '紐付けを再取得')}</button></div></>
+    if (!detail && error instanceof ApiError && error.status === 404) return overview()
+    const failure = <div className={panel}>{detail && back}<p role="alert">{t('Could not load repository links.', 'リポジトリの紐付けを取得できません。')} {errorText(error, t)}</p>
+      <button className={button} onClick={reload}>{t('Refresh links', '紐付けを再取得')}</button></div>
+    return renderWorkCards ? overview(failure) : failure
   }
-  if (!index) return detail ? <p role="status">{t('Loading project…', 'プロジェクトを読み込み中…')}</p> : workList ?? null
+  if (!index) return detail ? <p role="status">{t('Loading project…', 'プロジェクトを読み込み中…')}</p> : overview()
   if (legacyId) {
     const linked = index.projects.filter(p => p.legacyProjectId === legacyId)
     return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Project source on GitHub', 'プロジェクトの着手元')}</h2>
@@ -302,16 +324,15 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       {p.state === 'unlinked' && repo?.canLink && <a className={primary} href="#projects">{t('Return to all projects to link a new generation', '一覧から新しい世代で再登録する')}</a>}
     </section>
   }
-  if (!index.projects.length && !index.repositories.length) return emptyLocal
+  if (!index.projects.length && !index.repositories.length) return overview(emptyLocal
     ? <p className={panel}>{t('No projects or repositories are available to you. Ask your operator to check your project permissions and GitHub App access.', '閲覧できるプロジェクトと登録できるリポジトリがありません。運用担当者にプロジェクトの権限と GitHub App の設定を確認してください。')}</p>
-    : workList ?? null
-  const separate = index.projects.filter(p => !p.legacyProjectId || sources.get(p.legacyProjectId) !== p)
-  if (!separate.length && !index.repositories.some(r => r.canLink)) return workList ?? null
-  return <>{workList}<section className="grid min-w-0 gap-3" data-testid="remote-projects"><h2 className="text-xl font-semibold">{t('GitHub repositories', 'GitHub リポジトリ')}</h2>
-    {separate.length > 0 && <div className="grid min-w-0 gap-3 md:grid-cols-2">{separate.sort((a,b) => Number(b.state === 'active') - Number(a.state === 'active') || b.generation - a.generation).map(p =>
-      <article key={remoteLink(p)} className={panel}><h3 className="font-semibold"><RepositoryLink project={p} /></h3>
-        <RepositoryStatus project={p} canRead={index.repositories.some(r => r.repositoryId === p.repositoryId)} t={t} />
-      </article>)}</div>}
+    : null)
+  const history = index.projects.filter(p => p.state === 'unlinked').sort((a, b) => b.generation - a.generation)
+  return overview(<>
+    {history.length > 0 && <section aria-labelledby="project-registration-history" className="grid min-w-0 gap-3">
+      <h2 id="project-registration-history" className="text-xl font-semibold">{t('Registration history', '登録履歴')}</h2>
+      <div className="grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
+    </section>}
     <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />
-  </section></>
+  </>)
 }
