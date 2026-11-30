@@ -145,6 +145,9 @@ func (s *Server) Start() error {
 	if s.projectSetupErr != nil {
 		return s.projectSetupErr
 	}
+	if err := s.configureWebTLS(); err != nil {
+		return err
+	}
 	if s.projects != nil {
 		s.recoverRegisteredProjects()
 	} else if s.rdadPath != "" {
@@ -153,6 +156,9 @@ func (s *Server) Start() error {
 		}
 	}
 	slog.Info("ARUN Web UI starting", "port", s.port)
+	if s.server.TLSConfig != nil {
+		return s.server.ListenAndServeTLS("", "")
+	}
 	return s.server.ListenAndServe()
 }
 

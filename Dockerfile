@@ -7,14 +7,14 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN cd web && npm ci && npm run build
-ARG TARGETOS=linux
-ARG TARGETARCH=amd64
+ARG TARGETOS
+ARG TARGETARCH
 ARG VERSION=dev
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-X github.com/hakobune8/arun/internal/cli.Version=${VERSION}" -o arun ./cmd/arun
 
 FROM golang:1.22-alpine
 
-ARG TARGETARCH=amd64
+ARG TARGETARCH
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 RUN apk add --no-cache ca-certificates tzdata bash git curl docker-cli nodejs npm && \

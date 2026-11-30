@@ -670,12 +670,13 @@ func rdadSameOrigin(r *http.Request) bool {
 		return r.Header.Get("Sec-Fetch-Site") != "cross-site"
 	}
 	origin, err := url.Parse(raw)
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+		return false
 	}
-	return err == nil && origin.Scheme == scheme && strings.EqualFold(origin.Host, r.Host) &&
-		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && origin.Fragment == ""
+	if r.TLS != nil {
+		return origin.Scheme == "https" && sameHTTPSAuthority(origin.Host, r.Host)
+	}
+	return origin.Scheme == "http" && strings.EqualFold(origin.Host, r.Host)
 }
 
 func rdadJSON(r *http.Request, w http.ResponseWriter, body any) error {

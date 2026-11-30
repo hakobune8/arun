@@ -1,0 +1,74 @@
+#!/usr/bin/env ruby
+# Copyright 2026 ARUN Authors
+# SPDX-License-Identifier: Apache-2.0
+
+require 'digest'
+require 'open3'
+require 'tmpdir'
+require 'yaml'
+
+def helm(*args)
+  text, status = Open3.capture2e('helm', *args)
+  abort "helm #{args.first} failed\n#{text}" unless status.success?
+  text
+end
+
+def check(label, condition)
+  abort label unless condition
+end
+
+def expect_rejection(chart, values_path, override)
+  _, status = Open3.capture2e('helm', 'template', 'demo', chart, '-f', values_path, '--set-string', override)
+  check("unsafe input accepted: #{override}", !status.success?)
+end
+
+chart = File.expand_path('../charts/arun-2.0', __dir__)
+Dir.mktmpdir('arun-2-chart') do |tmp|
+  digest = "sha256:#{'1' * 64}"
+  origin = 'https://arun.test:9443'
+  values = {
+    'image' => { 'repository' => 'registry.test:5000/testing/arun', 'digest' => digest },
+    'publicOrigin' => origin,
+    'existingClaim' => 'state-02', 'authSecret' => 'web-secrets', 'tlsSecret' => 'web-tls'
+  }
+  values_path = File.join(tmp, 'values.yaml')
+  File.write(values_path, YAML.dump(values))
+  helm('lint', '--strict', chart, '-f', values_path)
+  helm('package', chart, '--destination', tmp)
+  package = Dir[File.join(tmp, 'arun-*.tgz')].fetch(0)
+  info = YAML.safe_load(helm('show', 'chart', package))
+  check('2.x chart metadata', info['name'] == 'arun' && info['version'].start_with?('2.') && info['appVersion'] == info['version'])
+  rendered = helm('template', 'demo', package, '--namespace', 'arun-wp01', '-f', values_path)
+  objects = YAML.load_stream(rendered).compact
+  check('only the control plane and Service are deployed', objects.map { |obj| obj['kind'] }.sort == %w[Deployment Service])
+  deployment = objects.find { |obj| obj['kind'] == 'Deployment' }.fetch('spec')
+  service = objects.find { |obj| obj['kind'] == 'Service' }.fetch('spec')
+  template = deployment.fetch('template')
+  pod = template.fetch('spec')
+  container = pod.fetch('containers').fetch(0)
+  check('single writer rollout', deployment['replicas'] == 1 && deployment.dig('strategy', 'type') == 'Recreate')
+  check('service selects controller', service['selector'] == template.dig('metadata', 'labels'))
+  check('HTTPS service port', service.dig('ports', 0, 'targetPort') == 'https' && service.dig('ports', 0, 'port') == 443)
+  check('service points to TLS listener', container.dig('ports', 0) == { 'name' => 'https', 'containerPort' => 8443 } && container['args'] == %w[serve --port 8443])
+  check('pinned container image', container['image'] == "registry.test:5000/testing/arun@#{digest}")
+  check('controller receives no cluster token', pod['automountServiceAccountToken'] == false)
+  check('protected PVC modes survive remount', !pod.fetch('securityContext').key?('fsGroup'))
+  probe = container.dig('readinessProbe', 'httpGet')
+  check('probe uses the public Host on HTTPS', probe['scheme'] == 'HTTPS' && probe['path'] == '/api/health' && probe['httpHeaders'] == [{ 'name' => 'Host', 'value' => 'arun.test:9443' }])
+  volumes = pod.fetch('volumes').map { |v| [v.fetch('name'), v] }.to_h
+  mounts = container.fetch('volumeMounts').map { |v| [v.fetch('mountPath'), v] }.to_h
+  check('operator-owned claim', volumes.dig('state', 'persistentVolumeClaim', 'claimName') == 'state-02')
+  check('protected catalog and persistent data are separate', mounts.dig('/var/lib/arun/config', 'readOnly') && mounts.dig('/var/lib/arun/config', 'subPath') == 'config' && mounts.dig('/var/lib/arun/data', 'subPath') == 'data' && mounts.dig('/var/lib/arun/data', 'name') == 'state')
+  check('TLS secret reference', volumes.dig('tls', 'secret', 'secretName') == 'web-tls' && mounts.dig('/var/run/arun/tls', 'readOnly'))
+  env = container.fetch('env').map { |e| [e.fetch('name'), e] }.to_h
+  check('auth enabled for approved origin', env.dig('ARUN_AUTH_REQUIRED', 'value') == 'true' && env.dig('ARUN_PUBLIC_URL', 'value') == origin && env.dig('GITHUB_OAUTH_CALLBACK_URL', 'value') == "#{origin}/auth/callback")
+  check('catalog on configured mount', env.dig('ARUN_RDAD_PROJECTS', 'value') == '/var/lib/arun/config/catalog.json')
+  %w[GITHUB_OAUTH_CLIENT_ID GITHUB_OAUTH_CLIENT_SECRET ARUN_SESSION_SECRET].each do |key|
+    check("required Secret reference for #{key}", env.dig(key, 'valueFrom', 'secretKeyRef') == { 'name' => 'web-secrets', 'key' => key })
+  end
+  %w[image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
+    expect_rejection(package, values_path, override)
+  end
+  puts "#{File.basename(package)} #{Digest::SHA256.file(package).hexdigest}"
+  puts 'Offline chart lint, package, render, and configuration rejection checks passed'
+end

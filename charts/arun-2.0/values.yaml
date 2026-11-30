@@ -1,0 +1,8 @@
+# Select the signed image and the operator-provisioned objects for this environment.
+image:
+  repository: ghcr.io/hakobune8/arun
+  digest: ""
+publicOrigin: ""
+existingClaim: ""
+authSecret: ""
+tlsSecret: ""
