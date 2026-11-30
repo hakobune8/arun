@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import WorkRecovery from './WorkRecovery'
-import { proposalLink, recoveryReason, waitingForAgent } from './recoveryState'
+import { ExecutionSummary } from './ExecutionPlan'
+import { executionLink, proposalLink, recoveryReason, revisionPending, waitingForAgent } from './recoveryState'
 import type { RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
@@ -14,6 +15,8 @@ type Project = ProjectChoice & RecoveryFields & {
   hasPendingRecovery?: boolean
   proposalReviews?: string[]
   preparedPlans?: string[]
+  planApprovals?: { wp: string; revisionDigest: string; expires: string }[]
+  revisedPlans?: string[]
   phase: string
   status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
   completed: number
@@ -39,7 +42,7 @@ function projectRoute(hash: string) {
   const [path, query] = hash.split('?')
   const match = /^#projects\/([^/]+)$/.exec(path)
   const params = new URLSearchParams(query)
-  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft' }
+  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft', execution: params.get('execution') ?? undefined, revision: params.get('revision') ?? undefined }
 }
 
 function stage(project: Project, t: T) {
@@ -54,6 +57,7 @@ function stage(project: Project, t: T) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
+  if (project.planRevision && !project.decisions.length) return ''
   const actor = project.nextActor || t('the project owner', '案件オーナー')
   switch (project.status) {
     case 'not_started': return project.canStart
@@ -144,9 +148,18 @@ function ProjectCard({ project, login, onRefresh, t }: {
     </p>}
     {next && <p className="text-sm">{next}</p>}
     {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
+    {project.planRevision && <ExecutionSummary plan={project.planRevision} owner={project.owner || ''} login={login} t={t} />}
     {recoveryWP && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
       wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
       login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
+    {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
+      <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
+        {t('Review execution approval', '再開する実行計画を確認')} · {plan.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      </a></li>)}</ul>}
+    {!!project.revisedPlans?.length && <ul className="grid gap-2">{project.revisedPlans.map(wp => <li key={wp}>
+      <a data-testid="project-plan-result" className={primary} href={executionLink(project.id, wp, project.planRevision?.wp === wp ? project.planRevision.revisionDigest : undefined)}>
+        {t('Track the approved execution plan', '承認した実行計画を追跡')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      </a></li>)}</ul>}
     {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
       <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
         {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
@@ -193,9 +206,9 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     if (!index) return
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
-    const polling = visible.some(project => project.hasPendingRecovery || waitingForAgent(project.recoveryRequest, project.stopId))
+    const polling = visible.some(project => project.hasPendingRecovery || revisionPending(project.planRevision) || waitingForAgent(project.recoveryRequest, project.stopId))
       ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
-    const deadlines = visible.flatMap(project => project.decisions.map(decision => Date.parse(decision.expires)))
+    const deadlines = visible.flatMap(project => [...project.decisions, ...(project.planApprovals ?? [])].map(decision => Date.parse(decision.expires)))
     const next = Math.min(...deadlines.filter(time => time > now))
     const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
     if (!route.id) window.addEventListener('focus', refresh)
@@ -209,7 +222,8 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     {failure instanceof ApiError && failure.status === 401 && <a href="/auth/login" className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
   if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', '案件を読み込み中…')}</p></>
   const projects = index.projects.map(project => ({ ...project,
-    decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()) }))
+    decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
+    planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) }))
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
     if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'この案件は閲覧できません。')}</p></>
@@ -221,11 +235,12 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} proposalReviews={project.proposalReviews} canStart={project.canStart}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }
   const count = projects.reduce((sum, project) => sum + project.decisions.length, 0)
+  const approvals = projects.reduce((sum, project) => sum + (project.planApprovals?.length ?? 0), 0)
   const proposals = projects.reduce((sum, project) => sum + (project.proposalReviews?.length ?? 0), 0)
   return <section data-testid="project-list" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -233,6 +248,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         <p className="mt-2 text-soft">{t('Verified candidates awaiting your decision', '自分の判断待ち（検証済み候補）')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
           {projects.some(project => project.status === 'unavailable') && <> ({t('available projects only', '取得できた案件のみ')})</>}
         </p>
+        {approvals > 0 && <p className="text-soft">{t('Execution plans awaiting your approval', '自分の判断待ち（再開する実行計画）')} · <strong data-testid="my-plan-approval-count" className="text-ink">{approvals}</strong></p>}
         {proposals > 0 && <p className="text-soft">{t('Plan changes awaiting your decision', '自分の判断待ち（計画の変更案）')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
       </div>
       <button type="button" className={button} onClick={refresh}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>

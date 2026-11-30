@@ -376,14 +376,14 @@ func (c *Controller) reconcileRecoveryAttempts(ctx context.Context, st *State, w
 		if a.Terminated && a.Spent != nil {
 			continue
 		}
-		if !c.observes(w.ID) {
+		if !c.observes(w) {
 			return false, nil
 		}
-		obs, err := c.observeAttempt(ctx, w.ID, a)
+		obs, err := c.observeAttempt(ctx, w, a)
 		if err != nil || obs.ExecutionID != a.ID || obs.Generation != a.Generation || !obs.Terminal {
 			return false, nil
 		}
-		if c.requiresWorkerEnd(w.ID) && (a != latest(w) || w.State == "canceled" || a.WorkerEnd != "") {
+		if c.requiresWorkerEnd(w) && (a != latest(w) || w.State == "canceled" || a.WorkerEnd != "") {
 			obs.CandidateSHA = ""
 		}
 		if err := c.recordObservation(st, w.ID, obs); err != nil {

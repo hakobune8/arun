@@ -141,7 +141,7 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in *Answer)
 	}
 	if d := r.Decision; d != nil {
 		if strings.EqualFold(actor, d.Actor) && d.Action == in.Action && d.Reason == in.Reason {
-			result, e := c.projected(st, &grant, actor, now)
+			result, e := c.projected(ctx, st, &grant, actor, now)
 			return result, false, e
 		}
 		return refuse("request already has a different decision", ErrConflict)
@@ -198,7 +198,7 @@ func (c *Controller) decideLocked(ctx context.Context, actor string, in *Answer)
 	if err := c.save(st); err != nil {
 		return nil, false, err
 	}
-	out, err := c.projected(st, &grant, actor, now)
+	out, err := c.projected(ctx, st, &grant, actor, now)
 	return out, in.Action == "approve", err
 }
 
@@ -229,7 +229,7 @@ func (c *Controller) CancelGate(ctx context.Context, actor, id string) (*State, 
 		return nil, ErrInvalid
 	}
 	if r.State == "canceled" {
-		return c.projected(st, &grant, actor, time.Now())
+		return c.projected(ctx, st, &grant, actor, time.Now())
 	}
 	if r.State != "pending" || st.Work[r.WP].RequestID != r.ID {
 		return nil, ErrConflict
@@ -240,7 +240,7 @@ func (c *Controller) CancelGate(ctx context.Context, actor, id string) (*State, 
 	if err := c.save(st); err != nil {
 		return nil, err
 	}
-	return c.projected(st, &grant, actor, time.Now())
+	return c.projected(ctx, st, &grant, actor, time.Now())
 }
 
 // Reverify creates a new observation of the identical commit. Its operation ID

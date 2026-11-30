@@ -334,7 +334,7 @@ func (c *Controller) materialize(st *State, p *Plan, now time.Time) (bool, error
 	return changed, nil
 }
 
-func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) (*State, error) {
+func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor string, now time.Time) (*State, error) {
 	visible := map[string]*Work{}
 	requests := map[string]*GateRequest{}
 	events := []Event{}
@@ -345,6 +345,7 @@ func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) 
 			continue
 		}
 		work := *st.Work[wp.ID]
+		work.PlanRevision = c.projectRevision(ctx, st, &work, p, actor, now)
 		work.StopID = recoveryStopID(st, &work, wp, p, now)
 		work.CanRequestRecovery = work.StopID != "" && strings.EqualFold(actor, p.Owner) && !p.Revoked && now.Before(p.Expires)
 		work.Publications = publicationView(work.Publications, p.Owner)
@@ -440,7 +441,7 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 			if e != nil {
 				return nil, e
 			}
-			return c.projected(st, &p, actor, now)
+			return c.projected(ctx, st, &p, actor, now)
 		}
 		return nil, err
 	}
@@ -467,5 +468,5 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 			return nil, err
 		}
 	}
-	return c.projected(st, &p, actor, now)
+	return c.projected(ctx, st, &p, actor, now)
 }

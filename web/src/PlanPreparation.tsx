@@ -2,8 +2,8 @@ import { proposalLink, recoveryReason } from './recoveryState'
 import type { RecoveryRequest } from './recoveryState'
 import type { T } from './rdadApi'
 
-export default function PlanPreparation({ request, owner, login, current, compact, t }: {
-  request: RecoveryRequest; owner: string; login: string; current: boolean; compact?: boolean; t: T
+export default function PlanPreparation({ request, owner, login, current, compact, hasExecutionPlan, t }: {
+  request: RecoveryRequest; owner: string; login: string; current: boolean; compact?: boolean; hasExecutionPlan?: boolean; t: T
 }) {
   const preparation = request.preparation
   const status = preparation?.status ?? (current ? 'pending' : 'stale')
@@ -56,6 +56,7 @@ export default function PlanPreparation({ request, owner, login, current, compac
     case 'draft':
       heading = ready ? t('Revised plan draft ready', '改訂計画の下書きが届きました') : t('Draft content unavailable', '改訂案の本文を確認できません')
       next = !ready ? t('Refresh the project to check the complete draft.', '案件を更新し、改訂案の全文を確認してください。')
+        : hasExecutionPlan ? t('This signed draft is the basis for the execution plan.', 'この署名済みの下書きは実行計画の根拠として保存されています。')
         : !current ? t('This is the draft for an earlier stop.', '以前の停止時点の改訂案です。')
         : mine ? t('Review the changes and their scope. Execution requires a separately approved plan.', 'あなたが変更内容と対象範囲を確認してください。実行には改訂計画の別途承認が必要です。')
         : t(owner + ' reviews the changes and their scope. Execution requires separate plan authorization.', owner + ' が変更内容と対象範囲を確認します。実行には改訂計画の別途承認が必要です。')

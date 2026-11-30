@@ -16,9 +16,9 @@ export function ReviewRecord({ review, t }: { review: ProposalReview; t: T }) {
   </div>
 }
 
-export default function ProposalReviewPanel({ projectId, projectName, request, phase, login, owner, currentStop, canReview, expires, onRefresh, t }: {
+export default function ProposalReviewPanel({ projectId, projectName, request, phase, login, owner, currentStop, hasExecutionPlan, canReview, expires, onRefresh, t }: {
   projectId: string; projectName: string; request: RecoveryRequest; phase: string; login: string
-  owner: string; currentStop: boolean; canReview: boolean; expires: string; onRefresh: (message: string) => void; t: T
+  owner: string; currentStop: boolean; hasExecutionPlan?: boolean; canReview: boolean; expires: string; onRefresh: (message: string) => void; t: T
 }) {
   const [reason, setReason] = useState('')
   const [sending, setSending] = useState(false)
@@ -36,10 +36,12 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
   const trimmed = reason.trim()
   const tooLong = new TextEncoder().encode(trimmed).length > 2048
   useEffect(() => {
-    panel.current?.focus({ preventScroll: true })
-    panel.current?.scrollIntoView({ block: 'start' })
-    return () => pending.current?.abort()
-  }, [])
+    if (!hasExecutionPlan) {
+      panel.current?.focus({ preventScroll: true })
+      panel.current?.scrollIntoView({ block: 'start' })
+    }
+  }, [hasExecutionPlan])
+  useEffect(() => () => pending.current?.abort(), [])
   useEffect(() => {
     if (!Number.isFinite(deadline) || now >= deadline) return
     const timer = window.setTimeout(() => setNow(Date.now()), Math.min(deadline - Date.now() + 1, 2147483647))
@@ -85,7 +87,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
     <div><h2 className="text-xl font-semibold">{review ? t('Plan proposal record', '変更案の判断記録') : t('Review the plan change', '変更案の判断')}</h2>
       <p className="mt-1 break-words text-sm">{projectName} · {phase} · {request.wp}</p></div>
     {review && <><ReviewRecord review={review} t={t} />
-      {review.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={currentStop} t={t} />}</>
+      {review.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={currentStop} hasExecutionPlan={hasExecutionPlan} t={t} />}</>
     }
     <div className="grid gap-1">
       <h3 className="font-semibold">{t('Why the current plan stopped', '元の計画の停止理由')}</h3>

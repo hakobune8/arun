@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { text } from 'node:stream/consumers'
 import { chromium } from 'playwright'
 
-const { origin, entries, width, stateA, observe, proposalTrial, control, recoveryTargets } = JSON.parse(await text(process.stdin))
+const { origin, entries, width, stateA, observe, proposalTrial, executionTrial, control, recoveryTargets } = JSON.parse(await text(process.stdin))
 const projectsURL = origin + '/api/rdad/projects'
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH })
 const viewport = width === 390 ? { width, height: 844 } : { width: 1440, height: 1000 }
@@ -474,6 +474,98 @@ async function verifyDraftPreparation(owner, proposed, reviewed) {
   return { preparation, events }
 }
 
+async function verifyRevisedExecution(owner, reviewer, otherProject) {
+  const { api, page } = owner
+  const fixture = recoveryTargets.c
+  const url = projectURL('c', 'recovery/plan/approve')
+  const readyState = await waitForWork(api, 'c', 'signed draft matched to its preinstalled Native environment', w => w.planRevision?.canApprove === true)
+  const plan = readyState.work[wp].planRevision
+  assert.equal(readyState.work[wp].recoveryRequest.preparation.result.draft.targetEnvironment, plan.environmentId)
+  const payload = { wp, stopId: plan.stopId, requestId: plan.requestId, proposalDigest: plan.proposalDigest, revisionDigest: plan.revisionDigest }
+  assert.equal(plan.oldPlanSHA256, readyState.planSHA256)
+  assert.notEqual(plan.oldPlanSHA256, plan.newPlanSHA256)
+  assert.equal(plan.fromEngine, 'uninstalled')
+  assert.equal(plan.toEngine, 'native')
+  assert.deepEqual(plan.files, ['result.txt'])
+  assert.equal(plan.contract.target_os, 'linux')
+  assert.equal(plan.reserve, 1)
+  assert.ok(plan.remaining >= plan.reserve)
+  await page.reload()
+  const row = card(page, 'c')
+  await row.getByTestId('project-plan-approval').click()
+  const panel = page.getByTestId('execution-plan')
+  const approve = panel.getByTestId('execution-plan-approve')
+  await approve.waitFor()
+  assert.match(await panel.innerText(), /result\.txt/)
+  assert.match(await panel.innerText(), /uninstalled/)
+  assert.match(await panel.innerText(), /native/i)
+  await checkLayout(page)
+  await reviewer.page.goto(page.url())
+  await reviewer.page.getByTestId('execution-plan').waitFor()
+  assert.equal(await reviewer.page.getByTestId('execution-plan-approve').count(), 0)
+  assert.equal((await reviewer.api.post(url, { data: payload })).status(), 403)
+  assert.ok([403, 409].includes((await api.post(projectURL('d','recovery/plan/approve'), { data: payload })).status()))
+  assert.equal((await api.post(url, { data: { ...payload, revisionDigest: '0'.repeat(64) } })).status(), 409)
+
+  // Withdraw the exact environment while the owner still has this version open.
+  const installed = await readFile(fixture.grant)
+  const withdrawn = JSON.parse(installed)
+  withdrawn.planRevisionEnvironments = []
+  await replaceFixture(fixture.grant, JSON.stringify(withdrawn))
+  try {
+    assert.ok([403, 409].includes((await api.post(url, { data: payload })).status()))
+    const unchanged = await json(api, projectURL('c', 'state'))
+    assert.deepEqual(unchanged.ledger, readyState.ledger)
+    assert.equal((unchanged.work[wp].attempts ?? []).length, 0)
+  } finally {
+    await replaceFixture(fixture.grant, installed)
+  }
+  await page.reload()
+  const accepted = await clickAndRead(page, approve, url)
+  assert.deepEqual(accepted.request().postDataJSON(), payload)
+  const approval = await accepted.json()
+  assert.equal(approval.approvedBy, 'owner')
+  assert.equal(approval.newPlanSHA256, plan.newPlanSHA256)
+  assert.ok(Date.parse(approval.approvedAt))
+  await restartServer(api, 4)
+  const replay = await replayOperation(api, url, payload)
+  assert.equal(replay.approvedAt, approval.approvedAt)
+  const dispatched = await waitForWork(api, 'c', 'Native dispatch with the revised plan', w => w.planRevision?.status === 'dispatched')
+  const jobID = dispatched.work[wp].planRevision.executionId
+  assert.equal(dispatched.ledger.reserved, 1)
+  assert.equal(dispatched.ledger.spent, 0)
+  const jobFile = join(fixture.revision.exchange, 'jobs', jobID + '.json')
+  const job = JSON.parse(await readFile(jobFile, 'utf8'))
+  assert.equal(job.planSHA256, plan.newPlanSHA256)
+  assert.equal(job.engine, 'native')
+  assert.equal(job.request.execution_id, jobID)
+  await page.reload()
+  await panel.locator('[data-status="dispatched"]').waitFor()
+  await restartServer(api, 5)
+  await signalAgent('c', 'run-native')
+  const final = await waitForWork(api, 'c', 'independently verified result from the revised WP', w => w.state === 'awaiting_acceptance' && w.planRevision?.status === 'resumed')
+  const actual = final.work[wp].planRevision
+  const gate = final.requests[final.work[wp].requestId]
+  assert.equal(actual.executionId, jobID)
+  assert.equal(actual.candidateSHA, gate.target.candidateSHA)
+  assert.equal(actual.manifestSHA256, gate.target.manifestSHA256)
+  assert.equal(final.work[wp].attempts.length, 1)
+  assert.equal(final.ledger.reserved, 0)
+  assert.equal(final.ledger.spent, 1)
+  assert.deepEqual((await readdir(join(fixture.revision.exchange, 'jobs'))).filter(f => f.endsWith('.json')), [jobID + '.json'])
+  await panel.locator('[data-status="resumed"]').waitFor()
+  await checkLayout(page)
+  await page.getByTestId('projects-back').click()
+  await card(page, 'c').getByTestId('project-decision').click()
+  await readVerifiedArtifact(page, 'c', gate, 'Proposal\n')
+  const other = await json(api, projectURL('d', 'state'))
+  assert.deepEqual(other.ledger, otherProject.ledger)
+  assert.deepEqual(other.work[wp].attempts, otherProject.work[wp].attempts)
+  console.log(JSON.stringify({ viewport, revision: plan.revisionDigest, effectivePlan: actual.newPlanSHA256,
+    worker: plan.worker, execution: jobID, candidate: actual.candidateSHA, manifest: actual.manifestSHA256,
+    reserve: plan.reserve, spent: final.ledger.spent, remainingReservation: final.ledger.reserved }))
+}
+
 async function declineDraftPreparation(owner) {
   const { page } = owner
   const request = await requestFromCard(owner, 'g', 'accepted')
@@ -609,6 +701,7 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.deepEqual((await readdir(join(dirname(d.worker), 'jobs'))).filter(n => n.endsWith('.json')), [attempt.id + '.json'])
   assert.equal((await api.post(projectURL('d', 'recovery'), { data: { wp, stopId: resumedRequest.stopId } })).status(), 409)
   await checkRecoveryRecords('d', resumedRequest, resumed)
+  if (recoveryTargets.c.revision) await verifyRevisedExecution(owner, reviewer, verified)
   console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, undelivered: undelivered.id,
     resumed: resumedRequest.id, execution: attempt.id, candidate: attempt.candidateSHA, manifest: resumedGate.target.manifestSHA256,
     spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery and plan draft, three real server restarts, one verified execution' }))
@@ -637,7 +730,7 @@ try {
   const owner = await login('owner')
   const initial = await json(owner.api, projectsURL)
   assert.deepEqual(initial.projects, [])
-  if (proposalTrial) {
+  if (proposalTrial || executionTrial) {
     assert.equal(initial.candidates.length, 1)
     const id = initial.candidates[0].id
     await registerAndStart(owner, [id])
@@ -646,6 +739,16 @@ try {
     const participant = await login('participant', 'owner')
     await card(participant.page, id).getByTestId('project-proposal-review').waitFor()
     assert.equal(await participant.page.getByTestId('my-proposal-count').textContent(), '1')
+    if (executionTrial) {
+      assert.ok(recoveryTargets[id].revision, 'the trial needs a registered Linux Native worker and a separate verifier')
+      // Synthetic setup stops at the concrete-plan decision reserved for the participant.
+      await card(owner.page, id).getByTestId('project-proposal-review').click()
+      await clickAndRead(owner.page, owner.page.getByTestId('proposal-approve'), projectURL(id, 'recovery/decision'))
+      await waitForWork(owner.api, id, 'execution approval for the participant', w => w.planRevision?.canApprove === true)
+      await participant.page.reload()
+      await card(participant.page, id).getByTestId('project-plan-approval').waitFor()
+      assert.equal(await participant.page.getByTestId('my-plan-approval-count').textContent(), '1')
+    }
   } else if (observe) {
     assert.equal(initial.candidates.length, 4)
     await prepareObservation(owner, initial.candidates)

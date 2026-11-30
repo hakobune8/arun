@@ -98,7 +98,7 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
     {step && request && <>
       <strong role="status" data-testid="recovery-status" data-status={request.status}>{step[0]}</strong>
       {step[1] && <p>{step[1]}</p>}
-      {request.review?.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={sameStop} compact={compact} t={t} />}
+      {request.review?.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={sameStop} hasExecutionPlan={recovery.planRevision?.requestId === request.id} compact={compact} t={t} />}
       {request.review?.reason && <p className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere]">{t('Decision reason', '判断理由')} · {request.review.reason}</p>}
       {request.detail && <p data-testid={request.status === 'proposal' ? 'recovery-proposal' : 'recovery-detail'}
         className="max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-os bg-void p-2">{request.status === 'proposal' ? request.proposalDetail || request.detail : recoveryReason(request.detail, t)}</p>}

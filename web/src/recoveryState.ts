@@ -31,7 +31,28 @@ export type RecoveryRequest = {
   result?: { outcome?: string; detail?: string; agent?: string }
 }
 
+export type PlanRevision = {
+  status: 'blocked' | 'ready' | 'approved' | 'dispatched' | 'resumed'; canApprove?: boolean; reason?: string
+  projectId: string; phase: string; wp: string; stopId: string; requestId: string; proposalDigest: string
+  preparationId?: string; draftDigest?: string; revisionDigest?: string; oldPlanSHA256?: string; newPlanSHA256?: string
+  fromEngine?: string; toEngine?: string; environmentId?: string; worker?: string; binarySHA256?: string
+  files?: string[]; contract?: { version: string; target_os: string; conditions?: { id: string; path: string; sha256: string }[] }
+  reserve?: number; remaining?: number; budget?: number; expires?: string; approvedBy?: string; approvedAt?: string
+  executionId?: string; candidateSHA?: string; manifestSHA256?: string
+}
+
+export function executionLink(project: string, wp: string, revision?: string) {
+  const query = new URLSearchParams({ execution: wp })
+  if (revision) query.set('revision', revision)
+  return '#projects/' + encodeURIComponent(project) + '?' + query
+}
+
+export function revisionPending(revision?: PlanRevision) {
+  return revision?.status === 'approved' || revision?.status === 'dispatched'
+}
+
 export type RecoveryFields = {
+  planRevision?: PlanRevision
   stopId?: string
   canRequestRecovery?: boolean
   recoveryRequest?: RecoveryRequest
@@ -66,6 +87,20 @@ export function waitingForAgent(request?: RecoveryRequest, currentStop?: string)
 
 export function recoveryReason(reason: string, t: T) {
   switch (reason) {
+    case 'No authorized registered Native environment matches this draft':
+      return t(reason, 'この案件・WP・下書きに許可された登録済み Native 環境を特定できません。')
+    case 'The authorized Native worker is unavailable':
+      return t(reason, '許可された Native ワーカーを利用できません。')
+    case 'The original pre-execution stop is no longer current':
+      return t(reason, '初回実行前の停止状態が変わっています。')
+    case 'The execution grant is unavailable or expired':
+      return t(reason, '実行権限が失効しているか、必要な操作が許可されていません。')
+    case 'The reservation exceeds the remaining project budget':
+      return t(reason, '必要な予約額が案件の残予算を超えています。')
+    case 'The revised candidate verification evidence is unavailable':
+      return t(reason, '改訂計画で元の WP が返した候補について、検証の証拠を照合できません。')
+    case 'A dependency, worker, or publication still holds this work':
+      return t(reason, '依存する作業、ワーカー、または公開処理が完了するのを待っています。')
     case 'The authorized plan preparation agent is unavailable':
       return t(reason, '改訂案を作成する登録済みのエージェントに接続できません。')
     case 'The plan preparation response does not match this job':

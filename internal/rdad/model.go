@@ -43,6 +43,8 @@ type Revision struct {
 }
 
 type Attempt struct {
+	PlanSHA256     string          `json:"planSHA256,omitempty"`
+	Dispatched     bool            `json:"dispatched,omitempty"`
 	WorkerEnd      string          `json:"workerEnd,omitempty"`
 	BrowserLease   *BrowserLease   `json:"browserLease,omitempty"`
 	ReportedSHA    string          `json:"reportedSHA,omitempty"` // a returned build result awaiting independent handle reconciliation
@@ -70,6 +72,7 @@ type RecoveryAssignment struct {
 }
 
 type Work struct {
+	PlanRevision *PlanRevision `json:"planRevision,omitempty"`
 	// StopID and CanRequestRecovery are derived for the current viewer.
 	StopID             string                  `json:"stopId,omitempty"`
 	CanRequestRecovery bool                    `json:"canRequestRecovery,omitempty"`
@@ -108,6 +111,7 @@ type Operation struct {
 }
 
 type State struct {
+	ActivePlanSHA256    string                  `json:"activePlanSHA256,omitempty"`
 	ProjectID           string                  `json:"projectId,omitempty"`
 	BrowserLeaseVersion int                     `json:"browserLeaseVersion,omitempty"`
 	Ledger              BudgetLedger            `json:"ledger"`

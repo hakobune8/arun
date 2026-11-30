@@ -20,7 +20,16 @@ type projectDecision struct {
 	Expires   time.Time `json:"expires"`
 }
 
+type projectPlanApproval struct {
+	WP             string    `json:"wp"`
+	RevisionDigest string    `json:"revisionDigest"`
+	Expires        time.Time `json:"expires"`
+}
+
 type projectProgress struct {
+	PlanRevision  *rdad.PlanRevision    `json:"planRevision,omitempty"`
+	PlanApprovals []projectPlanApproval `json:"planApprovals,omitempty"`
+	RevisedPlans  []string              `json:"revisedPlans,omitempty"`
 	projectName
 	Owner              string                `json:"owner"`
 	Phase              string                `json:"phase"`
@@ -113,6 +122,7 @@ func countVisiblePackages(plan *rdad.Plan, actor string) int {
 func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUser) {
 	priority := 0
 	var latestRecovery *rdad.RecoveryRequest
+	var latestRevision *rdad.PlanRevision
 	row.Status = "complete"
 	row.Total = len(st.Work)
 	for i := range p.Packages {
@@ -126,6 +136,18 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				latestRecovery = r
 			}
 			if r.Pending() || r.PreparationPending() {
+				row.HasPendingRecovery = true
+			}
+		}
+		rev := w.PlanRevision
+		if rev != nil {
+			if rev.ApprovedAt != nil {
+				row.RevisedPlans = append(row.RevisedPlans, wp.ID)
+				if latestRevision == nil || rev.ApprovedAt.After(*latestRevision.ApprovedAt) {
+					latestRevision = rev
+				}
+			}
+			if rev.Status == "approved" || rev.Status == "dispatched" {
 				row.HasPendingRecovery = true
 			}
 		}
@@ -186,7 +208,28 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
+		if rev != nil {
+			switch rev.Status {
+			case "ready":
+				status, actor, rank = "decision_required", p.Owner, 3
+				if rev.CanApprove && strings.EqualFold(user.Login, p.Owner) && !p.Revoked {
+					exp := rev.Expires
+					if !user.ExpiresAt.IsZero() && user.ExpiresAt.Before(exp) {
+						exp = user.ExpiresAt
+					}
+					if time.Now().Before(exp) {
+						row.PlanApprovals = append(row.PlanApprovals, projectPlanApproval{WP: wp.ID, RevisionDigest: rev.RevisionDigest, Expires: exp})
+						rank = 4
+					}
+				}
+			case "approved", "dispatched":
+				status, actor, rank = "in_progress", "ARUN", 1
+			case "blocked":
+				status, actor, rank, reason = "stopped", p.Owner, 2, rev.Reason
+			}
+		}
 		if rank > priority {
+			row.PlanRevision = rev
 			priority = rank
 			row.CurrentWP, row.Status, row.NextActor, row.Reason = wp.ID, status, actor, reason
 			row.StopID, row.CanRequestRecovery, row.RecoveryRequest = w.StopID, w.CanRequestRecovery, w.RecoveryRequest
@@ -194,6 +237,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 	}
 	if row.CurrentWP == "" {
 		row.RecoveryRequest = latestRecovery
+		row.PlanRevision = latestRevision
 	}
 }
 

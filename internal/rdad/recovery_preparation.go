@@ -13,15 +13,16 @@ import (
 
 // RecoveryPlanDraft is a description for the owner to review, not an executable grant.
 type RecoveryPlanDraft struct {
-	Before     string `json:"before"`
-	After      string `json:"after"`
-	Rationale  string `json:"rationale"`
-	NextAction string `json:"nextAction"`
+	TargetEnvironment string `json:"targetEnvironment,omitempty"`
+	Before            string `json:"before"`
+	After             string `json:"after"`
+	Rationale         string `json:"rationale"`
+	NextAction        string `json:"nextAction"`
 }
 
 // Valid checks the bounded text fields shared by the worker transport and the controller.
 func (d *RecoveryPlanDraft) Valid() bool {
-	return d != nil && preparationText(d.Before) && preparationText(d.After) && preparationText(d.Rationale) && preparationText(d.NextAction)
+	return d != nil && (d.TargetEnvironment == "" || identifier.MatchString(d.TargetEnvironment)) && preparationText(d.Before) && preparationText(d.After) && preparationText(d.Rationale) && preparationText(d.NextAction)
 }
 
 func preparationText(value string) bool {

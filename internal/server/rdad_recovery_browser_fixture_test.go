@@ -27,17 +27,18 @@ import (
 )
 
 type browserRecoveryTarget struct {
-	Project  string `json:"project"`
-	Exchange string `json:"exchange"`
-	Control  string `json:"control"`
-	Grant    string `json:"grant"`
-	Worker   string `json:"worker,omitempty"`
-	Outcome  string `json:"outcome"`
+	Revision *browserPlanRevisionTarget `json:"revision,omitempty"`
+	Project  string                     `json:"project"`
+	Exchange string                     `json:"exchange"`
+	Control  string                     `json:"control"`
+	Grant    string                     `json:"grant"`
+	Worker   string                     `json:"worker,omitempty"`
+	Outcome  string                     `json:"outcome"`
 }
 
 type browserAgentInput struct {
-	Project, Exchange, Control, Outcome string
-	Automatic                           bool
+	Project, Exchange, Control, Outcome, TargetEnvironment string
+	Automatic                                              bool
 }
 
 func browserBuildMailbox(t *testing.T, cfg *rdadConfig, grantPath string, available bool) {
@@ -60,7 +61,7 @@ func browserBuildMailbox(t *testing.T, cfg *rdadConfig, grantPath string, availa
 // The child generates its own signing key and returns only the public half.
 // The operator fixture, rather than the recovery agent, controls whether the
 // original build worker's registration is available.
-func startBrowserRecoveryAgent(t *testing.T, cfg *rdadConfig, grantPath, project, outcome string, observe bool) browserRecoveryTarget {
+func startBrowserRecoveryAgent(t *testing.T, cfg *rdadConfig, grantPath, project, outcome, destination string, observe bool) browserRecoveryTarget {
 	t.Helper()
 	target := browserRecoveryTarget{Project: project, Outcome: outcome, Grant: grantPath, Exchange: filepath.Join(cfg.Directory, "recovery-exchange"), Control: filepath.Join(filepath.Dir(grantPath), "fixture-agent-control")}
 	if cfg.CodexDirectory != "" {
@@ -76,7 +77,7 @@ func startBrowserRecoveryAgent(t *testing.T, cfg *rdadConfig, grantPath, project
 	ctx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestBrowserRecoveryWorkerProcess$") // #nosec G204 -- this test binary, a fixed worker entry point.
 	cmd.Env = []string{"ARUN_BROWSER_RECOVERY_CHILD=1"}
-	element := browserAgentInput{Project: project, Exchange: target.Exchange, Control: target.Control, Outcome: outcome, Automatic: observe}
+	element := browserAgentInput{Project: project, Exchange: target.Exchange, Control: target.Control, Outcome: outcome, TargetEnvironment: destination, Automatic: observe}
 	input, err := json.Marshal(element)
 	if err != nil {
 		cancel()
@@ -237,10 +238,11 @@ func answerBrowserAgentJob(t *testing.T, ctx context.Context, config *browserAge
 			message.Outcome, message.Detail = outcome, detail
 			if outcome == "draft" {
 				message.Draft = &rdad.RecoveryPlanDraft{
-					Before:     "WP-01 は未登録の実行環境 uninstalled を指定しています。",
-					After:      "WP-01 の実行環境を、登録済みの Native に切り替えます。対象ファイルは result.txt、作業量の予約は1単位のままです。",
-					Rationale:  "指定された実行環境を利用できず停止したためです。登録済みの実行環境で同じ検証条件を満たせるか再確認します。",
-					NextAction: "オーナーが対象・予算・検証条件を確認して、改訂計画の実行を別途承認します。",
+					TargetEnvironment: config.TargetEnvironment,
+					Before:            "WP-01 は未登録の実行環境 uninstalled を指定しています。",
+					After:             "WP-01 の実行環境を、登録済みの Native に切り替えます。対象ファイルは result.txt、作業量の予約は1単位のままです。",
+					Rationale:         "指定された実行環境を利用できず停止したためです。登録済みの実行環境で同じ検証条件を満たせるか再確認します。",
+					NextAction:        "オーナーが対象・予算・検証条件を確認して、改訂計画の実行を別途承認します。",
 				}
 			}
 		}

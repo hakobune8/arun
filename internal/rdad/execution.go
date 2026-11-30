@@ -157,8 +157,8 @@ func (c *Controller) external(ctx context.Context, tx *writerTxn, st *State, wp,
 	return c.validateLease(st, wp, id, gen)
 }
 
-func (c *Controller) requiresWorkerEnd(wp string) bool {
-	p := c.spec(wp)
+func (c *Controller) requiresWorkerEnd(w *Work) bool {
+	p := w.PlanRevision.packageSpec(c.spec(w.ID))
 	if p == nil {
 		return false
 	}
@@ -172,7 +172,7 @@ func (c *Controller) recordObservation(st *State, wp string, obs WorkerObservati
 	if err != nil {
 		return err
 	}
-	if obs.CandidateSHA != "" && a.CandidateSHA == "" && c.requiresWorkerEnd(wp) &&
+	if obs.CandidateSHA != "" && a.CandidateSHA == "" && c.requiresWorkerEnd(w) &&
 		(a != latest(w) || w.State == "cancel_requested" || w.State == "canceled" || a.WorkerEnd != "") {
 		return fmt.Errorf("%w: success for a fenced worker", ErrConflict)
 	}
@@ -367,7 +367,7 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 			return nil, ErrConflict
 		}
 		p := c.spec(wp)
-		if c.requiresWorkerEnd(wp) && (!a.Terminated || a.Spent == nil) {
+		if c.requiresWorkerEnd(w) && (!a.Terminated || a.Spent == nil) {
 			return nil, fmt.Errorf("%w: prior registered worker termination and usage must be reconciled", ErrConflict)
 		}
 		ri := a.revisionIndex()
@@ -385,7 +385,7 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 			return nil, fmt.Errorf("%w: reservation budget unavailable", ErrConflict)
 		}
 		n := len(w.Attempts) + 1
-		newAttempt := Attempt{ID: c.attemptID(wp, n), Number: n, Generation: n, Revision: ri + 1, Operation: "reassign", State: "building", BaseSHA: a.BaseSHA, Reserved: rev.Units, ProposalSHA256: a.ProposalSHA256}
+		newAttempt := Attempt{PlanSHA256: st.ActivePlanSHA256, ID: c.attemptID(st.ActivePlanSHA256, wp, n), Number: n, Generation: n, Revision: ri + 1, Operation: "reassign", State: "building", BaseSHA: a.BaseSHA, Reserved: rev.Units, ProposalSHA256: a.ProposalSHA256}
 		acquireBrowser(st, p, &newAttempt, "builder", newAttempt.ID)
 		a.State = "superseded"
 		w.Attempts = append(w.Attempts, newAttempt)

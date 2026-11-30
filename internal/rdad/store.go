@@ -199,10 +199,13 @@ func (c *Controller) snapshot() (*State, error) {
 			}
 			ri := a.revisionIndex()
 			if ri < 0 || ri >= len(wp.Attempts) || a.Generation != i+1 || a.Number != i+1 || a.Reserved != wp.Attempts[ri].Units || a.Reserved < 0 ||
-				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(wp.ID, i+1) {
+				(a.Spent != nil && (*a.Spent < 0 || *a.Spent > a.Reserved)) || a.ID != c.attemptID(a.PlanSHA256, wp.ID, i+1) || a.PlanSHA256 != "" && a.PlanSHA256 != st.ActivePlanSHA256 || work.PlanRevision != nil && a.PlanSHA256 != work.PlanRevision.NewPlanSHA256 {
 				return nil, fmt.Errorf("inconsistent RDAD ledger for %s", wp.ID)
 			}
 		}
+	}
+	if !c.validActiveRevision(&st) {
+		return nil, fmt.Errorf("%w: inconsistent active plan revision", ErrConflict)
 	}
 	if st.BrowserLeaseVersion == 0 {
 		st.BrowserLeaseVersion = 1

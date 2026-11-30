@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import ArtifactPreview from './ArtifactPreview'
+import ExecutionPlan from './ExecutionPlan'
+import useDeadlineClock from './useDeadlineClock'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
-import { proposalLink, proposalOutcome, proposalTarget, recoveryReason, waitingForAgent } from './recoveryState'
-import type { ProposalAction, RecoveryFields } from './recoveryState'
+import { executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionPending, waitingForAgent } from './recoveryState'
+import type { PlanRevision, ProposalAction, RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
@@ -116,20 +118,6 @@ function TargetView({ target, t }: { target: Target; t: T }) {
       {(target.artifacts ?? []).map(a => <dd key={a.path + a.sha256} className="mt-2 grid gap-1 break-all text-sm"><span>{a.path}</span><code>{a.sha256}</code></dd>)}
     </div>
   </dl>
-}
-
-function useDeadlineClock(expires: number) {
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => {
-    const check = () => setNow(Date.now())
-    const timer = Number.isFinite(expires) && expires > now
-      ? window.setTimeout(check, Math.min(Math.max(0, expires - Date.now() + 1), 2147483647))
-      : undefined
-    window.addEventListener('focus', check)
-    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check) }
-  }, [expires, now])
-
-  return [now, setNow] as const
 }
 
 function DecisionForm({ request, overview, current, path, projectName, decisionExpires, onRefresh, t }: {
@@ -291,6 +279,26 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
   </div>
 }
 
+function ExecutionEvidence({ work, plan, phase, path, t }: { work: Work; plan: PlanRevision; phase: Phase; path: string; t: T }) {
+  const check = checksFor(work.attempts ?? []).find(record => record.attempt.id === plan.executionId &&
+    record.result.manifest.commit === plan.candidateSHA && !!plan.manifestSHA256 && record.result.manifest_sha256 === plan.manifestSHA256)
+  if (!check) return <p role="status" className="text-sm">{t('Refresh to check verification for the returned candidate.', '記録を更新して、この候補に対応する検証結果を確認してください。')}</p>
+  const gate = work.requestId ? phase.requests?.[work.requestId] : undefined
+  const matches = gate && gate.wp === work.id && !!matchingCheck(gate, [check])
+  return <div className="grid min-w-0 gap-2">
+    {matches && check.result.status === 'Pass' && gate.target.artifacts?.map(artifact =>
+      <ArtifactPreview key={gate.id + artifact.path + artifact.sha256} api={path} request={gate.id} manifest={gate.target.manifestSHA256} artifact={artifact} t={t} />)}
+    <details className="min-w-0 text-sm"><summary className="cursor-pointer">{t('Verification of the resumed work', '再開した作業の検証記録')}</summary>
+      <CheckDetails check={check} t={t} /></details>
+    {matches && gate.state === 'pending' && <div className="grid justify-items-start gap-1 text-sm">
+      <p>{gate.allowedDecisions?.length && Date.parse(gate.expires) > Date.now()
+        ? t('Your next step is to inspect the verified result and decide whether to accept this candidate.', '次はあなたが検証済みの成果物を確認し、この候補を受け入れるか判断してください。')
+        : t('The authorized decision maker reviews this candidate. You can inspect the verification record.', '判断権限のある担当者が候補を確認します。検証記録はここで閲覧できます。')}</p>
+      <a className="text-cyan-os underline" href={'#projects/' + encodeURIComponent(plan.projectId) + '?' + new URLSearchParams({ request: gate.id })}>
+        {t('Open the candidate for review', '候補の受入判断を確認')}</a></div>}
+  </div>
+}
+
 function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) {
   return <section data-testid="rdad-browser-comparison" className="grid min-w-0 gap-2">
     <h3 className="text-sm font-semibold">{t('Browser verification', 'ブラウザ検証')}</h3>
@@ -425,9 +433,9 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
-  initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; proposalReviews?: string[]
+  initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; executionWP?: string; selectedRevision?: string; proposalReviews?: string[]
   myDecisions?: { requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
 }) {
@@ -454,12 +462,28 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       throw err
     })]).then(([overview, phase]) => {
       if (controller.signal.aborted) return
-      if (projectId && initialProposalWP && !initialProposalTarget) {
-        const proposal = phase?.work[initialProposalWP]?.recoveryRequest
-        if (proposal?.projectId === projectId && proposal.wp === initialProposalWP && proposalTarget(proposal) && (!draftOnly || proposal.review?.action === 'approve')) {
-          // Keep reloads and conflict responses on the exact recommendation first displayed.
-          window.location.replace(proposalLink(projectId, initialProposalWP, proposal, draftOnly))
+      if (projectId && executionWP && !selectedRevision) {
+        const plan = phase?.work[executionWP]?.planRevision
+        if (plan?.revisionDigest && plan.wp === executionWP && plan.projectId === projectId) {
+          window.location.replace(executionLink(projectId, executionWP, plan.revisionDigest))
           return
+        }
+      }
+      if (projectId && initialProposalWP) {
+        const work = phase?.work[initialProposalWP]
+        const proposal = work?.recoveryRequest
+        const identity = proposalTarget(proposal)
+        if (proposal?.projectId === projectId && proposal.wp === initialProposalWP && identity &&
+          (!initialProposalTarget || identity === initialProposalTarget) && (!draftOnly || proposal.review?.action === 'approve')) {
+          const plan = work?.planRevision
+          const revision = plan?.requestId === proposal.id && plan.proposalDigest === proposal.proposalDigest ? plan.revisionDigest : undefined
+          if (!initialProposalTarget || (revision && !selectedRevision)) {
+            // Pin both the signed proposal and the executable revision across reloads and conflicts.
+            const link = proposalLink(projectId, initialProposalWP, proposal, draftOnly)
+            const pinned = selectedRevision || revision
+            window.location.replace(link + (pinned ? '&' + new URLSearchParams({ revision: pinned }) : ''))
+            return
+          }
         }
       }
       if (reviewedRequests.current === null) {
@@ -471,18 +495,20 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       if (!controller.signal.aborted) { setSnapshot(null); setFailure({ error: err }) }
     })
     return () => controller.abort()
-  }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly])
+  }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision])
 
   useEffect(() => {
     if (!projectId) return
     const visible = Object.values(snapshot?.phase?.work ?? {})
-    const pending = visible.some(work => (!initialProposalWP ||
-      (work.id === initialProposalWP && initialProposalTarget === proposalTarget(work.recoveryRequest))) &&
-      waitingForAgent(work.recoveryRequest, work.stopId))
+    const pending = visible.some(work => {
+      if (executionWP && work.id !== executionWP) return false
+      if (initialProposalWP && (work.id !== initialProposalWP || initialProposalTarget !== proposalTarget(work.recoveryRequest))) return false
+      return revisionPending(work.planRevision) || waitingForAgent(work.recoveryRequest, work.stopId)
+    })
     if (!pending) return
     const timer = window.setTimeout(() => setRevision(value => value + 1), 4000)
     return () => window.clearTimeout(timer)
-  }, [projectId, snapshot, initialProposalWP, initialProposalTarget])
+  }, [projectId, snapshot, initialProposalWP, initialProposalTarget, executionWP])
 
   useEffect(() => {
     const selected = requested.current
@@ -535,6 +561,30 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }
 
   const phase = snapshot?.phase
+  function executionPanel(work: Work, plan: PlanRevision) {
+    if (!projectId || !phase || !snapshot || !onProjectRefresh || work.id !== plan.wp ||
+      plan.projectId !== projectId || plan.phase !== phase.phase) return null
+    const overview = snapshot.overview
+    const request = work.recoveryRequest
+    const authorized = overview.actor.toLowerCase() === overview.owner.toLowerCase() && !overview.revoked &&
+      work.stopId === plan.stopId && request?.id === plan.requestId && request.proposalDigest === plan.proposalDigest &&
+      request.review?.action === 'approve' && phase.planSHA256 === plan.oldPlanSHA256
+    return <ExecutionPlan key={selectedRevision || plan.wp} projectId={projectId} name={projectName || projectId} plan={plan}
+      owner={overview.owner} login={overview.actor} revision={selectedRevision} authorized={authorized} grantExpiry={overview.expires}
+      onRefresh={onProjectRefresh} t={t}>
+      {plan.status === 'resumed' && <><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p>
+        <ExecutionEvidence work={work} plan={plan} phase={phase} path={path} t={t} /></>}
+    </ExecutionPlan>
+  }
+  if (projectId && executionWP && snapshot) {
+    const work = phase?.work[executionWP]
+    return <div className="grid min-w-0 gap-3">
+      <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
+        {t('View project work', '案件の作業を表示')}</a>
+      {work?.planRevision && executionPanel(work, work.planRevision) ||
+        <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。案件の現在の作業を確認してください。')}</p>}
+    </div>
+  }
   if (projectId && initialProposalWP && snapshot && onProjectRefresh) {
     const work = phase?.work[initialProposalWP]
     const current = work?.recoveryRequest
@@ -550,9 +600,11 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     return <div className="grid min-w-0 gap-3">
       <a className="justify-self-start text-sm text-cyan-os underline" href={'#projects/' + encodeURIComponent(projectId)}>
         {t('View project work', '案件の作業を表示')}</a>
+      {selected && work?.planRevision?.requestId === selected.id && work.planRevision.proposalDigest === selected.proposalDigest &&
+        executionPanel(work, work.planRevision)}
       {selected ? <ProposalReviewPanel key={initialProposalTarget} projectId={projectId} projectName={projectName || projectId}
         request={selected} phase={phase?.phase || ''} login={overview.actor} owner={overview.owner}
-        currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
+        hasExecutionPlan={work?.planRevision?.requestId === selected.id} currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
         expires={overview.expires} onRefresh={onProjectRefresh} t={t} />
         : <p role="status" className="text-sm">{t('The selected proposal is no longer available. Check the project’s current work.',
           '選んだ変更案を取得できません。案件の現在の作業を確認してください。')}</p>}
@@ -617,6 +669,8 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
                 {record.review ? proposalOutcome(record.review.action, t) : t('View previous proposal', '過去の変更案を表示')}
                 {record.requestedAt && <> · {when(record.requestedAt)}</>}
               </a></li>)}</ul></details>}
+          {projectId && work.planRevision && <a className={button + ' justify-self-start'} href={executionLink(projectId, work.id, work.planRevision.revisionDigest)}>
+            {t('Read the execution plan and status', '再開する実行計画と結果を確認')}</a>}
           {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
             <dl className="grid gap-3 sm:grid-cols-2">
               <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>

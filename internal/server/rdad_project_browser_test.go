@@ -78,6 +78,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		names = append(append([]string{}, names[start:]...), names[:start]...)
 	}
 	proposalTrial := observe && os.Getenv("ARUN_PROJECT_OBSERVATION_STAGE") == "proposal"
+	executionTrial := observe && os.Getenv("ARUN_PROJECT_OBSERVATION_STAGE") == "execution"
 	var stateA string
 	var states []string
 	recoveries := make(map[string]browserRecoveryTarget)
@@ -86,11 +87,16 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		t.Fatal(err)
 	}
 	for i, name := range names {
-		if proposalTrial && i != 2 {
+		if (proposalTrial || executionTrial) && i != 2 {
 			continue
 		}
 		id := string(rune('a' + i))
-		if proposalTrial {
+		if executionTrial {
+			id, name = "namiki-execution", "並木［Linux 再開試験］"
+			if width == 390 {
+				id, name = "matsukaze-execution", "松風［Linux 再開試験］"
+			}
+		} else if proposalTrial {
 			id, name = "namiki-review", "並木（再評価）"
 		} else if observe {
 			id = map[string]string{"朝市": "asaichi", "並木": "namiki", "川岸": "kawagishi", "港町": "minato", "高原": "kogen", "夏木": "natsuki", "松風": "matsukaze", "水辺": "mizube"}[name]
@@ -126,7 +132,18 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 			if i == 3 {
 				outcome = "recheck"
 			}
-			recoveries[id] = startBrowserRecoveryAgent(t, &cfg, grantPath, id, outcome, observe)
+			destination := ""
+			if i == 2 && os.Getenv("ARUN_PROJECT_VERIFIER_PUBLIC_KEY") != "" {
+				destination = "registered-native"
+			}
+			target := startBrowserRecoveryAgent(t, &cfg, grantPath, id, outcome, destination, observe)
+			if i == 2 {
+				target.Revision = startBrowserPlanRevisionWorker(t, &cfg, grantPath, &target, observe)
+				if executionTrial && target.Revision == nil {
+					t.Fatal("execution observation requires a registered Linux Native and independent verifier")
+				}
+			}
+			recoveries[id] = target
 		}
 		states = append(states, filepath.Join(cfg.Directory, "controller", "phase.json"))
 		saveRecoveryJSON(t, grantPath, cfg)
@@ -191,7 +208,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe, "proposalTrial": proposalTrial, "recoveryTargets": recoveries, "control": control})
+	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe, "proposalTrial": proposalTrial, "executionTrial": executionTrial, "recoveryTargets": recoveries, "control": control})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +258,9 @@ waitBrowser:
 		t.Fatalf("browser: %v", err)
 	}
 	if observe {
+		if executionTrial {
+			t.Log("Linux の再開試験用に案件を新規登録し、実行承認待ちまでを準備しました。具体的な改訂計画は未承認です。")
+		}
 		if proposalTrial {
 			t.Log("独立した再評価用ストアに変更案を用意済み。登録・再開依頼・AIの回答は試料の準備操作です。")
 		}

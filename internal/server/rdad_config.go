@@ -23,18 +23,19 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
-	RecoveryAgent       *recoveryAgentConfig                  `json:"recoveryAgent,omitempty"`
-	WorkerLifecycle     map[string]*codexbridge.LifecycleTool `json:"workerLifecycle,omitempty"`
-	IndependentVerifier *verifylink.Config                    `json:"independentVerifier,omitempty"`
-	NativeDirectory     string                                `json:"nativeDirectory,omitempty"`
-	CodexDirectory      string                                `json:"codexDirectory,omitempty"`
-	StartKey            string                                `json:"startKey,omitempty"`
-	ProposalDirectory   string                                `json:"proposalDirectory,omitempty"`
-	EvidencePolicy      verify.StoragePolicy                  `json:"evidencePolicy,omitempty"`
-	OutputsDirectory    string                                `json:"outputsDirectory,omitempty"`
-	Repository          string                                `json:"repository"`
-	Directory           string                                `json:"directory"`
-	Plan                rdad.Plan                             `json:"plan"`
+	PlanRevisionEnvironments []planRevisionEnvironment             `json:"planRevisionEnvironments,omitempty"`
+	RecoveryAgent            *recoveryAgentConfig                  `json:"recoveryAgent,omitempty"`
+	WorkerLifecycle          map[string]*codexbridge.LifecycleTool `json:"workerLifecycle,omitempty"`
+	IndependentVerifier      *verifylink.Config                    `json:"independentVerifier,omitempty"`
+	NativeDirectory          string                                `json:"nativeDirectory,omitempty"`
+	CodexDirectory           string                                `json:"codexDirectory,omitempty"`
+	StartKey                 string                                `json:"startKey,omitempty"`
+	ProposalDirectory        string                                `json:"proposalDirectory,omitempty"`
+	EvidencePolicy           verify.StoragePolicy                  `json:"evidencePolicy,omitempty"`
+	OutputsDirectory         string                                `json:"outputsDirectory,omitempty"`
+	Repository               string                                `json:"repository"`
+	Directory                string                                `json:"directory"`
+	Plan                     rdad.Plan                             `json:"plan"`
 }
 
 func rdadWithin(path, parent string) bool {

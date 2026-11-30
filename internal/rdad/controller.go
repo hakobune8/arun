@@ -86,8 +86,9 @@ var ErrVerifierPending = errors.New("waiting for independent verification")
 type Controller struct {
 	// ProjectID binds a registered project's HTTP and recovery controller to
 	// its durable phase. Single-grant installations leave this empty.
-	ProjectID     string
-	RecoveryAgent RecoveryAgent
+	ProjectID           string
+	RecoveryAgent       RecoveryAgent
+	RevisionEnvironment func(projectID, wp, fromEngine, draftDigest, targetEnvironment string) (*RevisionEnvironment, error)
 	// ReadVerification inspects a previous operation without starting one.
 	ReadVerification       VerifyFunc
 	IndependentVerifierKey string
@@ -169,8 +170,11 @@ func (c *Controller) Pump(ctx context.Context) (*State, error) {
 	return c.operate(ctx, "pump", "", "")
 }
 
-func (c *Controller) attemptID(wp string, number int) string {
-	sha, _ := fingerprint([]any{c.planSHA, wp, number})
+func (c *Controller) attemptID(version, wp string, number int) string {
+	if version == "" {
+		version = c.planSHA
+	}
+	sha, _ := fingerprint([]any{version, wp, number})
 	return "exec-" + sha[:32]
 }
 
@@ -242,7 +246,7 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 				if nextRevision(work) >= len(specWP.Attempts) {
 					return nil, fmt.Errorf("%w: no further approved revision", ErrConflict)
 				}
-				handle = c.attemptID(wpID, len(work.Attempts)+1)
+				handle = c.attemptID(st.ActivePlanSHA256, wpID, len(work.Attempts)+1)
 				if action == "revise" {
 					supersede(st, work)
 				}
@@ -295,6 +299,12 @@ func (c *Controller) authority(operations ...string) string {
 }
 
 func (c *Controller) preflight(wp *Package, work *Work, n int, operation string) string {
+	if r := work.PlanRevision; r != nil {
+		if !r.matchesDestination(c.destination(r)) {
+			return revisionEnvironmentMissing
+		}
+		wp = r.packageSpec(c.spec(work.ID))
+	}
 	ops := []string{"build", "verify"}
 	if n > 0 {
 		if operation == "" {
@@ -458,6 +468,13 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				if c.waitingForRecovery(st, wp, w) {
 					continue
 				}
+				if w.BlockedKind == "revision_intent" && c.revisionIntentReady(wp, w) {
+					a := latest(w)
+					w.State, w.Reason, w.BlockedKind, a.State = "building", "", "", "building"
+					dirty = true
+					selected = wp
+					break
+				}
 				if w.BlockedKind == "preflight" && c.preflight(wp, w, len(w.Attempts), w.NextOperation) == "" {
 					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true
@@ -575,7 +592,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 				dirty = true
 				continue
 			}
-			a := Attempt{Operation: w.NextOperation, ID: c.attemptID(w.ID, n+1), Number: n + 1, Generation: n + 1, Revision: ri + 1, State: "building", BaseSHA: base, Reserved: selected.Attempts[ri].Units, ProposalSHA256: proposal}
+			a := Attempt{PlanSHA256: st.ActivePlanSHA256, Operation: w.NextOperation, ID: c.attemptID(st.ActivePlanSHA256, w.ID, n+1), Number: n + 1, Generation: n + 1, Revision: ri + 1, State: "building", BaseSHA: base, Reserved: selected.Attempts[ri].Units, ProposalSHA256: proposal}
 			acquireBrowser(st, selected, &a, "builder", a.ID)
 			w.Attempts = append(w.Attempts, a)
 			w.NextOperation = ""
@@ -609,7 +626,7 @@ func (c *Controller) dispatchSpec(engine string, wp *Package, w *Work, a *Attemp
 	}
 	return Dispatch{
 		Protocol: 1, Engine: engine, TargetOS: approved.TargetOS, Meter: wp.Attempts[a.revisionIndex()].Meter,
-		Goal: c.plan.Goal, Phase: c.plan.Phase, WP: wp.ID, PlanSHA256: c.planSHA, ContractSHA256: contractSHA,
+		Goal: c.plan.Goal, Phase: c.plan.Phase, WP: wp.ID, PlanSHA256: c.attemptPlanSHA(a), ContractSHA256: contractSHA,
 		Generation: a.Generation, Reserved: a.Reserved, Expires: c.plan.Expires, Capabilities: wp.Capabilities, Request: req,
 	}, nil
 }
@@ -646,6 +663,7 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error { //
 	if wp == nil || w == nil || len(w.Attempts) == 0 || w.State != "building" && w.State != "reconciling" {
 		return fmt.Errorf("%w: no pending worker lease", ErrConflict)
 	}
+	wp = w.PlanRevision.packageSpec(wp)
 	a := latest(w)
 	if a.Terminated || a.ID != job.Request.ExecutionID || a.Generation != job.Generation {
 		return fmt.Errorf("%w: execution lease has changed", ErrConflict)
@@ -694,6 +712,7 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error { //
 }
 
 func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Work, tx *writerTxn) error {
+	wp = w.PlanRevision.packageSpec(wp)
 	a := latest(w)
 	engine, selectionErr := packageEngine(wp)
 	var why string
@@ -705,6 +724,9 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 		why = c.preflight(wp, w, a.Number-1, a.Operation)
 	}
 	if why != "" {
+		if w.PlanRevision != nil && w.State == "building" && !a.Dispatched && !a.Terminated {
+			w.BlockedKind = "revision_intent"
+		}
 		a.State = "blocked"
 		block(st, w, why)
 		return c.save(st)
@@ -743,6 +765,10 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 				return
 			}
 			if adapter != nil {
+				if r := w.PlanRevision; r != nil && !r.matchesDestination(c.destination(r)) {
+					buildErr = ErrForbidden
+					return
+				}
 				buildErr = adapter.Start(child, job)
 				return
 			}
@@ -751,12 +777,15 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 		if err != nil {
 			return err
 		}
+		if a.PlanSHA256 != "" && adapter != nil && buildErr == nil {
+			a.Dispatched = true
+		}
 		valid := buildErr == nil && gitSHA.MatchString(sha)
 		if valid {
 			a.ReportedSHA = sha
 		}
-		if c.observes(wp.ID) {
-			obs, readErr := c.observeAttempt(context.WithoutCancel(ctx), wp.ID, a)
+		if c.observes(w) {
+			obs, readErr := c.observeAttempt(context.WithoutCancel(ctx), w, a)
 			if readErr == nil && obs.Terminal && obs.ExecutionID == a.ID && obs.Generation == a.Generation && (!valid || obs.CandidateSHA == sha) {
 				if err := c.recordObservation(st, wp.ID, obs); err != nil {
 					return err

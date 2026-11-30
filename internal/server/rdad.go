@@ -74,10 +74,11 @@ func (s *Server) rdadController(
 	if s.projectBinding != nil {
 		c.ProjectID = s.projectBinding.ID
 		c.RecoveryAgent = recoveryMailbox{project: c.ProjectID, grant: s.readPhaseConfig}
+		c.RevisionEnvironment = s.revisionEnvironment
 	}
 	c.Adapters = make(map[string]rdad.ExecutionAdapter)
 	if cfg.NativeDirectory != "" {
-		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native", lifecycle: cfg.WorkerLifecycle["native"]}
+		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native", lifecycle: cfg.WorkerLifecycle["native"], authorize: c.CheckDispatch}
 	}
 	if cfg.CodexDirectory != "" {
 		c.Adapters["codex"] = codexMailbox{directory: cfg.CodexDirectory, gitDir: adapter.GitDir(), lifecycle: cfg.WorkerLifecycle["codex"]}
@@ -149,6 +150,7 @@ func (s *Server) rdadController(
 type codexMailbox struct {
 	directory, gitDir, engine string
 	lifecycle                 *codexbridge.LifecycleTool
+	authorize                 func(context.Context, rdad.Dispatch) error
 }
 
 func (m codexMailbox) RequiresTerminalBeforeReassign() bool { return m.lifecycle != nil }
@@ -299,6 +301,11 @@ func (m codexMailbox) Start(
 		return err
 	}
 	return publishWorkerJob(ctx, dest, data, func() error {
+		if m.authorize != nil {
+			if err := m.authorize(ctx, job); err != nil {
+				return err
+			}
+		}
 		if err := m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
 			return err
 		}
@@ -520,7 +527,11 @@ func CodexReceiver(grantPath, worker, version, cliSHA string) (codexbridge.Recei
 
 // NativeReceiver selects the worker and binary installed for the Native exchange.
 func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, error) {
-	cfg, err := readRDADConfig(grantPath)
+	phase, err := receiverPhaseServer(grantPath)
+	if err != nil {
+		return codexbridge.Receiver{}, err
+	}
+	cfg, err := phase.readPhaseConfig()
 	if err != nil {
 		return codexbridge.Receiver{}, err
 	}
@@ -540,19 +551,22 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	if json.Unmarshal(raw, &r) != nil || r.Engine != "native" || r.Worker != worker || !isWorkerDigest(binarySHA) || binarySHA != r.BinarySHA256 {
 		return codexbridge.Receiver{}, errors.New("registered Native worker identity or binary pin differs")
 	}
-	c, err := (&Server{rdadPath: grantPath}).rdadController(cfg)
+	c, err := phase.rdadController(cfg)
 	if err != nil {
 		return codexbridge.Receiver{}, err
 	}
 	adapter := native.Adapter{SourceRepo: cfg.Repository, StoreDir: filepath.Join(cfg.Directory, "native")}
 	var fence codexbridge.DispatchFence
-	if cfg.WorkerLifecycle["native"] != nil {
+	if cfg.WorkerLifecycle["native"] != nil || phase.projectBinding != nil {
 		fence = c.WithDispatchFence
 	}
 	return codexbridge.Receiver{Fence: fence, Engine: "native", Exchange: cfg.NativeDirectory, GitDir: adapter.GitDir(), SourceRepo: cfg.Repository, Worker: worker, CLISHA256: binarySHA, Authorize: func(ctx context.Context, job rdad.Dispatch) error {
 		current, err := readWorkerRecord(path, 64<<10)
 		if err != nil || !bytes.Equal(raw, current) {
 			return errors.New("registered Native identity changed before dispatch")
+		}
+		if _, err = c.EffectivePlanForDispatch(job); err != nil {
+			return err
 		}
 		return c.CheckDispatch(ctx, job)
 	}}, nil
@@ -588,7 +602,7 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
 		} else if err == nil && c.ProjectID != "" {
 			if err = c.DriveRecovery(ctx); err == nil {
-				_, err = c.Pump(ctx)
+				err = c.DriveGranted(ctx)
 			}
 		} else {
 			_, err = c.Pump(ctx)
@@ -710,7 +724,7 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	switch path {
 	case "state", "overview":
 		method = http.MethodGet
-	case "recovery", "recovery/decision":
+	case "recovery", "recovery/decision", "recovery/plan/approve":
 		if s.projectBinding == nil {
 			rdadFailure(w, 404, "unknown RDAD operation")
 			return
@@ -760,6 +774,24 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 		request, err = c.RequestRecovery(r.Context(), user.Login, input.WP, input.StopID, user.ExpiresAt)
 		if err == nil {
 			_ = json.NewEncoder(w).Encode(request)
+			return
+		}
+	case "recovery/plan/approve":
+		var input struct {
+			WP             string `json:"wp"`
+			StopID         string `json:"stopId"`
+			RequestID      string `json:"requestId"`
+			ProposalDigest string `json:"proposalDigest"`
+			RevisionDigest string `json:"revisionDigest"`
+		}
+		if rdadJSON(r, w, &input) != nil {
+			rdadFailure(w, http.StatusBadRequest, "invalid revised plan approval")
+			return
+		}
+		var revision *rdad.PlanRevision
+		revision, err = c.ApprovePlanRevision(r.Context(), user.Login, input.WP, input.StopID, input.RequestID, input.ProposalDigest, input.RevisionDigest, user.ExpiresAt)
+		if err == nil {
+			_ = json.NewEncoder(w).Encode(revision)
 			return
 		}
 	case "recovery/decision":

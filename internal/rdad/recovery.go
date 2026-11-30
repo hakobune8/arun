@@ -38,8 +38,8 @@ func (c *Controller) publicationHold(st *State, wpID string) string {
 }
 
 // Recovery must consult the same engine that owns the saved execution.
-func (c *Controller) observes(wp string) bool {
-	spec := c.spec(wp)
+func (c *Controller) observes(w *Work) bool {
+	spec := w.PlanRevision.packageSpec(c.spec(w.ID))
 	if spec == nil {
 		return false
 	}
@@ -47,12 +47,14 @@ func (c *Controller) observes(wp string) bool {
 	return err != nil || namedWorker(spec, engine) || c.Reconcile != nil
 }
 
-func (c *Controller) observeAttempt(ctx context.Context, wp string, a *Attempt) (WorkerObservation, error) {
-	engine, err := packageEngine(c.spec(wp))
+func (c *Controller) observeAttempt(ctx context.Context, w *Work, a *Attempt) (WorkerObservation, error) {
+	wp := w.ID
+	spec := w.PlanRevision.packageSpec(c.spec(wp))
+	engine, err := packageEngine(spec)
 	if err != nil {
 		return WorkerObservation{}, err
 	}
-	if !namedWorker(c.spec(wp), engine) {
+	if !namedWorker(spec, engine) {
 		return c.Reconcile(ctx, wp, *a)
 	}
 	if adapter := c.Adapters[engine]; adapter != nil {
@@ -74,7 +76,7 @@ func (c *Controller) pendingObservations(st *State) bool {
 		if c.IndependentVerifierKey != "" && w.State == "verifying" {
 			return true
 		}
-		if c.observes(w.ID) {
+		if c.observes(w) {
 			for i := range w.Attempts {
 				a := &w.Attempts[i]
 				if !a.Terminated || a.Spent == nil {
@@ -98,10 +100,10 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 	var problem error
 	for i := range c.plan.Packages {
 		wp := &c.plan.Packages[i]
-		if !c.observes(wp.ID) {
+		w := st.Work[wp.ID]
+		if !c.observes(w) {
 			continue
 		}
-		w := st.Work[wp.ID]
 		for i := range w.Attempts {
 			a := &w.Attempts[i]
 			if a.Terminated && a.Spent != nil {
@@ -111,11 +113,11 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			// Reassignment saves its new reservation before the next pump can publish the
 			// immutable job. Let the registered adapter Start that generation. A crash
 			// after publishing is safe because mailbox Start compares existing bytes.
-			if current && mayDispatch && w.State == "building" && a.State == "building" && a.Operation == "reassign" && c.requiresWorkerEnd(wp.ID) {
+			if current && mayDispatch && w.State == "building" && a.State == "building" && ((a.Operation == "reassign" && c.requiresWorkerEnd(w)) || (w.PlanRevision != nil && !a.Dispatched && !a.Terminated)) {
 				continue
 			}
 			driving := current && (w.State == "building" || w.State == "reconciling" || w.BlockedKind == "unknown")
-			obs, err := c.observeAttempt(ctx, wp.ID, a)
+			obs, err := c.observeAttempt(ctx, w, a)
 			absent := errors.Is(err, ErrWorkerAbsent)
 			canDispatch := mayDispatch && c.authority("build", "verify") == ""
 			if absent {
@@ -162,7 +164,7 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			// cancellation, even if no Pump saw it before the owner canceled.
 			// The adapter has validated its candidate and meter. Collect only
 			// terminality and cost; never advance the withdrawn candidate.
-			if obs.Terminal && c.requiresWorkerEnd(wp.ID) && (w.State == "cancel_requested" || w.State == "canceled" || !current || a.WorkerEnd != "") {
+			if obs.Terminal && c.requiresWorkerEnd(w) && (w.State == "cancel_requested" || w.State == "canceled" || !current || a.WorkerEnd != "") {
 				obs.CandidateSHA = ""
 			}
 			if err := c.recordObservation(st, wp.ID, obs); err != nil {
