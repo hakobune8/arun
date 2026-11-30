@@ -1,6 +1,6 @@
 # ARUN 2.0 Beta 予備設計・実装計画
 
-2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01 は受入済み。WP-02 の自己適用・再開の実証を完了した。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
+2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01・WP-02 は受入済み。WP-03 の新規導入と 1.x 終了案内を進めている。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
 
 ## PD v0.5 の Contract Gate（採択済み）
 
@@ -307,3 +307,11 @@ git show refs/arun/evidence/beta-wp02:owner-decision.json
 初回の本人用環境では、試験ハーネスが改訂計画専用の印を初版にも期待して待機した。画面を提示する前に終了し、通常の依頼ファイルと保存済みの実行 ID・世代・予約を照合して新しいストアで再試行した。検証器の準備時には、読み取り専用の候補でビルドした試験を実行できるよう Linux の一時ディレクトリを調整した。上表は再試行後に本人が操作した案件だけを数えた。11:40〜12:01 JST の WP-02 実作業・検査は約21分。本人の判断と並行した検査の待ちは重ねて計上していない。
 
 **再現条件。** 実サーバーの `TestBetaSelfApplication` は `ARUN_WP02=automated` で新しい2案件を作る。登録済み Native の transport・バイナリ SHA-256 と独立検証器の transport・公開鍵は WP-01 の4変数を使う。保護された Linux 試験プログラムの SHA-256 を `ARUN_WP02_BEHAVIOR_SHA256`、書込み可能な専用の親ディレクトリを `ARUN_WP02_HARNESS`、候補3ファイルの Native 編集配列を `ARUN_WP02_EDITS` に指定する。編集配列の各項目は `path` と `content` で、内容は `git show 1be27e8dee10:<path>` のバイト列。検証器に渡した試験プログラムの SHA-256 は `0f5d6c0fe90f09276368ac79c900f944b57cf53fea985f77889b7f78171e9c2c`。実行コマンドは `go test -count=1 -v -timeout 10m -run '^TestBetaSelfApplication$' ./internal/server`。[実サーバー試験](../internal/server/rdad_self_application_test.go)・[Web 操作](../web/scripts/rdad-self-application.mjs)・[固定した Linux 試験](../internal/server/testdata/wp02/runner.py)
+
+## WP-02 の受入と WP-03 の開始
+
+2026-11-30、オーナーが WP-02 全体を受け入れ、WP-03 の着手を指示した。Web で受け入れた製品候補は `1be27e8dee10`、統合・検証記録まで含む実装の基点は `9940bdb4ec0f466b0a10d4d963f2ef57c2ea1319`、設計引継ぎは `2d3351120512df32351b01ec027c5298a2e36baa`。
+
+WP-03 は承認済み IP の B4 を対象とする。Linux/Web のローカル配布候補と同梱手順から新規導入し、2件の異なる repo を登録してそれぞれの Phase を開始する。別の隔離環境で旧データの試料を使い、起動・再起動で旧ジョブが動かず、試料の内容が保たれることを検査する。終了する CLI・API・定期処理と新しい利用手順を告知案に記載する。
+
+オーナーは、1.x の新規受付・通常保守を **2.0 正式提供日と同日** に終了すると指定した。掲載先は利用者向けの告知文書。正式提供日が決まった時点で告知の年月日を確定する。公開は別途判断する。
