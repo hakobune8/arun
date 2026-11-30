@@ -14,6 +14,7 @@ Beta を新しく使う方は、Linux 用パッケージの導入、案件の登
 |---|---|
 | 2.0 全体の設計、v1.x から移行する際の扱い、各段階の受入条件 | [採択済み RFC-458-r1](arun-2.0-rfc.md)（[Issue #458](https://github.com/hakobune8/arun/issues/458)） |
 | MVP で承認した単一 Phase の責任分界と実装計画 | [予備設計 PD-01 r2](arun-2.0-preliminary-design.md)・[実装計画 IP-01 r2](arun-2.0-implementation-plan.md) |
+| Beta の統合候補と配布対象を確認する | [Linux/Web Beta の統合・配布条件](arun-2.0-beta-release.md) |
 | 2.0 の障害で案件の登録・判断・証拠を復元する | [Linux/Web でのバックアップ、復元と稼働確認](arun-2.0-recovery.md) |
 | 開発版での Phase の起動、Web での判断・差戻し、停止・再開 | [2.0 のローカル操作](arun-2.0-local.md) |
 | レビュー用の環境構築と、ローカルで再実行できるテスト | [2.0 の検証手順](arun-2.0-validation.md) |
