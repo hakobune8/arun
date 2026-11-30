@@ -4,12 +4,12 @@
 
 ## 新しいチャットで始める作業
 
-**次は [IP v0.3 の Plan Gate](arun-2.0-beta-plan.md#plan-gate)。** オーナーは複数プロジェクトを扱う [Beta RFC v0.2](arun-2.0-beta-rfc.md) を採択し、PD v0.3 を承認した。実装前の計画段階にあり、今回判断するのは対象 WP、実行・検証環境、予算、期限と許可する操作。B1〜B6 の製品実証は全件未実施。
+**次は WP-01 の実装・検証。** オーナーは [IP v0.3](arun-2.0-beta-plan.md#plan-gate) を承認し、WP-01 の着手を指示した。承認対象 `5eec82509770` から分けたローカル worktree `arun-2.0-beta-impl`、ブランチ `develop/arun-2.0-beta` で、複数プロジェクトの登録・一覧と人の判断を実装する。
 
 | 引継ぎ項目 | 現在地と次の操作 |
 |---|---|
 | 作業場所と基点 | この Mac の `hakobune8/arun-2.0-beta` worktree、ローカルブランチ `design/arun-2.0-beta`。引継ぎメッセージの SHA と `git rev-parse HEAD`、`git status --short --branch` を照合する。計画を作り始めた基点は `4cbb7578`、製品の基点は `eafed1f3`。Beta 計画はローカルの Git に保存してある。 |
-| Phase の索引と権限 | オーナーが専用 Issue 1件の公開を承認し、[#460](https://github.com/hakobune8/arun/issues/460) に v0.1 の受入条件案を登録した。その後の RFC・PD の判断記録と IP 案はこの worktree にある。次の担当は資料・コードの確認、既存のローカル検査、計画案の修正と提示を進められる。Beta の実装・外部モデル利用・push・マージ・配布は別判断。 |
+| Phase の索引と権限 | オーナーが専用 Issue 1件の公開を承認し、[#460](https://github.com/hakobune8/arun/issues/460) に v0.1 の受入条件案を登録した。その後の RFC・PD・IP の判断記録はこの worktree にある。ローカル実装・検査は IP の許可範囲で進める。外部モデル利用、リモート push、main マージ、配布は別判断。 |
 | RFC v0.1 の判断 | オーナーが 2026-11-30 に `5c2408f7` の RFC v0.1（Linux/Web・単一 repo での実証・B1〜B6）を採択した。[採択記録](arun-2.0-beta-rfc.md#採択記録) |
 | RFC v0.2 の判断 | 2026-11-30（日本時間）、オーナーが `6202bd91b903e0806c302004525a8d01621e487f` の RFC v0.2 を採択した。Linux/Web の一つの ARUN に 2 件のプロジェクトを登録して B1〜B6 を検証する。各プロジェクトは 1 repo、稼働中の Phase は各 1 件まで。閲覧と判断の権限を分け、復旧後も各案件の状態・判断・証拠を照合する。 |
 | Contract Gate の判断 | 2026-11-30（日本時間）、オーナーが「PD v0.3 承認します」と回答。承認対象は `6202bd91b903` の PD v0.3 の責任分担と最小 E2E。設計点検と提示の記録は `6f4928455165`。単一 repo を前提とした旧 PD v0.2 は `88dfbf498ac8` に保持する。 |
