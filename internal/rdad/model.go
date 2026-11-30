@@ -93,16 +93,18 @@ type Work struct {
 }
 
 type Event struct {
-	Sequence     int       `json:"sequence"`
-	At           time.Time `json:"at"`
-	WP           string    `json:"wp,omitempty"`
-	Actor        string    `json:"actor"`
-	Action       string    `json:"action"`
-	Reason       string    `json:"reason,omitempty"`
-	RequestID    string    `json:"requestId,omitempty"`
-	TargetSHA256 string    `json:"targetSHA256,omitempty"`
-	Decision     string    `json:"decision,omitempty"`
-	Outcome      string    `json:"outcome,omitempty"`
+	CandidateSHA   string    `json:"candidateSHA,omitempty"`
+	ManifestSHA256 string    `json:"manifestSHA256,omitempty"`
+	Sequence       int       `json:"sequence"`
+	At             time.Time `json:"at"`
+	WP             string    `json:"wp,omitempty"`
+	Actor          string    `json:"actor"`
+	Action         string    `json:"action"`
+	Reason         string    `json:"reason,omitempty"`
+	RequestID      string    `json:"requestId,omitempty"`
+	TargetSHA256   string    `json:"targetSHA256,omitempty"`
+	Decision       string    `json:"decision,omitempty"`
+	Outcome        string    `json:"outcome,omitempty"`
 }
 
 type Operation struct {

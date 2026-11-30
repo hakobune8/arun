@@ -151,6 +151,18 @@ func TestGateRevisedCandidateRejectsOldAndPreservesAcceptedHistory(t *testing.T)
 	if gateCount(st, "gate_decided") != 1 || gateCount(st, "gate_answer_denied") != 1 {
 		t.Fatal("duplicate notifications or decisions")
 	}
+	for _, event := range st.Events {
+		switch event.Action {
+		case "gate_decided":
+			if event.RequestID != b.RequestID || event.CandidateSHA != b.Target.CandidateSHA || event.ManifestSHA256 != b.Target.ManifestSHA256 {
+				t.Fatalf("decision evidence differs from accepted candidate: %+v", event)
+			}
+		case "gate_answer_denied":
+			if event.CandidateSHA != "" || event.ManifestSHA256 != "" {
+				t.Fatal("denied answer acquired decision evidence")
+			}
+		}
+	}
 	if _, err = c.Decide(ctx, "owner", b); err != nil {
 		t.Fatal(err)
 	}
