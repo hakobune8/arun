@@ -134,6 +134,12 @@ async function registerAndStart({ page, api }, ids) {
   }
 }
 
+async function replaceFixture(path, bytes) {
+  const temp = path + '.browser-fixture'
+  await writeFile(temp, bytes, { mode: 0o600, flag: 'wx' })
+  await rename(temp, path)
+}
+
 async function verifyBrowsers({ page, api }) {
   const { page: readerPage, api: reader } = await login('reader')
   assert.equal((await reader.post(projectsURL, { data: { id: 'b' } })).status(), 403)
@@ -172,12 +178,7 @@ async function verifyBrowsers({ page, api }) {
   // Fault-inject only this run's synthetic, quiescent phase record. Publish
   // the invalid fixture and its original contents with atomic replacement.
   const original = await readFile(stateA)
-  async function replaceState(bytes) {
-    const tmp = stateA + '.browser-fixture'
-    await writeFile(tmp, bytes, { mode: 0o600, flag: 'wx' })
-    await rename(tmp, stateA)
-  }
-  await replaceState('invalid fixture JSON')
+  await replaceFixture(stateA, 'invalid fixture JSON')
   try {
     await listWithStates(api, ['unavailable', 'decision_required'])
     await page.reload()
@@ -185,7 +186,7 @@ async function verifyBrowsers({ page, api }) {
     await card(page, 'b').getByTestId('project-decision').waitFor()
     assert.equal(await page.getByTestId('my-decision-count').innerText(), '1')
   } finally {
-    await replaceState(original)
+    await replaceFixture(stateA, original)
   }
 
   await card(page, 'b').getByTestId('project-decision').click()
@@ -343,6 +344,20 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.equal((await reviewer.api.post(projectURL('c', 'recovery'), { data })).status(), 403)
   assert.equal((await api.post(projectURL('d', 'recovery'), { data })).status(), 409)
   assert.equal((await state('d')).work[wp].recoveryRequest, undefined)
+
+  // Revocation keeps the original plan identity while removing the owner's
+  // authority. The stale browser payload must not create a request or a job.
+  const grantPath = recoveryTargets.c.grant
+  const original = await readFile(grantPath)
+  const revoked = JSON.parse(original)
+  revoked.plan.revoked = true
+  await replaceFixture(grantPath, JSON.stringify(revoked))
+  try {
+    assert.equal((await api.post(projectURL('c', 'recovery'), { data })).status(), 403)
+  } finally {
+    await replaceFixture(grantPath, original)
+  }
+  assert.equal((await state('c')).work[wp].recoveryRequest, undefined)
 
   const proposal = await requestFromCard(owner, 'c', 'accepted')
   await recoveryStatus(owner, 'c', 'accepted')
