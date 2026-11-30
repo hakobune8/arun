@@ -1,6 +1,6 @@
 # ARUN 2.0 control plane の検証用 chart
 
-この版は WP-01 の検証用。Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を公開する。
+この版は Final のローカル検証用。Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を公開する。
 
 ## ローカルで確かめる
 
@@ -39,6 +39,20 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o 
 ```json
 {"directory":"/var/lib/arun/data/registry","registrars":["YOUR_GITHUB_LOGIN"],"projects":[]}
 ```
+
+### リポジトリを紐付けて Issue から着手する
+
+`remoteRepositories` には許可するリポジトリの不変 ID、GitHub App の installation ID、所管者の GitHub ログイン、起票の可否を指定する。次の例の ID とログインは環境の値に置き換える。登録者と対象リポジトリの両方に許可された本人が操作できる。
+
+```json
+{"directory":"/var/lib/arun/data/registry","registrars":["YOUR_GITHUB_LOGIN"],"projects":[],"remoteRepositories":[{"repositoryId":123,"installationId":456,"actors":["YOUR_GITHUB_LOGIN"],"allowCreate":true}]}
+```
+
+`githubAppSecret` には同じ namespace に用意した GitHub App 専用 Secret の名前を指定する。キーは数値の `GITHUB_APP_ID` と PEM 形式の `GITHUB_APP_PRIVATE_KEY`。起票するリポジトリの installation には Issues の書込権限、既存 Issue の指定には読取権限が必要。Web ログインには従来の OAuth App を使う。
+
+案件一覧でリポジトリを選んで紐付ける。Beta 案件と対応付ける場合は元案件も明示する。案件を開き、既存 Issue の番号・URL を指定するか、対象とタイトル・本文を確認して新規 Issue を作成する。着手元には取得時の内容と出典を保存する。起票結果の確認中は同じ操作を照合する。解除後は過去の着手元を閲覧でき、再登録すると新しい世代になる。
+
+### Web ログインと公開経路
 
 - **認証。** `authSecret` は同じ namespace の既存 Secret で、キーは `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET`、`ARUN_SESSION_SECRET`。OAuth App の callback を `publicOrigin` に `/auth/callback` を加えた URL に合わせる。`tlsSecret` の `tls.crt` と `tls.key` は公開ホストに対応する証明書と鍵。秘密の値は values に記載しない。
 - **Web 入口。** クライアントからアプリまで TLS と公開 Host が届く信頼済みの経路を選ぶ。Service の 443 は Pod の HTTPS 8443 に接続する。公開ホスト・ポートを変換する入口では、ブラウザの Host が保たれることを事前に確認する。起動時にカタログを検査し、Pod の readiness は HTTPS の `/api/health` を確認する。実環境ではさらにログイン、同一 origin の案件操作、別 origin の拒否、再起動後の状態を照合する。

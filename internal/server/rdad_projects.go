@@ -32,10 +32,11 @@ type projectSpec struct {
 	Config string `json:"config"`
 }
 type projectCatalog struct {
-	Directory  string        `json:"directory"`
-	Registrars []string      `json:"registrars"`
-	Projects   []projectSpec `json:"projects"`
-	path       string
+	Directory          string                  `json:"directory"`
+	Registrars         []string                `json:"registrars"`
+	Projects           []projectSpec           `json:"projects"`
+	RemoteRepositories []remoteRepositoryGrant `json:"remoteRepositories,omitempty"`
+	path               string
 }
 
 // Pin all resource bindings durably at registration. Operators can update a
@@ -131,7 +132,7 @@ func readProjectCatalog(path string) (*projectCatalog, error) {
 		}
 		ids[p.ID], grants[p.Config] = true, true
 	}
-	return cat, nil
+	return cat, validateRemoteGrants(cat.RemoteRepositories)
 }
 
 func (cat *projectCatalog) registered(p *projectSpec) (*projectRegistration, error) {
@@ -161,7 +162,7 @@ func (s *Server) readPhaseConfig() (rdadConfig, error) {
 }
 
 func (s *Server) phaseServer(binding *projectRegistration) *Server {
-	return &Server{rdadPath: binding.Config, projectBinding: binding, rdadContext: s.rdadContext, recoveryWorkers: s.recoveryWorkers, auth: s.auth}
+	return &Server{rdadPath: binding.Config, projectBinding: binding, projectRegistry: s, rdadContext: s.rdadContext, recoveryWorkers: s.recoveryWorkers, auth: s.auth}
 }
 
 func (s *Server) runProject(binding *projectRegistration) error {
@@ -277,6 +278,11 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		rdadFailure(w, 503, "project catalog unavailable")
 		return
 	}
+	if path == "projects/remotes" || path == "projects/remotes/link" || path == "projects/remotes/unlink" ||
+		strings.HasPrefix(path, "projects/remotes/") && strings.Contains(path, "/issues/") {
+		s.handleRemoteProjects(w, r, user, strings.TrimPrefix(path, "projects/remotes"))
+		return
+	}
 	if path == "projects" {
 		switch r.Method {
 		case http.MethodGet:
@@ -329,6 +335,16 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 	if err != nil {
 		rdadFailure(w, 404, "project unavailable")
 		return
+	}
+	if r.Method == http.MethodPost {
+		fence := s.legacyFence(id)
+		fence.Lock()
+		defer fence.Unlock()
+		active, historical, err := s.legacyMapping(id)
+		if err != nil || historical && (!active || op == "start") {
+			rdadFailure(w, http.StatusConflict, "この案件の旧計画を開始・変更することはできません。案件一覧を更新してください。")
+			return
+		}
 	}
 	s.phaseServer(b).servePhaseOperation(w, r, user, op)
 }

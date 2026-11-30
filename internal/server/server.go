@@ -75,6 +75,10 @@ type Server struct {
 	projects         *projectCatalog
 	projectSetupErr  error
 	projectBinding   *projectRegistration
+	remoteMu         sync.Mutex
+	legacyFences     sync.Map // project ID -> *sync.Mutex
+	projectRegistry  *Server  // on phase servers only
+	projectGitHub    projectGitHubClient
 	projectsMu       sync.Mutex
 	projectDrivers   map[string]bool
 	rdadCancel       context.CancelFunc

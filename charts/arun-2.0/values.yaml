@@ -6,3 +6,5 @@ publicOrigin: ""
 existingClaim: ""
 authSecret: ""
 tlsSecret: ""
+# Existing GitHub App Secret for linking repositories and working with Issues.
+githubAppSecret: ""

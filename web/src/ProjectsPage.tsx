@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
+import RemoteProjects from './RemoteProjects'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
 import { evidenceRecoveryStep, executionLink, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
@@ -25,6 +26,7 @@ type Project = ProjectChoice & RecoveryFields & {
   reason?: string
   nextActor?: string
   canStart: boolean
+  remoteHistoryOnly?: boolean
   decisions: DecisionLink[]
 }
 type Index = { projects: Project[]; candidates: ProjectChoice[] }
@@ -47,7 +49,7 @@ function projectRoute(hash: string) {
 
 function stage(project: Project, t: T) {
   switch (project.status) {
-    case 'not_started': return t('Not started', '開始前')
+    case 'not_started': return project.remoteHistoryOnly ? t('Previous registration', '以前の登録履歴') : t('Not started', '開始前')
     case 'in_progress': return t('In progress', '進行中')
     case 'decision_required': return t('Awaiting a decision', '判断待ち')
     case 'stopped': return t('Stopped', '停止')
@@ -63,6 +65,7 @@ function currentPlan(project: Project) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
+  if (project.remoteHistoryOnly) return t('Open the GitHub repository in the project list to check its link and source issues.', '一覧の GitHub リポジトリから、現在の紐付けと着手元の Issue を確認してください。')
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
@@ -204,6 +207,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState<unknown>(null)
   const [revision, setRevision] = useState(0)
+  const [remoteRefresh, setRemoteRefresh] = useState(0)
   function refresh() {
     setIndex(null)
     setFailure(null)
@@ -223,7 +227,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     return () => controller.abort()
   }, [revision])
   useEffect(() => {
-    if (!index) return
+    if (!index || hash.startsWith('#repositories/')) return
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
     const pending = visible.some(project => project.status !== 'complete' && (
@@ -235,7 +239,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
     if (!route.id) window.addEventListener('focus', refresh)
     return () => { window.clearTimeout(polling); window.clearTimeout(timer); window.removeEventListener('focus', refresh) }
-  }, [index, route.id])
+  }, [index, route.id, hash])
 
   const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">
     <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', '案件一覧に戻る')}</a>
@@ -246,6 +250,8 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   const projects = index.projects.map(project => ({ ...project,
     decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
     planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) }))
+  const remotes = { t, login, hash, legacyProjects: projects, refreshVersion: remoteRefresh, emptyLocal: !projects.length && !index.candidates.length }
+  if (hash.startsWith('#repositories/')) return <RemoteProjects {...remotes} />
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
     if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'この案件は閲覧できません。')}</p></>
@@ -264,7 +270,9 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
           href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {item.wp}</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
+      {!focused && !route.request && <RemoteProjects {...remotes} legacyId={project.id} />}
       <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
+        remoteHistoryOnly={project.remoteHistoryOnly}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }
@@ -280,13 +288,12 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
         {approvals > 0 && <p className="text-soft">{t('Execution plans awaiting your approval', '自分の判断待ち（再開する実行計画）')} · <strong data-testid="my-plan-approval-count" className="text-ink">{approvals}</strong></p>}
         {proposals > 0 && <p className="text-soft">{t('Plan changes awaiting your decision', '自分の判断待ち（計画の変更案）')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
       </div>
-      <button type="button" className={button} onClick={refresh}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
+      <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {projects.length === 0 && <p className={panel}>{index.candidates.length
-      ? t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初の案件を登録してください。')
-      : t('No projects are visible to you. Ask your project owner about access.', '閲覧できる案件はありません。案件オーナーに登録状況と閲覧権限を確認してください。')}</p>}
+    {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初の案件を登録してください。')}</p>}
     <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} onRefresh={afterAction} t={t} />)}</div>
+    <RemoteProjects {...remotes} />
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
   </section>
 }

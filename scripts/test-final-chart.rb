@@ -66,7 +66,16 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
   %w[GITHUB_OAUTH_CLIENT_ID GITHUB_OAUTH_CLIENT_SECRET ARUN_SESSION_SECRET].each do |key|
     check("required Secret reference for #{key}", env.dig(key, 'valueFrom', 'secretKeyRef') == { 'name' => 'web-secrets', 'key' => key })
   end
-  %w[image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
+  check('GitHub App is optional for the existing catalog', !env.key?('GITHUB_APP_ID') && !volumes.key?('github-app'))
+  with_app = YAML.load_stream(helm('template', 'demo', package, '-f', values_path, '--set-string', 'githubAppSecret=issue-app')).compact
+  github_pod = with_app.find { |obj| obj['kind'] == 'Deployment' }.dig('spec', 'template', 'spec')
+  github_container = github_pod.fetch('containers').fetch(0)
+  app_env = github_container.fetch('env').to_h { |e| [e.fetch('name'), e] }
+  app_volume = github_pod.fetch('volumes').find { |v| v['name'] == 'github-app' }.fetch('secret')
+  app_mount = github_container.fetch('volumeMounts').find { |m| m['name'] == 'github-app' }
+  check('GitHub App ID from its own Secret', app_env.dig('GITHUB_APP_ID', 'valueFrom', 'secretKeyRef') == { 'name' => 'issue-app', 'key' => 'GITHUB_APP_ID' })
+  check('App key read from control plane mount', app_volume == { 'secretName' => 'issue-app', 'items' => [{ 'key' => 'GITHUB_APP_PRIVATE_KEY', 'path' => 'app.pem' }] } && app_mount.fetch('readOnly') && app_env.dig('GITHUB_APP_PRIVATE_KEY_FILE', 'value') == File.join(app_mount.fetch('mountPath'), 'app.pem'))
+  %w[githubAppSecret=../outside image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
     expect_rejection(package, values_path, override)
   end
   puts "#{File.basename(package)} #{Digest::SHA256.file(package).hexdigest}"

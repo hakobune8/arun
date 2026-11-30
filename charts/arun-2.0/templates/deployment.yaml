@@ -88,6 +88,15 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.authSecret }}
                   key: ARUN_SESSION_SECRET
+            {{- if .Values.githubAppSecret }}
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.githubAppSecret }}
+                  key: GITHUB_APP_ID
+            - name: GITHUB_APP_PRIVATE_KEY_FILE
+              value: /var/run/arun/github-app/app.pem
+            {{- end }}
             - name: ARUN_TLS_CERT_FILE
               value: /var/run/arun/tls/tls.crt
             - name: ARUN_TLS_KEY_FILE
@@ -103,6 +112,11 @@ spec:
             - name: tls
               mountPath: /var/run/arun/tls
               readOnly: true
+            {{- if .Values.githubAppSecret }}
+            - name: github-app
+              mountPath: /var/run/arun/github-app
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -117,5 +131,13 @@ spec:
                 path: tls.crt
               - key: tls.key
                 path: tls.key
+        {{- if .Values.githubAppSecret }}
+        - name: github-app
+          secret:
+            secretName: {{ .Values.githubAppSecret }}
+            items:
+              - key: GITHUB_APP_PRIVATE_KEY
+                path: app.pem
+        {{- end }}
         - name: tmp
           emptyDir: {}

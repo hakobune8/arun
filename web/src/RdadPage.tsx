@@ -501,8 +501,8 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
-  language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, remoteHistoryOnly, owner, myDecisions, onProjectRefresh }: {
+  language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; remoteHistoryOnly?: boolean; owner?: string
   initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; executionWP?: string; selectedRevision?: string; proposalReviews?: string[]
   revisionLinks?: RevisionLink[]; myDecisions?: { wp: string; requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
@@ -706,8 +706,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       {selectionChanged && <p role="status" className="text-sm text-amber-os">
         {t('This decision is no longer current. Review the updated schedule.', '選んだ判断要求は更新または終了しました。最新の判断予定を確認してください。')}
       </p>}
-      {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{t('This phase has not started.', 'この Phase は開始前です。')}</p>
-        {projectId && (canStart
+      {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{remoteHistoryOnly
+        ? t('Previous registration. Open the linked repository to view the source issues.', '以前の登録履歴です。着手元の Issue は紐付け先のリポジトリで確認できます。')
+        : t('This phase has not started.', 'この Phase は開始前です。')}</p>
+        {!remoteHistoryOnly && projectId && (canStart
           ? <button data-testid="project-start" type="button" className={button} onClick={() => void start()} disabled={starting}>{t('Start phase', 'Phase を開始')}</button>
           : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', '案件オーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
         {startError != null && <p role="alert">{explain(startError, t)}</p>}

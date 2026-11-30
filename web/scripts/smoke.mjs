@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
+import { checkRemoteProjects } from './remote-project-smoke.mjs'
 
 const port = 4173
 
@@ -23,6 +24,7 @@ async function checkViewport(browser, name, width, height) {
           reason, nextActor: 'owner', completed: 0, total: 1, decisions: [] }],
       candidates: [],
     } })
+    if (path === '/api/rdad/projects/remotes') return route.fulfill({ json: {repositories: [], projects: []} })
     if (path === '/api/rdad/projects/hold/state') return route.fulfill({ json: {
       phase: 'Recovery', goal: 'Restore evidence', planVersion: 'v1', work: { [work.id]: work }, requests: { gate: request },
     } })
@@ -64,6 +66,8 @@ try {
   browser = await chromium.launch()
   await checkViewport(browser, 'mobile', 390, 844)
   await checkViewport(browser, 'desktop', 1440, 1000)
+  await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 1440)
+  await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 390)
 } finally {
   if (browser) await browser.close()
   await new Promise((resolve, reject) => {

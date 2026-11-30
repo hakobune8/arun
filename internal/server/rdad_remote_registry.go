@@ -1,0 +1,348 @@
+// Copyright 2026 ARUN Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	arungh "github.com/hakobune8/arun/internal/github"
+	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+)
+
+type projectGitHubClient interface {
+	Repository(context.Context, int64, int64, bool) (arungh.ProjectRepository, error)
+	ReadIssue(context.Context, int64, int64, int64) (arungh.ProjectIssue, error)
+	CreateProjectIssue(context.Context, int64, int64, string, string, string) (arungh.ProjectIssue, error)
+	FindProjectIssue(context.Context, int64, int64, string) (arungh.ProjectIssue, bool, error)
+}
+
+func (s *Server) remoteGitHub() projectGitHubClient {
+	if s.projectGitHub != nil {
+		return s.projectGitHub
+	}
+	return arungh.ProjectGitHub{}
+}
+
+type remoteRepositoryGrant struct {
+	RepositoryID   int64    `json:"repositoryId"`
+	InstallationID int64    `json:"installationId"`
+	Actors         []string `json:"actors"`
+	AllowCreate    bool     `json:"allowCreate"`
+}
+
+func validateRemoteGrants(grants []remoteRepositoryGrant) error {
+	ids := make(map[int64]bool)
+	for _, g := range grants {
+		if g.RepositoryID <= 0 || ids[g.RepositoryID] || g.InstallationID <= 0 || len(g.Actors) == 0 {
+			return errors.New("invalid GitHub repository grant in project catalog")
+		}
+		for _, a := range g.Actors {
+			if a == "" || strings.TrimSpace(a) != a {
+				return errors.New("invalid registrar in GitHub repository grant")
+			}
+		}
+		ids[g.RepositoryID] = true
+	}
+	return nil
+}
+
+func (s *Server) currentRemoteCatalog() (*projectCatalog, error) {
+	if s.projects.path == "" {
+		return s.projects, nil
+	}
+	// Grant revocation applies on the next operation without moving the writer's lease.
+	cat, err := readProjectCatalog(s.projects.path)
+	if err != nil || cat.Directory != s.projects.Directory || cat.path != s.projects.path {
+		return nil, rdad.ErrForbidden
+	}
+	return cat, nil
+}
+
+func (cat *projectCatalog) remoteGrant(actor string, repoID int64) (*remoteRepositoryGrant, error) {
+	if !cat.canRegister(actor) {
+		return nil, rdad.ErrForbidden
+	}
+	for i := range cat.RemoteRepositories {
+		g := &cat.RemoteRepositories[i]
+		if g.RepositoryID == repoID && slices.ContainsFunc(g.Actors, func(a string) bool { return strings.EqualFold(actor, a) }) {
+			return g, nil
+		}
+	}
+	return nil, rdad.ErrForbidden
+}
+
+type remoteProject struct {
+	CanceledIssueOperations []string       `json:"canceledIssueOperations,omitempty"`
+	ID                      string         `json:"id"`
+	Host                    string         `json:"host"`
+	Name                    string         `json:"name"`
+	FullName                string         `json:"fullName"`
+	RepositoryID            int64          `json:"repositoryId"`
+	Generation              int64          `json:"generation"`
+	State                   string         `json:"state"`
+	LegacyProjectID         string         `json:"legacyProjectId,omitempty"`
+	Goals                   []remoteGoal   `json:"goals"`
+	Pending                 *remotePending `json:"pending,omitempty"`
+	LinkedBy                string         `json:"linkedBy"`
+	LinkOperation           string         `json:"linkOperation"`
+	UnlinkedBy              string         `json:"unlinkedBy,omitempty"`
+	UnlinkOperation         string         `json:"unlinkOperation,omitempty"`
+}
+
+type remoteRecord struct {
+	Version     int             `json:"version"`
+	Generations []remoteProject `json:"generations"`
+}
+
+var remoteOperationID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
+func remoteID(repoID int64) string { return "github-" + strconv.FormatInt(repoID, 10) }
+
+func remoteRepoID(id string) (int64, error) {
+	n, err := strconv.ParseInt(strings.TrimPrefix(id, "github-"), 10, 64)
+	if err != nil || n <= 0 || id != remoteID(n) {
+		return 0, rdad.ErrInvalid
+	}
+	return n, nil
+}
+
+const remoteRecordLimit = 64 << 20
+
+var errRemoteRecordFull = errors.New("remote project registry capacity reached")
+
+const remoteCapacityMessage = "案件台帳の保存上限に達しました。運用担当者に台帳の容量を確認してください。"
+
+// Reserve room to record an unlink and, while a POST is outstanding, the
+// largest admissible Issue plus its operation metadata. Concurrent activity
+// must leave these bytes available even when it arrives after the POST.
+func (p *remoteProject) checkRecordSize(size int) error {
+	limit := remoteRecordLimit
+	if p.State == "active" {
+		limit -= 4096
+		if p.Pending != nil {
+			limit -= arungh.MaxProjectIssueJSON + 1024
+		}
+	}
+	if size > limit {
+		return errRemoteRecordFull
+	}
+	return nil
+}
+
+func (s *Server) remoteDir(create bool) (string, error) {
+	dir := filepath.Join(s.projects.Directory, "remote-projects")
+	if create {
+		if err := os.Mkdir(dir, 0o700); err == nil {
+			if err := protectedfs.SyncParent(dir); err != nil {
+				return "", err
+			}
+		} else if !errors.Is(err, os.ErrExist) {
+			return "", err
+		}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() || !protectedfs.Private(dir, info) {
+		return "", errors.New("remote project registry is not a private directory")
+	}
+	return dir, nil
+}
+
+func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
+	dir, err := s.remoteDir(false)
+	if err != nil {
+		return nil, err
+	}
+	path := filepath.Join(dir, remoteID(repoID)+".json")
+	var record remoteRecord
+	if err := decodeProtectedRecord(path, remoteRecordLimit, &record); err != nil {
+		return nil, err
+	}
+	if record.Version != 1 || len(record.Generations) == 0 {
+		return nil, errors.New("invalid remote project registry version or generation")
+	}
+	for i := range record.Generations {
+		p := &record.Generations[i]
+		if p.ID != remoteID(repoID) || p.Host != "github.com" || p.RepositoryID != repoID || p.Generation != int64(i)+1 ||
+			p.Name == "" || !githubRepoPathPattern.MatchString(p.FullName) || p.LinkedBy == "" || !remoteOperationID.MatchString(p.LinkOperation) ||
+			p.LegacyProjectID != "" && !projectIDPattern.MatchString(p.LegacyProjectID) {
+			return nil, errors.New("invalid remote project identity")
+		}
+		switch p.State {
+		case "active":
+			if i != len(record.Generations)-1 || p.UnlinkOperation != "" || p.UnlinkedBy != "" {
+				return nil, errors.New("invalid active remote generation")
+			}
+		case "unlinked":
+			if p.Pending != nil || p.UnlinkedBy == "" || !remoteOperationID.MatchString(p.UnlinkOperation) {
+				return nil, errors.New("invalid unlinked remote generation")
+			}
+		default:
+			return nil, errors.New("invalid remote project state")
+		}
+	}
+	return &record, nil
+}
+
+// The serving catalog writer lease and remoteMu serialize the complete transaction.
+// A single rename commits the generation and its operation identity together.
+func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
+	dir, err := s.remoteDir(true)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(record)
+	if err != nil {
+		return err
+	}
+	if err := record.Generations[len(record.Generations)-1].checkRecordSize(len(data)); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".project-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	target := filepath.Join(dir, remoteID(repoID)+".json")
+	if err := os.Rename(f.Name(), target); err != nil {
+		return err
+	}
+	return protectedfs.SyncParent(target)
+}
+
+func (s *Server) remoteProjectForOperation(actor, id string, generation int64) (*remoteProject, *remoteRepositoryGrant, error) {
+	repoID, err := remoteRepoID(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	cat, err := s.currentRemoteCatalog()
+	if err != nil {
+		return nil, nil, err
+	}
+	grant, err := cat.remoteGrant(actor, repoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	rec, err := s.readRemoteRecord(repoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	p := &rec.Generations[len(rec.Generations)-1]
+	if p.Generation != generation || p.State != "active" {
+		return nil, nil, rdad.ErrConflict
+	}
+	return p, grant, nil
+}
+
+// Call with remoteMu held, using a freshly read active generation.
+func (s *Server) saveRemoteProject(p *remoteProject) error {
+	rec, err := s.readRemoteRecord(p.RepositoryID)
+	if err != nil {
+		return err
+	}
+	i := len(rec.Generations) - 1
+	if old := &rec.Generations[i]; old.State != "active" || old.ID != p.ID || old.Generation != p.Generation || old.LinkOperation != p.LinkOperation {
+		return rdad.ErrConflict
+	}
+	rec.Generations[i] = *p
+	return s.writeRemoteRecord(p.RepositoryID, rec)
+}
+
+func (s *Server) legacyFence(id string) *sync.Mutex {
+	fence, _ := s.legacyFences.LoadOrStore(id, new(sync.Mutex))
+	return fence.(*sync.Mutex)
+}
+
+// The historical binding survives grant removal and remote re-registration.
+func (s *Server) legacyMapping(id string) (active, historical bool, err error) {
+	p, err := s.findRemoteGeneration(func(p *remoteProject) bool { return p.LegacyProjectID == id })
+	if err != nil || p == nil {
+		return false, false, err
+	}
+	return p.State == "active", true, nil
+}
+
+func (s *Server) rejectRetargetedOperation(id int64, op string) error {
+	p, err := s.findRemoteGeneration(func(p *remoteProject) bool {
+		return id != p.RepositoryID && (p.LinkOperation == op || p.UnlinkOperation == op)
+	})
+	if err != nil {
+		return err
+	}
+	if p != nil {
+		return rdad.ErrConflict
+	}
+	return nil
+}
+
+func (s *Server) findRemoteGeneration(matches func(*remoteProject) bool) (*remoteProject, error) {
+	dir, err := s.remoteDir(false)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range files {
+		if !strings.HasSuffix(f.Name(), ".json") {
+			continue
+		}
+		id, err := remoteRepoID(strings.TrimSuffix(f.Name(), ".json"))
+		if err != nil {
+			return nil, err
+		}
+		record, err := s.readRemoteRecord(id)
+		if err != nil {
+			return nil, err
+		}
+		for i := range record.Generations {
+			if p := &record.Generations[i]; matches(p) {
+				return p, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// Startup, background work and HTTP mutations use the same per-project fence
+// as unlink. An existing Beta phase may finish under its original grant.
+// Mapping its history never grants a new start from an old browser or startKey.
+func (s *Server) withLegacyDriver(run func(allowStart bool) error) error {
+	reg := s.projectRegistry
+	if reg == nil || reg.projects == nil || s.projectBinding == nil {
+		return run(true)
+	}
+	id := s.projectBinding.ID
+	lock := reg.legacyFence(id)
+	lock.Lock()
+	defer lock.Unlock()
+	active, mapped, err := reg.legacyMapping(id)
+	if err != nil || mapped && !active {
+		return err
+	}
+	return run(!mapped)
+}

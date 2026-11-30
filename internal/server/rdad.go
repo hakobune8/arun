@@ -603,16 +603,19 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 		if s.recoveryWorkers != nil {
 			defer s.recoveryWorkers.Done()
 		}
-		_, err := c.Snapshot()
-		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
-			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
-		} else if err == nil && c.ProjectID != "" {
-			if err = c.DriveRecovery(ctx); err == nil {
-				err = c.DriveGranted(ctx)
+		err := s.withLegacyDriver(func(allowStart bool) error {
+			_, err := c.Snapshot()
+			if errors.Is(err, rdad.ErrNotStarted) && cfg.StartKey != "" && allowStart {
+				_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
+			} else if err == nil && c.ProjectID != "" {
+				if err = c.DriveRecovery(ctx); err == nil {
+					err = c.DriveGranted(ctx)
+				}
+			} else {
+				_, err = c.Pump(ctx)
 			}
-		} else {
-			_, err = c.Pump(ctx)
-		}
+			return err
+		})
 		if err != nil && !errors.Is(err, rdad.ErrNotStarted) && !errors.Is(err, rdad.ErrBusy) && ctx.Err() == nil {
 			slog.Warn("RDAD recovery held", "error", err)
 		}
@@ -624,14 +627,16 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				var recoveryErr error
-				if c.ProjectID != "" {
-					recoveryErr = c.DriveRecovery(ctx)
-				}
-				err := c.DriveGranted(ctx)
-				if err == nil {
-					err = recoveryErr
-				}
+				err := s.withLegacyDriver(func(_ bool) error {
+					var recoveryErr error
+					if c.ProjectID != "" {
+						recoveryErr = c.DriveRecovery(ctx)
+					}
+					if err := c.DriveGranted(ctx); err != nil {
+						return err
+					}
+					return recoveryErr
+				})
 				if err == nil || errors.Is(err, rdad.ErrNotStarted) || errors.Is(err, rdad.ErrBusy) {
 					last = ""
 					continue

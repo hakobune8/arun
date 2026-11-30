@@ -51,6 +51,7 @@ type projectProgress struct {
 	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
 	PreparedPlans      []string              `json:"preparedPlans,omitempty"`
 	ProposalReviews    []string              `json:"proposalReviews,omitempty"`
+	RemoteHistoryOnly  bool                  `json:"remoteHistoryOnly,omitempty"`
 	CanStart           bool                  `json:"canStart"`
 	StopID             string                `json:"stopId,omitempty"`
 	CanRequestRecovery bool                  `json:"canRequestRecovery"`
@@ -107,7 +108,9 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			case errors.Is(err, rdad.ErrNotStarted):
 				row.Status = "not_started"
 				row.NextActor = cfg.Plan.Owner
-				row.CanStart = strings.EqualFold(user.Login, cfg.Plan.Owner) && !cfg.Plan.Revoked && time.Now().Before(cfg.Plan.Expires)
+				_, mapped, mapErr := s.legacyMapping(p.ID)
+				row.RemoteHistoryOnly = mapped
+				row.CanStart = mapErr == nil && !mapped && strings.EqualFold(user.Login, cfg.Plan.Owner) && !cfg.Plan.Revoked && time.Now().Before(cfg.Plan.Expires)
 			}
 		}
 		list.Projects = append(list.Projects, row)

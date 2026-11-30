@@ -3,12 +3,9 @@ package github
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -85,49 +82,16 @@ func preflightIssue(ctx context.Context, transport http.RoundTripper, repository
 	}
 	repoPath := "/repos/" + repo.FullName
 	issuePath := "/issues/" + strconv.FormatInt(number, 10)
-	var issue struct {
-		ID            int64           `json:"id"`
-		Number        int64           `json:"number"`
-		Title         *string         `json:"title"`
-		Body          json.RawMessage `json:"body"`
-		State         string          `json:"state"`
-		URL           string          `json:"url"`
-		HTMLURL       string          `json:"html_url"`
-		RepositoryURL string          `json:"repository_url"`
-		UpdatedAt     time.Time       `json:"updated_at"`
-		PullRequest   json.RawMessage `json:"pull_request"`
-	}
+	var issue githubIssueRecord
 	if err := probeAPIRequest(ctx, client, http.MethodGet, repoPath+issuePath, token, nil, http.StatusOK, &issue); err != nil {
 		return nil, err
 	}
-	if issue.ID < 1 || issue.Number != number || issue.PullRequest != nil ||
-		issue.URL != issueProbeAPI+repoPath+issuePath || issue.RepositoryURL != issueProbeAPI+repoPath ||
-		issue.HTMLURL != "https://github.com/"+repo.FullName+issuePath {
-		return nil, errors.New("GitHub response is not the requested repository issue")
-	}
-	var body *string // GitHub returns null for an issue without a body.
-	if issue.Title == nil || *issue.Title == "" || json.Unmarshal(issue.Body, &body) != nil || issue.UpdatedAt.IsZero() || (issue.State != "open" && issue.State != "closed") {
-		return nil, errors.New("incomplete GitHub issue snapshot")
-	}
-	// Hash a fixed, versioned JSON encoding. Key order, whitespace and the
-	// timestamp spelling in the upstream response do not change the digest.
-	snapshot := struct {
-		Schema       string    `json:"schema"`
-		RepositoryID int64     `json:"repositoryId"`
-		IssueID      int64     `json:"issueId"`
-		Number       int64     `json:"number"`
-		Title        string    `json:"title"`
-		Body         *string   `json:"body"`
-		State        string    `json:"state"`
-		UpdatedAt    time.Time `json:"updatedAt"`
-	}{"arun.github.issue.v1", repoID, issue.ID, number, *issue.Title, body, issue.State, issue.UpdatedAt.UTC()}
-	data, err := json.Marshal(snapshot)
+	observed, err := issue.snapshot(&repo, number)
 	if err != nil {
-		return nil, errors.New("could not encode GitHub issue snapshot")
+		return nil, err
 	}
-	digest := sha256.Sum256(data)
 	return &IssueReadEvidence{AppID: appID, AppClientID: appClientID, InstallationID: installationID, RepositoryID: repoID, Repository: repo.FullName,
-		IssueID: issue.ID, Number: number, HTMLURL: issue.HTMLURL, SnapshotSHA256: hex.EncodeToString(digest[:])}, nil
+		IssueID: observed.ID, Number: number, HTMLURL: observed.URL, SnapshotSHA256: observed.SnapshotSHA256}, nil
 }
 
 var probeAppClientID = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9._-]{1,63}$`)
@@ -184,13 +148,18 @@ func preflightAppJWT(issuer, installation string, input io.Reader, now time.Time
 }
 
 func issueReadToken(ctx context.Context, client *http.Client, installation string, repoID int64, jwt string) (string, error) {
+	token, _, err := scopedIssueToken(ctx, client, installation, repoID, jwt, "read")
+	return token, err
+}
+
+func scopedIssueToken(ctx context.Context, client *http.Client, installation string, repoID int64, jwt, access string) (string, time.Time, error) {
 	scope := struct {
 		Repositories []int64           `json:"repository_ids"`
 		Permissions  map[string]string `json:"permissions"`
-	}{[]int64{repoID}, map[string]string{"issues": "read"}}
+	}{[]int64{repoID}, map[string]string{"issues": access}}
 	payload, err := json.Marshal(scope)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	var grant struct {
 		Token        string               `json:"token"`
@@ -200,29 +169,34 @@ func issueReadToken(ctx context.Context, client *http.Client, installation strin
 		Repositories *[]RepositorySummary `json:"repositories"`
 	}
 	if err := probeAPIRequest(ctx, client, http.MethodPost, "/app/installations/"+installation+"/access_tokens", jwt, bytes.NewReader(payload), http.StatusCreated, &grant); err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
-	if grant.Token == "" || !time.Now().Before(grant.Expires) || grant.Permissions["issues"] != "read" || (grant.Selection != "" && grant.Selection != "selected") {
-		return "", errors.New("GitHub did not grant a current repository-scoped issue read token")
+	if grant.Token == "" || !time.Now().Before(grant.Expires) || grant.Permissions["issues"] != access || (grant.Selection != "" && grant.Selection != "selected") {
+		return "", time.Time{}, ErrProjectGitHubDenied
 	}
-	for permission, access := range grant.Permissions {
-		if (permission != "issues" && permission != "metadata") || access != "read" {
-			return "", errors.New("GitHub returned permissions outside issue-read scope")
+	for permission, granted := range grant.Permissions {
+		if permission != "issues" && (permission != "metadata" || granted != "read") {
+			return "", time.Time{}, ErrProjectGitHubDenied
 		}
 	}
 	if grant.Repositories != nil {
 		repositories := *grant.Repositories
 		if len(repositories) != 1 || repositories[0].ID != repoID {
-			return "", errors.New("GitHub returned a different repository scope")
+			return "", time.Time{}, ErrProjectGitHubDenied
 		}
 	}
-	return grant.Token, nil
+	return grant.Token, grant.Expires, nil
 }
 
 func probeAPIRequest(ctx context.Context, client *http.Client, method, path, bearer string, body io.Reader, expected int, out any) error {
+	_, err := probeAPIResponse(ctx, client, method, path, bearer, body, expected, out)
+	return err
+}
+
+func probeAPIResponse(ctx context.Context, client *http.Client, method, path, bearer string, body io.Reader, expected int, out any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, method, issueProbeAPI+path, body)
 	if err != nil {
-		return err
+		return "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+bearer)
 	req.Header.Set("Accept", "application/vnd.github+json")
@@ -233,18 +207,18 @@ func probeAPIRequest(ctx context.Context, client *http.Client, method, path, bea
 	resp, err := client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return "", ctx.Err()
 		}
-		return errors.New("GitHub issue preflight request failed")
+		return "", errors.New("GitHub issue preflight request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != expected {
-		return fmt.Errorf("GitHub %s %s returned HTTP %d", method, path, resp.StatusCode)
+		return "", &githubIssueHTTPError{method, path, resp.StatusCode}
 	}
 	const maxResponse = 2 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil || len(b) > maxResponse || json.Unmarshal(b, out) != nil {
-		return errors.New("invalid GitHub issue preflight response")
+		return "", errors.New("invalid GitHub issue preflight response")
 	}
-	return nil
+	return resp.Header.Get("Link"), nil
 }
