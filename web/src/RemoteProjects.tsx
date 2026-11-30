@@ -42,6 +42,24 @@ function statusOf(p: RemoteProject, t: T) {
   return t('Choose a GitHub issue for the Goal', '着手元の Issue を指定してください。')
 }
 
+function RemoteProjectCard({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  const lastIssue = canRead ? project.goals?.at(-1)?.issue : undefined
+  const pending = canRead && project.pending
+  const link = remoteLink(project)
+  const action = project.state === 'unlinked' ? t('View history', '過去の着手元を見る')
+    : pending ? t('Check creation result', '起票結果を確認') : t('View source issues', '着手元の Issue を開く')
+  return <article className={panel}>
+    <h3 className={'font-semibold ' + wrap}><a className="text-cyan-os underline" href={link}>{project.fullName}</a></h3>
+    {lastIssue && <p className={'text-sm ' + wrap}>
+      {project.goals.length > 1 ? t('Latest source issue', '直近の着手元') : t('Source issue', '着手元')} #{lastIssue.number} {lastIssue.title}
+    </p>}
+    {pending && <p className={'text-sm ' + wrap}>{t('Issue submitted', '起票依頼')} · {pending.title}</p>}
+    <p className={'text-sm ' + wrap}>{t('Generation', '世代')} {project.generation} · {canRead ? statusOf(project, t)
+      : t('Ask the operator to check GitHub access.', '運用担当者に GitHub への接続と権限を確認してください。')}</p>
+    <a className={button} href={link}>{action}</a>
+  </article>
+}
+
 function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy: Legacy[]; changed: () => void; t: T }) {
   const [repoId, setRepoId] = useState(0)
   const [legacyId, setLegacyId] = useState('')
@@ -266,10 +284,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     : null
   return <section className="grid min-w-0 gap-3" data-testid="remote-projects"><h2 className="text-xl font-semibold">{t('GitHub repositories', 'GitHub リポジトリ')}</h2>
     {index.projects.length > 0 && <div className="grid min-w-0 gap-3 md:grid-cols-2">{[...index.projects].sort((a,b) => Number(b.state === 'active') - Number(a.state === 'active') || b.generation - a.generation).map(p =>
-      <article key={remoteLink(p)} className={panel}><h3 className={'font-semibold ' + wrap}><a className="text-cyan-os underline" href={remoteLink(p)}>{p.fullName}</a></h3>
-        <p className={'text-sm ' + wrap}>{t('Generation', '世代')} {p.generation} · {index.repositories.some(r => r.repositoryId === p.repositoryId) ? statusOf(p,t) : t('Ask the operator to check GitHub access.', '運用担当者に GitHub への接続と権限を確認してください。')}</p>
-        <a className={button} href={remoteLink(p)}>{p.state === 'unlinked' ? t('View history', '過去の着手元を見る') : p.pending ? t('Check creation result', '起票結果を確認') : t('View source issues', '着手元の Issue を開く')}</a>
-      </article>)}</div>}
+      <RemoteProjectCard key={remoteLink(p)} project={p} canRead={index.repositories.some(r => r.repositoryId === p.repositoryId)} t={t} />)}</div>}
     <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />
   </section>
 }
