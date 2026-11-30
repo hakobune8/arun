@@ -73,6 +73,7 @@ func (s *Server) rdadController(
 	}
 	if s.projectBinding != nil {
 		c.ProjectID = s.projectBinding.ID
+		c.RecoveryAgent = recoveryMailbox{project: c.ProjectID, grant: s.readPhaseConfig}
 	}
 	c.Adapters = make(map[string]rdad.ExecutionAdapter)
 	if cfg.NativeDirectory != "" {
@@ -297,6 +298,18 @@ func (m codexMailbox) Start(
 	if err != nil {
 		return err
 	}
+	return publishWorkerJob(ctx, dest, data, func() error {
+		if err := m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
+			return err
+		}
+		if !time.Now().Before(job.Expires) {
+			return errors.New("registered dispatch grant expired")
+		}
+		return nil
+	})
+}
+
+func publishWorkerJob(ctx context.Context, dest string, data []byte, validate func() error) error {
 	if len(data) > maxDispatchBytes {
 		return errors.New("registered dispatch exceeds limit")
 	}
@@ -326,14 +339,11 @@ func (m codexMailbox) Start(
 	if err != nil {
 		return err
 	}
-	if err := m.Check(rdad.Package{Capabilities: job.Capabilities}, verify.Contract{TargetOS: job.TargetOS}); err != nil {
+	if err := validate(); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
-	}
-	if !time.Now().Before(job.Expires) {
-		return errors.New("registered dispatch grant expired")
 	}
 	if err = protectedfs.Publish(tmp.Name(), dest); errors.Is(err, os.ErrExist) {
 		return checkExisting()
@@ -576,6 +586,10 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 		_, err := c.Snapshot()
 		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
 			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
+		} else if err == nil && c.ProjectID != "" {
+			if err = c.DriveRecovery(ctx); err == nil {
+				_, err = c.Pump(ctx)
+			}
 		} else {
 			_, err = c.Pump(ctx)
 		}
@@ -590,7 +604,14 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				var recoveryErr error
+				if c.ProjectID != "" {
+					recoveryErr = c.DriveRecovery(ctx)
+				}
 				err := c.DriveGranted(ctx)
+				if err == nil {
+					err = recoveryErr
+				}
 				if err == nil || errors.Is(err, rdad.ErrNotStarted) || errors.Is(err, rdad.ErrBusy) {
 					last = ""
 					continue
@@ -689,6 +710,11 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	switch path {
 	case "state", "overview":
 		method = http.MethodGet
+	case "recovery":
+		if s.projectBinding == nil {
+			rdadFailure(w, 404, "unknown RDAD operation")
+			return
+		}
 	case "artifact":
 		if s.projectBinding == nil {
 			rdadFailure(w, 404, "unknown RDAD operation")
@@ -721,6 +747,21 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	}
 	var state *rdad.State
 	switch path {
+	case "recovery":
+		var input struct {
+			WP     string `json:"wp"`
+			StopID string `json:"stopId"`
+		}
+		if rdadJSON(r, w, &input) != nil || input.WP == "" || input.StopID == "" {
+			rdadFailure(w, 400, "select a current stop and work package")
+			return
+		}
+		var request *rdad.RecoveryRequest
+		request, err = c.RequestRecovery(r.Context(), user.Login, input.WP, input.StopID, user.ExpiresAt)
+		if err == nil {
+			_ = json.NewEncoder(w).Encode(request)
+			return
+		}
 	case "artifact":
 		serveProjectArtifact(w, r, c, &cfg, user)
 		return

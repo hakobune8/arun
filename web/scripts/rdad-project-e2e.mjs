@@ -1,10 +1,12 @@
 // Driven by TestProjectBrowser. Each run owns its real server, Git repos and grants.
 import assert from 'node:assert/strict'
-import { readFile, rename, writeFile } from 'node:fs/promises'
+import { access, readdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { text } from 'node:stream/consumers'
 import { chromium } from 'playwright'
 
-const { origin, entries, width, stateA, observe } = JSON.parse(await text(process.stdin))
+const { origin, entries, width, stateA, observe, control, recoveryTargets } = JSON.parse(await text(process.stdin))
 const projectsURL = origin + '/api/rdad/projects'
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH })
 const viewport = width === 390 ? { width, height: 844 } : { width: 1440, height: 1000 }
@@ -105,11 +107,10 @@ async function readVerifiedArtifact(page, project, req, expectedText) {
   return artifact
 }
 
-async function registerAndStart({ page, api }) {
-  const { candidates, projects } = await json(api, projectsURL)
-  assert.deepEqual(projects, [])
-  assert.equal(candidates.length, observe ? 3 : 2)
-  for (const { id } of candidates) {
+async function registerAndStart({ page, api }, ids) {
+  const { candidates } = await json(api, projectsURL)
+  assert.deepEqual(candidates.filter(row => ids.includes(row.id)).map(row => row.id).sort(), [...ids].sort())
+  for (const id of ids) {
     await page.getByTestId('project-choice').selectOption(id)
     const registered = await clickAndRead(page, page.getByTestId('project-register'), projectsURL)
     assert.equal((await registered.json()).id, id)
@@ -127,7 +128,7 @@ async function registerAndStart({ page, api }) {
     const started = await clickAndRead(page, page.getByTestId('project-start'), startURL)
     const snapshot = await replayOperation(api, startURL, started.request().postDataJSON())
     assert.equal(snapshot.phase, id)
-    assert.ok(snapshot.work['WP-01'].attempts.length <= 1)
+    assert.ok((snapshot.work['WP-01'].attempts || []).length <= 1)
     await page.getByTestId('projects-back').click()
     await page.getByTestId('project-list').waitFor()
   }
@@ -235,32 +236,225 @@ async function verifyBrowsers({ page, api }) {
     project: 'b', wp: reqB.wp, candidate: reqB.target.candidateSHA, manifest: reqB.target.manifestSHA256 }))
 }
 
+const wp = 'WP-01'
+const projectURL = (id, operation) => projectsURL + '/' + id + '/' + operation
+
+async function waitForWork(api, id, description, predicate) {
+  const deadline = Date.now() + 30_000
+  let state
+  do {
+    state = await json(api, projectURL(id, 'state'))
+    if (predicate(state.work[wp])) return state
+    await delay(100)
+  } while (Date.now() < deadline)
+  assert.fail(id + ' did not reach ' + description + ': ' + JSON.stringify(state.work[wp]))
+}
+
+async function restartServer(api, number) {
+  const marker = join(control, 'restart-' + number)
+  await writeFile(marker, '', { flag: 'wx', mode: 0o600 })
+  const deadline = Date.now() + 10_000
+  do {
+    try {
+      await access(marker + '.done')
+      if ((await api.get(origin + '/api/health')).status() === 200) return
+    } catch {
+      // The same listener is closed, then reopened over the persisted fixture.
+    }
+    await delay(50)
+  } while (Date.now() < deadline)
+  assert.fail('Real server did not restart')
+}
+
+async function requestFromCard(owner, id, status) {
+  const state = await waitForWork(owner.api, id, 'an actionable stop', work => work.canRequestRecovery && !!work.stopId)
+  const { stopId, reason } = state.work[wp]
+  const url = projectURL(id, 'recovery')
+  const row = card(owner.page, id)
+  await owner.page.reload()
+  const response = await clickAndRead(owner.page, row.getByTestId('recovery-request'), url)
+  assert.deepEqual(response.request().postDataJSON(), { wp, stopId })
+  const request = await response.json()
+  assert.equal(request.projectId, id)
+  assert.equal(request.phase, id)
+  assert.equal(request.planSHA256, state.planSHA256)
+  assert.equal(request.wp, wp)
+  assert.equal(request.stopId, stopId)
+  assert.equal(request.reason, reason)
+  assert.equal(request.actor, 'owner')
+  assert.ok(Date.parse(request.requestedAt))
+  assert.equal(request.status, status)
+  assert.equal(request.receivedAt, undefined)
+  const replay = await replayOperation(owner.api, url, { wp, stopId })
+  assert.equal(replay.id, request.id)
+  assert.equal(replay.requestedAt, request.requestedAt)
+  return request
+}
+
+async function recoveryStatus(owner, id, status) {
+  const state = await waitForWork(owner.api, id, status, w => w.recoveryRequest?.status === status)
+  await owner.page.reload()
+  await card(owner.page, id).locator('[data-testid="recovery-status"][data-status="' + status + '"]').waitFor()
+  await checkLayout(owner.page)
+  return state
+}
+
+async function signalAgent(id, stage) {
+  await writeFile(join(recoveryTargets[id].control, stage), '', { mode: 0o600, flag: 'wx' })
+}
+
+async function checkRecoveryRecords(id, request, state) {
+  const agent = recoveryTargets[id]
+  for (const directory of ['requests', 'receipts', 'results']) {
+    assert.deepEqual((await readdir(join(agent.exchange, directory))).filter(name => name.endsWith('.json')), [request.id + '.json'])
+  }
+  const record = state.work[wp].recoveryRequest
+  const events = state.events.filter(e => e.requestId === request.id)
+  for (const [action, actor] of [['requested', 'owner'], ['received', 'recovery-worker'], ['result', 'recovery-worker']]) {
+    const matches = events.filter(e => e.action === 'recovery_' + action)
+    assert.equal(matches.length, 1)
+    assert.equal(matches[0].actor, actor)
+    assert.equal(matches[0].targetSHA256, record.result.requestDigest)
+  }
+  assert.equal(record.receivedAt, record.result.receivedAt)
+  assert.equal(record.result.outcome, agent.outcome)
+  assert.equal(record.agent, 'recovery-worker')
+  assert.ok(Date.parse(record.receivedAt) >= Date.parse(request.requestedAt))
+}
+
+async function verifyOwnerRecovery(owner, reviewer) {
+  const { page, api } = owner
+  const state = id => json(api, projectURL(id, 'state'))
+  await page.reload()
+  // One identity registers, inspects the candidate and records a decision.
+  const gateState = await waitForWork(api, 'f', 'owner decision', w => w.state === 'awaiting_acceptance')
+  const gate = gateState.requests[gateState.work[wp].requestId]
+  await card(page, 'f').getByTestId('project-decision').click()
+  await readVerifiedArtifact(page, 'f', gate, 'Owner decision\n')
+  const decision = await clickAndRead(page, page.getByTestId('rdad-approve'), projectURL('f', 'decide'))
+  assert.equal((await decision.json()).requests[gate.id].decision.actor, 'owner')
+  await page.getByTestId('projects-back').click()
+
+  const firstStop = (await waitForWork(api, 'c', 'stopped', w => !!w.stopId)).work[wp]
+  const data = { wp, stopId: firstStop.stopId }
+  await reviewer.page.reload()
+  await card(reviewer.page, 'c').waitFor()
+  assert.equal(await card(reviewer.page, 'c').getByTestId('recovery-request').count(), 0)
+  assert.equal((await reviewer.api.post(projectURL('c', 'recovery'), { data })).status(), 403)
+  assert.equal((await api.post(projectURL('d', 'recovery'), { data })).status(), 409)
+  assert.equal((await state('d')).work[wp].recoveryRequest, undefined)
+
+  const proposal = await requestFromCard(owner, 'c', 'accepted')
+  await recoveryStatus(owner, 'c', 'accepted')
+  await restartServer(api, 1)
+  const restarted = (await state('c')).work[wp].recoveryRequest
+  assert.equal(restarted.id, proposal.id)
+  assert.equal(restarted.status, 'accepted')
+  assert.equal(restarted.receivedAt, undefined)
+  await signalAgent('c', 'received')
+  await recoveryStatus(owner, 'c', 'received')
+  await signalAgent('c', 'result')
+  const proposed = await recoveryStatus(owner, 'c', 'proposal')
+  const cCard = card(page, 'c')
+  await cCard.getByTestId('recovery-proposal').getByText(/Native/).waitFor()
+  assert.match(await cCard.innerText(), /改訂した計画を別途承認|approve a revised plan separately/)
+  assert.equal(await page.getByTestId('my-proposal-count').textContent(), '1')
+  await cCard.getByTestId('project-proposal-review').click()
+  await page.getByTestId('project-detail').getByTestId('recovery-proposal').getByText(/Native/).waitFor()
+  assert.equal(await page.getByTestId('project-detail').getByTestId('rdad-approve').count(), 0)
+  assert.equal(await page.getByTestId('project-detail').getAttribute('data-project-id'), 'c')
+  await page.getByTestId('projects-back').click()
+  await reviewer.page.reload()
+  await card(reviewer.page, 'c').getByTestId('recovery-status').waitFor()
+  assert.equal(await reviewer.page.getByTestId('my-proposal-count').count(), 0)
+  assert.equal(await card(reviewer.page, 'c').getByTestId('project-proposal-review').count(), 0)
+  assert.equal(proposed.work[wp].state, 'blocked')
+  assert.equal((proposed.work[wp].attempts || []).length, 0)
+  assert.equal(proposed.ledger.reserved, 0)
+  await checkRecoveryRecords('c', proposal, proposed)
+
+  const undelivered = await requestFromCard(owner, 'e', 'undelivered')
+  const missing = await recoveryStatus(owner, 'e', 'undelivered')
+  assert.equal(missing.work[wp].recoveryRequest.receivedAt, undefined)
+  assert.equal(missing.events.filter(e => e.requestId === undelivered.id && e.action === 'recovery_requested').length, 1)
+  assert.match(await card(page, 'e').getByTestId('recovery-detail').innerText(), /登録|registered/i)
+
+  const resumedRequest = await requestFromCard(owner, 'd', 'accepted')
+  await signalAgent('d', 'received')
+  const received = await recoveryStatus(owner, 'd', 'received')
+  const d = recoveryTargets.d
+  // The independent operator restores the approved worker registration. The
+  // recovery worker only reads its mailbox and signs receipt and recheck.
+  await rename(join(dirname(d.grant), 'fixture-worker-to-restore.json'), d.worker)
+  assert.equal(received.ledger.reserved, 0)
+  await delay(2200)
+  const beforeResult = (await state('d')).work[wp]
+  assert.equal(beforeResult.recoveryRequest.status, 'received')
+  assert.equal((beforeResult.attempts || []).length, 0)
+  await signalAgent('d', 'result')
+  const recorded = await waitForWork(api, 'd', 'durable recheck result', w => w.recoveryRequest?.status === 'rechecking')
+  assert.equal(recorded.work[wp].recoveryRequest.result.outcome, 'recheck')
+  await restartServer(api, 2)
+  const resumed = await recoveryStatus(owner, 'd', 'resumed')
+  const verified = await waitForWork(api, 'd', 'verified candidate after restart', w => w.state === 'awaiting_acceptance')
+  const attempt = verified.work[wp].attempts[0]
+  assert.equal(verified.work[wp].attempts.length, 1)
+  assert.equal(attempt.terminated, true)
+  assert.match(attempt.candidateSHA, /^[a-f0-9]{40,64}$/)
+  assert.notEqual(attempt.candidateSHA, attempt.baseSHA)
+  assert.equal(verified.ledger.spent, 1)
+  assert.equal(verified.ledger.reserved, 0)
+  const resumedGate = verified.requests[verified.work[wp].requestId]
+  assert.equal(resumedGate.target.candidateSHA, attempt.candidateSHA)
+  await page.reload()
+  await card(page, 'd').getByTestId('project-decision').click()
+  await readVerifiedArtifact(page, 'd', resumedGate, 'Restorable\n')
+  await page.getByTestId('projects-back').click()
+  assert.deepEqual((await readdir(join(dirname(d.worker), 'jobs'))).filter(n => n.endsWith('.json')), [attempt.id + '.json'])
+  assert.equal((await api.post(projectURL('d', 'recovery'), { data: { wp, stopId: resumedRequest.stopId } })).status(), 409)
+  await checkRecoveryRecords('d', resumedRequest, resumed)
+  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, undelivered: undelivered.id,
+    resumed: resumedRequest.id, execution: attempt.id, candidate: attempt.candidateSHA, manifest: resumedGate.target.manifestSHA256,
+    spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery, two real restarts, one verified execution' }))
+}
+
+async function prepareObservation(bootstrap, candidates) {
+  const registration = Object.values(recoveryTargets).find(target => target.outcome === 'recheck')
+  await registerAndStart(bootstrap, candidates.map(c => c.id).filter(id => id !== registration.project))
+  const owner = await login('participant', 'owner')
+  const rows = await listWithStates(owner.api, ['in_progress', 'decision_required', 'stopped'])
+  assert.deepEqual((await json(owner.api, projectsURL)).candidates.map(c => c.id), [registration.project])
+  assert.equal(rows.reduce((n, row) => n + row.decisions.length, 0), 1)
+  const stopped = rows.find(row => row.status === 'stopped')
+  const pending = rows.find(row => row.decisions.length)
+  const state = await json(owner.api, projectURL(pending.id, 'state'))
+  await owner.page.reload()
+  await owner.page.getByRole('combobox', { name: /UI language|表示言語/ }).selectOption('ja')
+  const stoppedCard = card(owner.page, stopped.id)
+  await stoppedCard.getByTestId('recovery-request').waitFor()
+  assert.match(await stoppedCard.innerText(), /AIエージェントに再開を依頼/)
+  await card(owner.page, pending.id).getByTestId('project-decision').click()
+  await readVerifiedArtifact(owner.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
+}
+
 try {
   const owner = await login('owner')
-  await registerAndStart(owner)
-  const reviewer = observe ? await login('reviewer') : await login('participant', 'reviewer')
+  const initial = await json(owner.api, projectsURL)
+  assert.deepEqual(initial.projects, [])
   if (observe) {
-    const rows = await listWithStates(reviewer.api, ['in_progress', 'decision_required', 'stopped'])
-    assert.equal(rows.reduce((n, row) => n + row.decisions.length, 0), 1)
-    const pending = rows.find(row => row.decisions.length)
-    const stopped = rows.find(row => row.status === 'stopped')
-    const state = await json(reviewer.api, projectsURL + '/' + pending.id + '/state')
-    await reviewer.page.reload()
-    const stoppedCard = card(reviewer.page, stopped.id)
-    const language = reviewer.page.getByRole('combobox', { name: /UI language|表示言語/ })
-    await language.selectOption('ja')
-    await stoppedCard.getByText(/あなた（reviewer）はオーナーの対応を待ってください/).waitFor()
-    const recovery = await stoppedCard.innerText()
-    assert.match(recovery, /uninstalled/)
-    assert.match(recovery, /利用できる実行環境を指定した計画を owner が承認/)
-    await card(reviewer.page, pending.id).getByTestId('project-decision').click()
-    await readVerifiedArtifact(reviewer.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
+    assert.equal(initial.candidates.length, 4)
+    await prepareObservation(owner, initial.candidates)
   } else {
+    assert.equal(initial.candidates.length, 6)
+    await registerAndStart(owner, ['a', 'b'])
+    const reviewer = await login('participant', 'reviewer')
     await reviewer.page.context().clearCookies()
     await reviewer.page.goto(entries.participant)
     await reviewer.page.getByTestId('project-list').waitFor()
     assert.equal((await json(reviewer.api, origin + '/api/auth/session')).user.login, 'reviewer')
     await verifyBrowsers(reviewer)
+    await registerAndStart(owner, ['c', 'd', 'e', 'f'])
+    await verifyOwnerRecovery(owner, reviewer)
   }
   assert.deepEqual(unexpected, [])
 } finally {

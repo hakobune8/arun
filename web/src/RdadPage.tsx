@@ -3,6 +3,9 @@ import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import ArtifactPreview from './ArtifactPreview'
 
+import WorkRecovery from './WorkRecovery'
+import { recoveryReason, waitingForAgent } from './recoveryState'
+import type { RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
@@ -37,7 +40,7 @@ type Publication = {
   executionId: string; candidateSHA: string; reason?: string
   recovery?: { owner: string; resumeCondition: string }
 }
-type Work = {
+type Work = RecoveryFields & {
   id: string; state: string; reason?: string; blockedKind?: string; requestId?: string; attempts?: Attempt[]
   publications?: Record<string, Publication>
   recovery?: { owner: string; targetOS: string }
@@ -421,8 +424,9 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, canStart, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
+  initialProposalWP?: string; proposalReviews?: string[]
   myDecisions?: { requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
 }) {
@@ -434,7 +438,12 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   useEffect(() => () => startPost.current?.abort(), [])
   const [revision, setRevision] = useState(0)
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  // A background recovery update may change a different WP's decision target.
+  // Keep new requests behind explicit review before enabling their actions.
+  const reviewedRequests = useRef<Set<string> | null>(null)
   const requested = useRef<{ id: string; target?: Target } | null>(initialRequestId ? { id: initialRequestId } : null)
+  const proposalToOpen = useRef(initialProposalWP)
+  const [proposalChanged, setProposalChanged] = useState(false)
   const [selectionChanged, setSelectionChanged] = useState(false)
   const [failure, setFailure] = useState<{ error: unknown } | null>(null)
 
@@ -445,10 +454,39 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       if (err instanceof ApiError && err.status === 404) return null
       throw err
     })]).then(([overview, phase]) => {
-      if (!controller.signal.aborted) setSnapshot({ overview, phase })
-    }).catch(err => { if (!controller.signal.aborted) setFailure({ error: err }) })
+      if (controller.signal.aborted) return
+      if (reviewedRequests.current === null) {
+        reviewedRequests.current = new Set(Object.values(phase?.requests ?? {})
+          .filter(request => request.state === 'pending').map(request => request.id))
+      }
+      setSnapshot({ overview, phase })
+    }).catch(err => {
+      if (!controller.signal.aborted) { setSnapshot(null); setFailure({ error: err }) }
+    })
     return () => controller.abort()
   }, [revision, path])
+
+  useEffect(() => {
+    if (!projectId || !Object.values(snapshot?.phase?.work ?? {}).some(work => waitingForAgent(work.recoveryRequest))) return
+    const timer = window.setTimeout(() => setRevision(value => value + 1), 4000)
+    return () => window.clearTimeout(timer)
+  }, [projectId, snapshot])
+
+  useEffect(() => {
+    const wp = proposalToOpen.current
+    if (!snapshot || !wp) return
+    proposalToOpen.current = undefined
+    const work = snapshot.phase?.work[wp]
+    const request = work?.recoveryRequest
+    if (work?.canRequestRecovery && request?.status === 'proposal' && request.wp === wp &&
+      work.stopId === request.stopId && proposalReviews?.includes(wp)) {
+      const target = document.getElementById('work-recovery-' + wp)
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start' })
+    } else {
+      setProposalChanged(true)
+    }
+  }, [snapshot, proposalReviews])
 
   useEffect(() => {
     const selected = requested.current
@@ -472,6 +510,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }, [snapshot, myDecisions])
 
   function refresh(selected?: Gate) {
+    reviewedRequests.current = null
     requested.current = selected ?? null
     setSelectionChanged(false)
     // Only explicit review loads a new target. Clear the previous form and reason.
@@ -516,6 +555,9 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         <summary className="cursor-pointer text-sm">{t('Permissions and scheduled decisions', '権限と判断予定')}</summary>
         <Grant snapshot={snapshot} onReview={refresh} t={t} />
       </details> : <Grant snapshot={snapshot} onReview={refresh} t={t} />}
+      {proposalChanged && <p role="status" className="text-sm text-amber-os">
+        {t('This proposal is no longer awaiting your review. Check the current work status.', 'この変更案は現在、あなたの確認待ちではありません。最新の作業状態を確認してください。')}
+      </p>}
       {selectionChanged && <p role="status" className="text-sm text-amber-os">
         {t('This decision is no longer current. Review the updated schedule.', '選んだ判断要求は更新または終了しました。最新の判断予定を確認してください。')}
       </p>}
@@ -542,8 +584,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {work.state === 'accepted' && <p className="text-sm text-green-os">{t('Human acceptance recorded for this candidate.', 'この候補に対する受入判断が記録されています。')}</p>}
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
-          {work.reason && <p className="break-words text-sm text-amber-os">{work.reason}</p>}
-          {work.state === 'blocked' && work.recovery && <>
+          {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}
+          {projectId && onProjectRefresh && <WorkRecovery key={work.stopId ?? ''} projectId={projectId} wp={work.id} recovery={work}
+            owner={snapshot.overview.owner} login={snapshot.overview.actor} canReviewProposal={!!proposalReviews?.includes(work.id)} onRefresh={onProjectRefresh} t={t} />}
+          {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
             <dl className="grid gap-3 sm:grid-cols-2">
               <Item name={t('Recovery owner', '再開担当')}>{work.recovery.owner}</Item>
               <Item name={t('Target OS', '対象 OS')}>{work.recovery.targetOS}</Item>
@@ -556,7 +600,11 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts attempts={attempts} checks={checks} t={t} />
-          {request && <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} path={path} projectName={projectName} decisionExpires={myDecisions?.find(item => item.requestId === request.id)?.expires} onRefresh={message => onProjectRefresh?.(message)} t={t} />}
+          {request && (projectId && request.state === 'pending' && !reviewedRequests.current?.has(request.id)
+            ? <div className="grid justify-items-start gap-2 text-sm">
+              <p>{t('The candidate for this work has changed.', 'この作業の判断候補が更新されました。')}</p>
+              <button type="button" className={button} onClick={() => refresh(request)}>{t('Review the current candidate', '最新の候補を確認')}</button>
+            </div> : <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} path={path} projectName={projectName} decisionExpires={myDecisions?.find(item => item.requestId === request.id)?.expires} onRefresh={message => onProjectRefresh?.(message)} t={t} />)}
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier gate requests', '過去の判断要求')} ({prior.length})</summary>
             {prior.map(r => <div key={r.id} className="mt-3 grid min-w-0 gap-2">

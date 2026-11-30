@@ -22,15 +22,21 @@ type projectDecision struct {
 
 type projectProgress struct {
 	projectName
-	Phase     string            `json:"phase"`
-	Status    string            `json:"status"`
-	CurrentWP string            `json:"currentWP"`
-	Reason    string            `json:"reason"`
-	NextActor string            `json:"nextActor"`
-	Total     int               `json:"total"`
-	Completed int               `json:"completed"`
-	Decisions []projectDecision `json:"decisions"`
-	CanStart  bool              `json:"canStart"`
+	Owner              string                `json:"owner"`
+	Phase              string                `json:"phase"`
+	Status             string                `json:"status"`
+	CurrentWP          string                `json:"currentWP"`
+	Reason             string                `json:"reason"`
+	NextActor          string                `json:"nextActor"`
+	Total              int                   `json:"total"`
+	Completed          int                   `json:"completed"`
+	Decisions          []projectDecision     `json:"decisions"`
+	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
+	ProposalReviews    []string              `json:"proposalReviews,omitempty"`
+	CanStart           bool                  `json:"canStart"`
+	StopID             string                `json:"stopId,omitempty"`
+	CanRequestRecovery bool                  `json:"canRequestRecovery"`
+	RecoveryRequest    *rdad.RecoveryRequest `json:"recoveryRequest,omitempty"`
 }
 
 type projectList struct {
@@ -62,7 +68,7 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			}
 			cfg = grant
 		}
-		row := projectProgress{projectName: p.projectName, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable"}
+		row := projectProgress{projectName: p.projectName, Owner: cfg.Plan.Owner, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable"}
 		row.Total = countVisiblePackages(&cfg.Plan, user.Login)
 		if row.Total == 0 {
 			continue
@@ -105,6 +111,7 @@ func countVisiblePackages(plan *rdad.Plan, actor string) int {
 // make taking precedence over waits assigned to someone else.
 func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUser) {
 	priority := 0
+	var latestRecovery *rdad.RecoveryRequest
 	row.Status = "complete"
 	row.Total = len(st.Work)
 	for i := range p.Packages {
@@ -112,6 +119,14 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		w := st.Work[wp.ID]
 		if w == nil {
 			continue
+		}
+		if r := w.RecoveryRequest; r != nil {
+			if latestRecovery == nil || r.RequestedAt.After(latestRecovery.RequestedAt) {
+				latestRecovery = r
+			}
+			if r.Pending() {
+				row.HasPendingRecovery = true
+			}
 		}
 		status, actor, rank := "in_progress", "ARUN", 1
 		reason := w.Reason
@@ -142,10 +157,33 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		case "blocked", "failed", "rejected", "changes_requested", "canceled", "awaiting_proposal", "indeterminate":
 			status, actor, rank = "stopped", p.Owner, 2
 		}
+		if r := w.RecoveryRequest; status == "stopped" && r != nil && r.StopID == w.StopID {
+			switch r.Status {
+			case "accepted", "received":
+				actor = r.Agent
+				if actor == "" {
+					actor = "ARUN"
+				}
+			case "rechecking":
+				actor = "ARUN"
+			case "proposal":
+				if !p.Revoked && time.Now().Before(p.Expires) {
+					status = "decision_required"
+					if strings.EqualFold(user.Login, p.Owner) {
+						rank = 3
+						row.ProposalReviews = append(row.ProposalReviews, wp.ID)
+					}
+				}
+			}
+		}
 		if rank > priority {
 			priority = rank
 			row.CurrentWP, row.Status, row.NextActor, row.Reason = wp.ID, status, actor, reason
+			row.StopID, row.CanRequestRecovery, row.RecoveryRequest = w.StopID, w.CanRequestRecovery, w.RecoveryRequest
 		}
+	}
+	if row.CurrentWP == "" {
+		row.RecoveryRequest = latestRecovery
 	}
 }
 

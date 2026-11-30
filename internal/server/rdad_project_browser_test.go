@@ -18,7 +18,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -63,11 +62,11 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 	if err := os.Mkdir(catalog.Directory, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	names := []string{"Project A", "Project B"}
+	names := []string{"Project A", "Project B", "Proposal", "Restorable", "No recovery agent", "Owner decision"}
 	if observe {
-		names = []string{"小径", "白波", "夕凪"}
+		names = []string{"朝市", "並木", "川岸", "港町"}
 		if width == 390 {
-			names = []string{"薄明", "小川", "風音"}
+			names = []string{"高原", "夏木", "松風", "水辺"}
 		}
 		var draw [1]byte
 		if _, err := rand.Read(draw[:]); err != nil {
@@ -76,11 +75,17 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		start := int(draw[0]) % len(names)
 		names = append(append([]string{}, names[start:]...), names[:start]...)
 	}
-	var stateA, decisionState string
+	var stateA string
+	var states []string
+	recoveries := make(map[string]browserRecoveryTarget)
+	control := filepath.Join(root, "browser-control")
+	if err := os.Mkdir(control, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for i, name := range names {
 		id := string(rune('a' + i))
 		if observe {
-			id = map[string]string{"小径": "komichi", "白波": "shiranami", "夕凪": "yunagi", "薄明": "hakumei", "小川": "ogawa", "風音": "kazaoto"}[name]
+			id = map[string]string{"朝市": "asaichi", "並木": "namiki", "川岸": "kawagishi", "港町": "minato", "高原": "kogen", "夏木": "natsuki", "松風": "matsukaze", "水辺": "mizube"}[name]
 		}
 		cfg, grantPath := recoveryConfig(t)
 		cfg.StartKey = ""
@@ -91,7 +96,6 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		wp.Contract.Conditions[0].SHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
 		role := []string{"view"}
 		if i == 1 {
-			decisionState = filepath.Join(cfg.Directory, "controller", "phase.json")
 			role = append(role, "decide")
 		}
 		cfg.Plan.Delegates = []rdad.Delegation{{Actor: "reviewer", WP: recoveryWP, Operations: role, Expires: cfg.Plan.Expires}}
@@ -99,22 +103,24 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 			stateA = filepath.Join(cfg.Directory, "controller", "phase.json")
 			cfg.Plan.Delegates = append(cfg.Plan.Delegates, rdad.Delegation{Actor: "reader", WP: recoveryWP, Operations: []string{"view"}, Expires: cfg.Plan.Expires})
 			if observe {
-				// Keep a real dispatched job waiting for its local fixture result.
-				// The mailbox has no broker or external model attached.
-				cfg.CodexDirectory = filepath.Join(filepath.Dir(grantPath), "mailbox")
-				for _, dir := range []string{cfg.CodexDirectory, filepath.Join(cfg.CodexDirectory, "jobs"), filepath.Join(cfg.CodexDirectory, "results")} {
-					if err := os.Mkdir(dir, 0o700); err != nil {
-						t.Fatal(err)
-					}
-				}
-				wp.Capabilities = []string{"engine:codex", "worker:local-fixture"}
-				reg := codexRegistration{Protocol: 1, Worker: "local-fixture", Engine: "codex", OS: runtime.GOOS, Capabilities: []string{"isolated"}, Expires: cfg.Plan.Expires}
-				saveRecoveryJSON(t, filepath.Join(cfg.CodexDirectory, "worker.json"), reg)
+				browserBuildMailbox(t, &cfg, grantPath, true)
 			}
 		}
-		if observe && i == 2 {
+		if i == 2 || i == 4 {
 			wp.Capabilities = []string{"engine:uninstalled"}
 		}
+		if i == 3 {
+			browserBuildMailbox(t, &cfg, grantPath, false)
+			startBrowserBuildWorker(t, &cfg, grantPath)
+		}
+		if i == 2 || i == 3 {
+			outcome := "proposal"
+			if i == 3 {
+				outcome = "recheck"
+			}
+			recoveries[id] = startBrowserRecoveryAgent(t, &cfg, grantPath, id, outcome, observe)
+		}
+		states = append(states, filepath.Join(cfg.Directory, "controller", "phase.json"))
 		saveRecoveryJSON(t, grantPath, cfg)
 		catalog.Projects = append(catalog.Projects, projectSpec{projectName: projectName{ID: id, Name: name}, Config: grantPath})
 	}
@@ -140,10 +146,14 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 	if err := listener.Close(); err != nil {
 		t.Fatal(err)
 	}
-	entries := projectBrowserLogin(t, origin)
+	participantActor := "reviewer"
+	if observe {
+		participantActor = "owner"
+	}
+	entries := projectBrowserLogin(t, origin, participantActor)
 	app := NewServer(addr.Port)
 	stopped := make(chan error, 1)
-	go func() { stopped <- app.Start() }()
+	go func(s *Server) { stopped <- s.Start() }(app)
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -173,7 +183,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe})
+	fixture, err := json.Marshal(map[string]any{"origin": origin, "entries": entries, "width": width, "stateA": stateA, "observe": observe, "recoveryTargets": recoveries, "control": control})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +194,42 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 	cmd.Env = browserEnv
 	cmd.Stdin = bytes.NewReader(fixture)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	ticker := time.NewTicker(30 * time.Millisecond)
+	defer ticker.Stop()
+	restarts := 0
+waitBrowser:
+	for {
+		select {
+		case err = <-done:
+			break waitBrowser
+		case <-ticker.C:
+			marker := filepath.Join(control, fmt.Sprintf("restart-%d", restarts+1))
+			if _, statErr := os.Stat(marker); statErr != nil {
+				continue
+			}
+			shutdown, cancelShutdown := context.WithTimeout(context.Background(), 5*time.Second)
+			stopErr := app.Shutdown(shutdown)
+			cancelShutdown()
+			if stopErr != nil {
+				t.Fatal(stopErr)
+			}
+			if serveErr := <-stopped; serveErr != http.ErrServerClosed {
+				t.Fatal(serveErr)
+			}
+			app = NewServer(addr.Port)
+			go func(s *Server) { stopped <- s.Start() }(app)
+			restarts++
+			if err := os.WriteFile(marker+".done", []byte("reopened"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err != nil {
 		t.Fatalf("browser: %v", err)
 	}
 	if observe {
@@ -192,8 +237,9 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		t.Logf("同じプロファイルでの再表示 %s", origin)
 		timer := time.NewTimer(25 * time.Minute)
 		defer timer.Stop()
-		poll := time.NewTicker(3 * time.Second)
+		poll := time.NewTicker(time.Second)
 		defer poll.Stop()
+		seen := map[string]string{}
 		for {
 			select {
 			case <-timer.C:
@@ -201,17 +247,8 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 			case err := <-stopped:
 				t.Fatalf("observation server stopped: %v", err)
 			case <-poll.C:
-				data, err := os.ReadFile(decisionState)
-				var st rdad.State
-				if err != nil || json.Unmarshal(data, &st) != nil {
-					continue
-				}
-				for _, request := range st.Requests {
-					if d := request.Decision; d != nil {
-						t.Logf("観察用案件の保存済み判断 phase=%s wp=%s actor=%s action=%s at=%s candidate=%s manifest=%s", st.Phase, request.WP, d.Actor, d.Action, d.At.Format(time.RFC3339), request.Target.CandidateSHA, request.Target.ManifestSHA256)
-						poll.Stop()
-						break
-					}
+				for _, path := range states {
+					logBrowserObservation(t, path, seen)
 				}
 			}
 		}
@@ -220,7 +257,7 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 
 // The fixture replaces only the remote OAuth provider. ARUN handles its
 // normal state check, token exchange, identity lookup and signed session.
-func projectBrowserLogin(t *testing.T, origin string) map[string]string {
+func projectBrowserLogin(t *testing.T, origin, participantActor string) map[string]string {
 	t.Helper()
 	mux := http.NewServeMux()
 	provider := httptest.NewServer(mux)
@@ -249,7 +286,7 @@ func projectBrowserLogin(t *testing.T, origin string) map[string]string {
 		nonce := r.PathValue("nonce")
 		actor, ok := entries.LoadAndDelete(nonce)
 		if nonce == participant {
-			actor, ok = "reviewer", true
+			actor, ok = participantActor, true
 		}
 		if !ok {
 			t.Log("fixture entry rejected: HTTP 404")

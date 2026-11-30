@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
+import WorkRecovery from './WorkRecovery'
+import { recoveryReason, waitingForAgent } from './recoveryState'
+import type { RecoveryFields } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
 type ProjectChoice = { id: string; name: string }
 type DecisionLink = { wp: string; requestId: string; expires: string }
-type Project = ProjectChoice & {
+type Project = ProjectChoice & RecoveryFields & {
+  owner?: string
+  hasPendingRecovery?: boolean
+  proposalReviews?: string[]
   phase: string
   status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
   completed: number
@@ -31,7 +37,8 @@ function projectLink(id: string, requestId?: string) {
 function projectRoute(hash: string) {
   const [path, query] = hash.split('?')
   const match = /^#projects\/([^/]+)$/.exec(path)
-  return { id: match?.[1], request: new URLSearchParams(query).get('request') ?? undefined }
+  const params = new URLSearchParams(query)
+  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined }
 }
 
 function stage(project: Project, t: T) {
@@ -51,10 +58,13 @@ function nextStep(project: Project, login: string, t: T) {
     case 'not_started': return project.canStart
       ? t('Open this project to start its phase.', '案件を開いて Phase を開始してください。')
       : t('Waiting for ' + actor + ' to start the phase.', actor + ' が Phase を開始するのを待っています。')
-    case 'decision_required': return project.decisions.length
+    case 'decision_required':
+      if (!project.decisions.length && project.recoveryRequest?.status === 'proposal') return ''
+      return project.decisions.length
       ? t('Review the verified change and record your decision.', '検証された変更を確認し、判断を記録してください。')
       : t('Waiting for a decision from ' + actor + '.', actor + ' の判断を待っています。')
     case 'stopped': {
+      if (project.stopId || project.recoveryRequest) return ''
       const mine = actor.toLowerCase() === login.toLowerCase()
       const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
       if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこの案件の再開担当です。')
@@ -111,7 +121,11 @@ function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoi
   </form>
 }
 
-function ProjectCard({ project, login, t }: { project: Project; login: string; t: T }) {
+function ProjectCard({ project, login, onRefresh, t }: {
+  project: Project; login: string; onRefresh: (message: string) => void; t: T
+}) {
+  const next = nextStep(project, login, t)
+  const recoveryWP = project.currentWP || project.recoveryRequest?.wp
   return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h2 className="min-w-0 break-words text-lg font-semibold">
@@ -125,8 +139,16 @@ function ProjectCard({ project, login, t }: { project: Project; login: string; t
       {t('Visible work completed', '閲覧できる作業の完了数')} {project.completed} / {project.total}
       {project.currentWP && <> · {project.currentWP}</>}
     </p>}
-    <p className="text-sm">{nextStep(project, login, t)}</p>
-    {project.reason && <p className="break-words text-sm text-soft">{project.reason}</p>}
+    {next && <p className="text-sm">{next}</p>}
+    {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
+    {recoveryWP && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
+      wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', '案件オーナー')}
+      login={login} canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
+    {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
+      <a data-testid="project-proposal-review" className={primary} href={projectLink(project.id) + '?' + new URLSearchParams({ proposal: wp })}>
+        {t('Review plan change', '変更案を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+      </a>
+    </li>)}</ul>}
     {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
       <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
         {t('Review', '判断する')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
@@ -147,22 +169,30 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     setFailure(null)
     setRevision(value => value + 1)
   }
+  function afterAction(message: string) {
+    setNotice(message)
+    refresh()
+  }
   useEffect(() => {
     const controller = new AbortController()
     read<Index>('projects', { signal: controller.signal }).then(value => {
       if (!controller.signal.aborted) setIndex(value)
-    }).catch(err => { if (!controller.signal.aborted) setFailure(err) })
+    }).catch(err => {
+      if (!controller.signal.aborted) { setIndex(null); setFailure(err) }
+    })
     return () => controller.abort()
   }, [revision])
   useEffect(() => {
     if (!index) return
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
+    const polling = visible.some(project => project.hasPendingRecovery || waitingForAgent(project.recoveryRequest))
+      ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
     const deadlines = visible.flatMap(project => project.decisions.map(decision => Date.parse(decision.expires)))
     const next = Math.min(...deadlines.filter(time => time > now))
     const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
     if (!route.id) window.addEventListener('focus', refresh)
-    return () => { window.clearTimeout(timer); window.removeEventListener('focus', refresh) }
+    return () => { window.clearTimeout(polling); window.clearTimeout(timer); window.removeEventListener('focus', refresh) }
   }, [index, route.id])
 
   const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">
@@ -176,31 +206,35 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
     if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'この案件は閲覧できません。')}</p></>
+    const next = nextStep(project, login, t)
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <div>{back}</div>
       <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
-        <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && <> · {nextStep(project, login, t)}</>}</p>
+        <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>
       </div>
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} canStart={project.canStart}
-        projectName={project.name} owner={project.nextActor} myDecisions={project.decisions} onProjectRefresh={message => { setNotice(message); refresh() }} />
+      <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} proposalReviews={project.proposalReviews} canStart={project.canStart}
+        projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
     </section>
   }
   const count = projects.reduce((sum, project) => sum + project.decisions.length, 0)
+  const proposals = projects.reduce((sum, project) => sum + (project.proposalReviews?.length ?? 0), 0)
   return <section data-testid="project-list" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div><h1 className="text-2xl font-semibold">{t('Projects', '案件一覧')}</h1>
-        <p className="mt-2 text-soft">{t('Decisions you can make now', '自分の判断待ち')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
+        <p className="mt-2 text-soft">{t('Verified candidates awaiting your decision', '自分の判断待ち（検証済み候補）')} · <strong data-testid="my-decision-count" className="text-ink">{count}</strong>
           {projects.some(project => project.status === 'unavailable') && <> ({t('available projects only', '取得できた案件のみ')})</>}
         </p>
+        {proposals > 0 && <p className="text-soft">{t('Plan changes for you to review', '自分が確認する変更案')} · <strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong></p>}
       </div>
       <button type="button" className={button} onClick={refresh}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
+    {notice && <p role="status" className="text-sm">{notice}</p>}
     {projects.length === 0 && <p className={panel}>{index.candidates.length
       ? t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初の案件を登録してください。')
       : t('No projects are visible to you. Ask your project owner about access.', '閲覧できる案件はありません。案件オーナーに登録状況と閲覧権限を確認してください。')}</p>}
-    <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} t={t} />)}</div>
+    <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} onRefresh={afterAction} t={t} />)}</div>
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
   </section>
 }

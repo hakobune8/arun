@@ -86,7 +86,8 @@ var ErrVerifierPending = errors.New("waiting for independent verification")
 type Controller struct {
 	// ProjectID binds a registered project's HTTP and recovery controller to
 	// its durable phase. Single-grant installations leave this empty.
-	ProjectID string
+	ProjectID     string
+	RecoveryAgent RecoveryAgent
 	// ReadVerification inspects a previous operation without starting one.
 	ReadVerification       VerifyFunc
 	IndependentVerifierKey string
@@ -453,6 +454,10 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			for i := range c.plan.Packages {
 				wp := &c.plan.Packages[i]
 				w := st.Work[wp.ID]
+				// A startup pump must preserve a committed recovery until its result is applied.
+				if c.waitingForRecovery(st, wp, w) {
+					continue
+				}
 				if w.BlockedKind == "preflight" && c.preflight(wp, w, len(w.Attempts), w.NextOperation) == "" {
 					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true

@@ -42,6 +42,12 @@ func planHash(plan *Plan) (string, error) {
 	return fingerprint(p)
 }
 
+// MatchesDigest reports whether the grant still binds the approved execution inputs.
+func (p *Plan) MatchesDigest(digest string) bool {
+	hash, err := planHash(p)
+	return err == nil && hash == digest
+}
+
 func validatePlan(p *Plan) error {
 	if !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Phase) ||
 		!identifier.MatchString(p.Version) || p.Owner == "" || p.Expires.IsZero() || p.Budget < 0 ||
@@ -135,6 +141,9 @@ func (c *Controller) snapshot() (*State, error) {
 		work := st.Work[wp.ID]
 		if work == nil || work.ID != wp.ID {
 			return nil, fmt.Errorf("inconsistent RDAD package %s", wp.ID)
+		}
+		if r := work.RecoveryRequest; r != nil && !validStoredRecovery(&st, work, r) {
+			return nil, fmt.Errorf("%w: inconsistent recovery record for %s", ErrConflict, wp.ID)
 		}
 		// Earlier phases did not save a kind for a worker-capability refusal.
 		// Only restore pre-dispatch holds; an in-flight execution needs reconciliation.

@@ -119,6 +119,9 @@ func (c *Controller) observeWorkers(ctx context.Context, st *State, mayDispatch 
 			absent := errors.Is(err, ErrWorkerAbsent)
 			canDispatch := mayDispatch && c.authority("build", "verify") == ""
 			if absent {
+				if c.waitingForRecovery(st, wp, w) {
+					continue
+				}
 				// Missing evidence is not evidence that an acknowledged candidate
 				// never ran. Preserve that reservation until its meter reports.
 				if a.Terminated || a.CandidateSHA != "" || a.ReportedSHA != "" {

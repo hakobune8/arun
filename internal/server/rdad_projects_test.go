@@ -190,3 +190,48 @@ func TestRDADProjectDecisionSummary(t *testing.T) {
 	req.Expires = now.Add(-time.Second)
 	check("Decision permission expired or was revoked")
 }
+
+func TestProjectSummarySurfacesAllCurrentOwnerProposals(t *testing.T) {
+	now := time.Now()
+	plan := rdad.Plan{Owner: "owner", Expires: now.Add(time.Hour)}
+	state := &rdad.State{Work: map[string]*rdad.Work{}}
+	add := func(wp, stop, requestStop, status string) {
+		plan.Packages = append(plan.Packages, rdad.Package{ID: wp})
+		state.Work[wp] = &rdad.Work{
+			ID: wp, State: "blocked", StopID: stop,
+			RecoveryRequest: &rdad.RecoveryRequest{
+				RecoveryJob: rdad.RecoveryJob{WP: wp, StopID: requestStop, RequestedAt: now}, Status: status,
+			},
+		}
+	}
+	add("W1", "s1", "s1", "proposal")
+	add("W2", "s2", "s2", "proposal")
+	add("W3", "s3", "previous", "proposal")
+	add("W4", "s4", "s4", "received")
+	summary := func(login string) projectProgress {
+		var row projectProgress
+		row.summarize(state, &plan, &authUser{Login: login, ExpiresAt: plan.Expires})
+		return row
+	}
+	owner := summary("Owner")
+	if strings.Join(owner.ProposalReviews, ",") != "W1,W2" || !owner.HasPendingRecovery || len(owner.Decisions) != 0 || owner.Status != "decision_required" || owner.CurrentWP != "W1" || owner.RecoveryRequest.WP != "W1" {
+		t.Fatalf("owner summary: %+v", owner)
+	}
+	reader := summary("reader")
+	if len(reader.ProposalReviews) != 0 || len(reader.Decisions) != 0 {
+		t.Fatalf("reader actions: %+v", reader)
+	}
+	plan.Revoked = true
+	if revoked := summary("owner"); len(revoked.ProposalReviews) != 0 {
+		t.Fatalf("revoked actions: %+v", revoked)
+	}
+	for _, w := range state.Work {
+		w.State = "accepted"
+		w.RecoveryRequest = nil
+	}
+	state.Work["W2"].RecoveryRequest = &rdad.RecoveryRequest{RecoveryJob: rdad.RecoveryJob{WP: "W2", RequestedAt: now}, Status: "resumed"}
+	done := summary("owner")
+	if done.Status != "complete" || done.HasPendingRecovery || done.RecoveryRequest == nil || done.RecoveryRequest.WP != "W2" {
+		t.Fatalf("completed project history: %+v", done)
+	}
+}

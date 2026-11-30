@@ -121,7 +121,9 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 		// or a human return. A bounded-iteration hold is never eligible here.
 		w := st.Work[spec.ID]
 		n := nextRevision(w)
-		if c.Proposals != nil && n < len(spec.Attempts) && len(spec.Attempts[n].ProposalPaths) != 0 {
+		// Recovery can defer another build. Independent evidence for the
+		// existing candidate must still wake its originally authorized check.
+		if !c.waitingForRecovery(st, spec, w) && c.Proposals != nil && n < len(spec.Attempts) && len(spec.Attempts[n].ProposalPaths) != 0 {
 			op := ""
 			switch w.State {
 			case "failed":

@@ -23,6 +23,7 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
+	RecoveryAgent       *recoveryAgentConfig                  `json:"recoveryAgent,omitempty"`
 	WorkerLifecycle     map[string]*codexbridge.LifecycleTool `json:"workerLifecycle,omitempty"`
 	IndependentVerifier *verifylink.Config                    `json:"independentVerifier,omitempty"`
 	NativeDirectory     string                                `json:"nativeDirectory,omitempty"`
@@ -77,6 +78,9 @@ func readRDADConfig(path string) (rdadConfig, error) {
 	}
 	if config.Plan.Owner == "" || strings.TrimSpace(config.Plan.Owner) != config.Plan.Owner {
 		return config, errors.New("RDAD grant requires an owner")
+	}
+	if a := config.RecoveryAgent; a != nil && (!projectIDPattern.MatchString(a.ID) || !isWorkerDigest(a.PublicKey)) {
+		return config, errors.New("recovery agent requires an ID and a hex Ed25519 public key")
 	}
 	for _, target := range []*string{&config.Repository, &config.Directory} {
 		*target, err = rdadRealPath(*target)

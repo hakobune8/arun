@@ -75,7 +75,11 @@ func overlappingRoots(left, right []string) bool {
 }
 
 func decodeProjectFile(path string, v any) error {
-	data, err := readWorkerRecord(path, 8<<20)
+	return decodeProtectedRecord(path, 8<<20, v)
+}
+
+func decodeProtectedRecord(path string, limit int64, v any) error {
+	data, err := readWorkerRecord(path, limit)
 	if err != nil {
 		return err
 	}

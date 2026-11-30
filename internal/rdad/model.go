@@ -70,10 +70,15 @@ type RecoveryAssignment struct {
 }
 
 type Work struct {
-	Recovery        *RecoveryAssignment     `json:"recovery,omitempty"`
-	IterationOffset int                     `json:"iterationOffset,omitempty"`
-	BlockedKind     string                  `json:"blockedKind,omitempty"`
-	Publications    map[string]*Publication `json:"publications,omitempty"`
+	// StopID and CanRequestRecovery are derived for the current viewer.
+	StopID             string                  `json:"stopId,omitempty"`
+	CanRequestRecovery bool                    `json:"canRequestRecovery,omitempty"`
+	RecoveryHistory    []RecoveryRequest       `json:"recoveryHistory,omitempty"`
+	RecoveryRequest    *RecoveryRequest        `json:"recoveryRequest,omitempty"`
+	Recovery           *RecoveryAssignment     `json:"recovery,omitempty"`
+	IterationOffset    int                     `json:"iterationOffset,omitempty"`
+	BlockedKind        string                  `json:"blockedKind,omitempty"`
+	Publications       map[string]*Publication `json:"publications,omitempty"`
 	// ContractIndex survives candidate changes. Zero denotes the original contract.
 	ContractIndex *int      `json:"contractIndex,omitempty"`
 	ID            string    `json:"id"`

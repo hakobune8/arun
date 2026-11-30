@@ -345,6 +345,8 @@ func (c *Controller) projected(st *State, p *Plan, actor string, now time.Time) 
 			continue
 		}
 		work := *st.Work[wp.ID]
+		work.StopID = recoveryStopID(st, &work, wp, p, now)
+		work.CanRequestRecovery = work.StopID != "" && strings.EqualFold(actor, p.Owner) && !p.Revoked && now.Before(p.Expires)
 		work.Publications = publicationView(work.Publications, p.Owner)
 		if work.State == "blocked" {
 			work.Recovery = &RecoveryAssignment{Owner: p.Owner, TargetOS: currentContract(wp, &work).TargetOS}
