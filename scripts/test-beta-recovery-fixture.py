@@ -188,7 +188,7 @@ def seed():
         put(path, grant)
     port = h.free_port()
     origin = f'http://127.0.0.1:{port}'
-    report = {'startedAt': now(), 'approvedVerifier': approved, 'alternateVerifier': other, 'projects': {}}
+    report = {'startedAt': now(), 'approvedVerifier': approved, 'alternateVerifier': other, 'projects': {}, 'overviews': {}}
     with http.server.ThreadingHTTPServer(('127.0.0.1', 0), Provider) as fixture:
         fixture.callback = origin + '/auth/callback'
         threading.Thread(target=fixture.serve_forever, daemon=True).start()
@@ -226,7 +226,12 @@ def seed():
                     insist((a['id'],a['candidateSHA']) == (previous['execution'],previous['candidate']) and
                            len(state['requests']) == 1, 'trusted retry duplicated or replaced the pending work')
                 snapshot = owner(f'{INDEX}/{project}/state')
+                overview = owner(f'{INDEX}/{project}/overview')
+                insist(overview['owner'] == 'owner' and overview['planVersion'] == snapshot['planVersion'] and
+                       all(overview['budget'][key] == snapshot['ledger'][key]
+                           for key in ('spent', 'reserved', 'remaining')), 'overview differs from state')
                 report['projects'][project] = snapshot
+                report['overviews'][project] = overview
                 insist(snapshot['ledger']['reserved'] == 0 and snapshot['ledger']['spent'] == 1, 'ledger drift')
             report['ownerList'] = owner(INDEX)
             report['reviewerList'] = reviewer(INDEX)
