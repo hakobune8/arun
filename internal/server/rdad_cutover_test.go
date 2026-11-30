@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -56,13 +57,23 @@ func snapshotLegacyHome(t *testing.T, root string) map[string]legacyEntry {
 		if err != nil {
 			return err
 		}
-		st, err := entry.Info()
+		if entry.Type()&fs.ModeSymlink != 0 {
+			t.Fatalf("unexpected symlink in legacy fixture: %s", path)
+		}
+		// On Windows, directory enumeration can return cached timestamps.
+		// Read the metadata and contents from the entry's own handle.
+		f, err := os.Open(path)
 		if err != nil {
 			return err
 		}
-		value := legacyEntry{mode: st.Mode(), modified: st.ModTime()}
-		if !entry.IsDir() {
-			data, err := os.ReadFile(path)
+		defer f.Close()
+		st, err := f.Stat()
+		if err != nil {
+			return err
+		}
+		value := legacyEntry{mode: st.Mode(), modified: st.ModTime().UTC()}
+		if !st.IsDir() {
+			data, err := io.ReadAll(f)
 			if err != nil {
 				return err
 			}
