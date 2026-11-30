@@ -67,7 +67,7 @@ function currentPlan(project: Project) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
-  if (project.remoteHistoryOnly) return t('Open the repository details to check its link and source issues.', 'リポジトリの詳細で、紐付けと着手元の Issue を確認してください。')
+  if (project.remoteHistoryOnly) return t('See source issues in the repository.', '着手元の Issue はリポジトリで確認できます。')
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
@@ -76,20 +76,19 @@ function nextStep(project: Project, login: string, t: T) {
   switch (project.status) {
     case 'not_started': return project.canStart
       ? t('Open this project to start its phase.', 'プロジェクトを開いて Phase を開始してください。')
-      : t('Waiting for ' + actor + ' to start the phase.', actor + ' が Phase を開始するのを待っています。')
+      : t(actor + ' starts the phase.', actor + ' が Phase を開始します。')
     case 'decision_required':
       if (project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length) return ''
       return t(actor + ' will decide.', actor + ' が判断します。')
     case 'stopped': {
       if (project.stopId || (project.recoveryRequest && !project.planRevision?.approvedAt)) return ''
       const mine = actor.toLowerCase() === login.toLowerCase()
-      const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
-      if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこのプロジェクトの再開担当です。')
-        : t(' You (' + login + ') can wait for the owner.', 'あなた（' + login + '）はオーナーの対応を待ってください。'))
+      const recovery = stoppedWorkGuidance(project.reason ?? '', mine ? t('you', 'あなた') : actor, t)
+      if (recovery) return recovery
       return mine ? t('Review the stop reason and recovery instructions.', '停止理由と再開条件を確認してください。')
-        : t('Waiting for ' + actor + ' to review the stop reason.', actor + ' が停止理由を確認するのを待っています。')
+        : t(actor + ' will review the stop reason.', actor + ' が停止理由を確認します。')
     }
-    case 'in_progress': return t('ARUN is working. No action needed.', 'ARUN が作業中です。対応は不要です。')
+    case 'in_progress': return t('ARUN is working.', 'ARUN が作業中です。')
     case 'complete': return ''
     case 'unavailable': return t('Refresh to check again. Contact your operator if this continues.', '再取得してください。取得できない場合は運用担当者に連絡してください。')
   }
@@ -98,14 +97,12 @@ function nextStep(project: Project, login: string, t: T) {
 function stoppedWorkGuidance(reason: string, owner: string, t: T) {
   const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
   if (engine && engine !== 'native' && engine !== 'codex') {
-    return t('This server cannot run the planned engine “' + engine + '”. Work can start under a revised plan once ' + owner +
-      ' approves an available execution engine.',
-      '計画が指定する「' + engine + '」をこのサーバーでは実行できません。利用できる実行環境を指定した計画を ' +
-      owner + ' が承認すると、その計画で作業を開始できます。')
+    return t('Engine “' + engine + '” is unavailable. Restart requires ' + owner + ' to approve a plan with an available engine.',
+      '「' + engine + '」は利用できません。' + owner + 'が別の実行環境を使う計画を承認すると再開できます。')
   }
   if (engine || /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(reason)) {
-    return t('The execution environment must meet the approved requirements. ' + owner + ' can recheck dispatch once it is ready.',
-      '計画の指定を満たす実行環境が必要です。環境が整った後、' + owner + ' が実行担当に依頼できるか再確認できます。')
+    return t('Once a compatible environment is ready, ' + owner + ' can check whether work can restart.',
+      '計画に合う環境が整ったら、' + owner + 'が再開できるか確認します。')
   }
   return ''
 }
@@ -127,7 +124,7 @@ function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoi
     } catch (err) { setError(err) }
     finally { setBusy(false) }
   }}>
-    <label className="grid min-w-0 flex-1 gap-1 text-sm text-soft">{t('Available repository and plan', '登録できるリポジトリと計画')}
+    <label className="grid min-w-0 flex-1 gap-1 text-sm text-soft">{t('Repository and plan', 'リポジトリと計画')}
       <select data-testid="project-choice" className="min-h-10 w-full rounded-os border border-line bg-void px-2 text-ink"
         value={choice.id} onChange={event => setSelected(event.target.value)} disabled={busy}>
         {candidates.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}
@@ -169,7 +166,7 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     </div>
     {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
       <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
-        {t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {plan.wp}
+        {t('Review restart plan', '再開計画を確認')} · {plan.wp}
       </a></li>)}</ul>}
     {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
       <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
@@ -189,7 +186,7 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
       </a></li>)}</ul>}
     {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
       <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
-        {t('Read the revised plan draft', '改訂案の本文を確認')} · {wp}
+        {t('Read draft', '改訂案を読む')} · {wp}
       </a></li>)}</ul>}
     {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
       <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
@@ -263,7 +260,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     const focused = !!(route.execution || route.proposal)
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
-        {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('View project work', 'プロジェクトの作業を表示')}</a>}
+        {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('Project work', '作業一覧')}</a>}
       </nav>
       {!focused && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
@@ -271,7 +268,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
       </div>}
       {!focused && !!project.planApprovals?.length && <div className="flex flex-wrap gap-2">{project.planApprovals.map(item =>
         <a key={item.wp} data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'}
-          href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review the plan and resumption approval', '改訂計画を確認して再開を判断')} · {item.wp}</a>
+          href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review restart plan', '再開計画を確認')} · {item.wp}</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
       {!focused && !route.request && <RemoteProjects {...remotes} legacyId={project.id} />}
@@ -297,7 +294,6 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
       <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初のプロジェクトを登録してください。')}</p>}
     <RemoteProjects {...remotes} renderWorkCards={sources => projects.map(project =>
       <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login} onRefresh={afterAction} t={t} />
     )} />

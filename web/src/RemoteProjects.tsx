@@ -29,7 +29,7 @@ function remoteLink(p: RemoteProject) {
 
 function errorText(err: unknown, t: T) {
   if (err instanceof ApiError && err.status !== 401) {
-    return err.message || t('Refresh the project and check your permissions.', 'プロジェクトを再読み込みし、権限を確認してください。')
+    return err.message || t('Refresh and check your permissions.', '更新して権限を確認してください。')
   }
   return explain(err, t)
 }
@@ -38,10 +38,10 @@ function post<T = unknown>(path: string, body: object) {
   return read<T>(base + '/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 }
 
-function statusOf(p: RemoteProject, t: T) {
+function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
+  if (!canRead) return t('Read access unavailable', '読取不可')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
-  if (p.holdReason) return p.holdReason
   if (p.goals?.length) return t('Issue registered', 'Issue 登録済み')
   return t('No source issue yet', '着手元は未設定')
 }
@@ -61,7 +61,7 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
     {lastIssue && !pending && <p className={'text-sm ' + wrap}>
       #{lastIssue.number} {lastIssue.title}
     </p>}
-    {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub access.', '運用担当者に GitHub の権限確認を依頼してください。')}</p>}
+    {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>}
     {canRead && !pending && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}
     {canRead && !unlinked && (pending || !lastIssue) && <a className={button} href={link}>
       {pending ? t('Check creation result', '起票結果を照合') : t('Choose a source issue', '着手元の Issue を指定')}
@@ -118,29 +118,30 @@ function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy:
         {choices.map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
       </select>
     </label>
-    <p className="text-sm text-soft">{repo.canCreate ? t('Issues: read and create', 'Issue の読取・起票が可能') : t('Issues: read only', 'Issue は読取のみ')}</p>
-    {legacyChoices.length > 0 && <label className="text-sm">{t('ARUN project to link', '紐付ける ARUN のプロジェクト')}
+    <p className="text-sm text-soft">{repo.canCreate ? t('Can read and create issues', 'Issue は読取・起票可') : t('Issues: read only', 'Issue は読取のみ')}</p>
+    {legacyChoices.length > 0 && <label className="text-sm">{t('ARUN project', 'ARUN のプロジェクト')}
       <select className={input} value={legacyTarget?.id ?? ''} disabled={busy || confirmed} onChange={e => setLegacyId(e.target.value)}>
         <option value="">{t('New project', '新しいプロジェクト')}</option>
         {legacyChoices.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
       </select>
     </label>}</>}
     {confirmed && <p className={wrap}>{legacyTarget
-      ? t('Link ' + legacyTarget.name + ' to ' + repo.fullName + ' and keep its previous work history?', '既存のプロジェクト「' + legacyTarget.name + '」の履歴を保持して ' + repo.fullName + ' に紐付けますか。')
-      : t('Register ' + repo.fullName + ' as an ARUN project?', repo.fullName + ' を ARUN のプロジェクトとして登録しますか。')}</p>}
-    <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy}>{confirmed ? t('Confirm link', '紐付けを確定') : t('Review link', '紐付け先を確認')}</button>
+      ? t('Link ' + legacyTarget.name + ' to ' + repo.fullName + '? Its history will be kept.', '「' + legacyTarget.name + '」を ' + repo.fullName + ' に紐付けます。履歴は残ります。')
+      : t('Register ' + repo.fullName + ' as a new project?', repo.fullName + ' を新しいプロジェクトとして登録します。')}</p>}
+    <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy}>{confirmed ? t('Link repository', '紐付ける') : t('Review link', '紐付け先を確認')}</button>
       {confirmed && <button className={button} type="button" disabled={busy} onClick={() => setReview(false)}>{t('Edit', '選び直す')}</button>}</div>
     {error && <p role="alert" className={wrap}>{error}</p>}
   </form></details>
 }
 
 function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  if (canRead && project.state === 'active' && !project.goals?.length) return null
   return <section className={panel}>
     <h2 className="font-semibold">{t('Saved source issues', '着手元の Issue')}</h2>
-    {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to confirm GitHub read access to view this issue.', 'Issue を表示するには、運用担当者に GitHub の読取権限を確認してください。')}</p>
+    {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
-      <p className={'my-2 whitespace-pre-wrap text-sm ' + wrap}>{issue.body?.replace(/\s*<!-- arun:issue-operation=[A-Za-z0-9][A-Za-z0-9._-]{0,127} -->\s*$/, '') || t('No issue description.', 'Issue 本文はありません。')}</p>
+      <p className={'my-2 whitespace-pre-wrap text-sm ' + wrap}>{issue.body?.replace(/\s*<!-- arun:issue-operation=[A-Za-z0-9][A-Za-z0-9._-]{0,127} -->\s*$/, '') || t('No description', '本文なし')}</p>
       <a className={'text-xs text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{issue.url.replace('https://github.com/', '').replace('/issues/' + issue.number, '#' + issue.number)}</a>
       <details className={'mt-2 text-xs text-soft ' + wrap}><summary className="cursor-pointer">{t('Snapshot details', '取得記録')}</summary>
         <dl className="mt-1 grid gap-1">
@@ -148,8 +149,8 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
           <div><dt className="inline">SHA-256 · </dt><dd className="inline font-mono">{issue.snapshotSHA256}</dd></div>
         </dl>
       </details>
-    </details>) : <p className="text-sm text-soft">{t('No source issue has been recorded.', '着手元の Issue はまだ記録されていません。')}</p>}
-    {canRead && !!project.goals?.length && <p className="text-sm text-soft">{t('Starting work requires approval.', '作業開始には承認が必要です。')}</p>}
+    </details>) : <p className="text-sm text-soft">{t('No saved issues', '記録なし')}</p>}
+    {canRead && project.state === 'active' && !!project.goals?.length && <p className="text-sm text-soft">{t('Starting work requires approval.', '作業開始には承認が必要です。')}</p>}
   </section>
 }
 
@@ -191,12 +192,14 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
         setMode('create'); setReview(false)
-        setMessage(t('The original request was not sent to GitHub and has been cancelled. Review the details again to create an issue.',
-          '元の起票操作は GitHub に送信されず、取り消されました。起票する場合は内容をもう一度確認してください。'))
+        setMessage(t('GitHub never received the request. To create the issue, review it again.',
+          'GitHub への送信はありませんでした。起票するには、内容をもう一度確認してください。'))
         return
       }
       if (action === 'read') { setIssue(''); readOperation.current = { input: '', id: '' } }
-      if (action === 'create') { setReview(false); setTitle(''); setBody('') }
+      if (action === 'create' || (action === 'reconcile' && localId === id && result.status !== 'pending')) {
+        setReview(false); setTitle(''); setBody('')
+      }
       if (result.status !== 'pending') setMessage(t('Source issue saved.', '着手元を記録しました。'))
     } catch (err) {
       if (action === 'create' && err instanceof ApiError && [400,401,403,404,422,507].includes(err.status)) remember('')
@@ -204,35 +207,37 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     } finally { changed(); setBusy(false); creating.current = false }
   }
   const activeMode = repo?.canCreate ? mode : 'read'
+  const confirming = activeMode === 'create' && review
+  if (!repo && !pendingId) return null
   return <section className={panel}>
-    <h2 className="font-semibold">{t('Start with a GitHub issue', 'Issue から着手する')}</h2>
+    <h2 className="font-semibold">{pendingId ? t('Pending issue', '起票結果未確認') : confirming ? t('Review issue', '起票内容の確認') : t('Add a source issue', '着手元の Issue を追加')}</h2>
     {pendingId ? <div className="grid gap-2">
-      <p className={wrap}>{t('Checking whether GitHub created the issue', 'Issue の作成結果を確認中')}{p.pending?.title && ' · ' + p.pending.title}</p>
-      <p className="text-sm text-soft">{t('If the result is unclear, give your operator the operation ID.', '照合できない場合は、運用担当者に操作 ID を伝えてください。')}</p>
-      <details className="text-xs text-soft"><summary className="cursor-pointer">{t('Operation ID', '操作 ID')}</summary><code className={wrap}>{pendingId}</code></details>
+      {p.pending?.title && <p className={wrap}>{p.pending.title}</p>}
+      <details className="text-xs text-soft"><summary className="cursor-pointer">{t('Operation ID', '操作 ID')}</summary>
+        <p>{t('If the check fails, give this ID to your operator.', '照合できない場合は、この ID を運用担当者に伝えてください。')}</p><code className={wrap}>{pendingId}</code></details>
       <button className={primary} disabled={busy || !repo} onClick={() => void submit('reconcile')}>{t('Check creation result', '起票結果を照合')}</button>
-      {!repo && <p className="text-sm text-soft">{t('Ask the operator to restore repository access before checking.', '運用担当者にリポジトリへのアクセス権を確認し、復旧後に照合してください。')}</p>}
-    </div> : !repo ? <p className="text-sm text-soft">{t('Ask the operator to check access to this repository.', '運用担当者に、このリポジトリへのアクセス権を確認してください。')}</p> : <form className="grid min-w-0 gap-3" onSubmit={e => {
+      {!repo && <p className="text-sm text-soft">{t('Check again once read access is restored.', '読取権限の復旧後に照合できます。')}</p>}
+    </div> : repo && <form className="grid min-w-0 gap-3" onSubmit={e => {
       e.preventDefault()
       if (busy) return
       if (activeMode === 'create' && !review) { setReview(true); setError(''); setMessage(''); return }
       void submit(activeMode)
     }}>
-      <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-sm" disabled={busy || review}>
+      {!confirming && <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-sm" disabled={busy}>
         <legend className="sr-only">{t('Issue source', 'Issue の指定方法')}</legend>
-        <label><input name="issue-mode" type="radio" checked={activeMode === 'read'} onChange={() => { setMode('read'); setError('') }} /> {t('Use an existing issue', '既存 Issue を指定')}</label>
-        <label><input name="issue-mode" type="radio" disabled={!repo.canCreate} checked={activeMode === 'create'} onChange={() => { setMode('create'); setError('') }} /> {t('Create an issue', '新規 Issue を起票')}</label>
-      </fieldset>
+        <label><input name="issue-mode" type="radio" checked={activeMode === 'read'} onChange={() => { setMode('read'); setError('') }} /> {t('Existing issue', '既存の Issue')}</label>
+        <label><input name="issue-mode" type="radio" disabled={!repo.canCreate} checked={activeMode === 'create'} onChange={() => { setMode('create'); setError('') }} /> {t('New issue', '新規起票')}</label>
+      </fieldset>}
       {!repo.canCreate && <p className="text-sm text-soft">{t('Read-only access', '読取専用')}</p>}
-      {activeMode === 'read' ? <label className="text-sm">{t('Issue number or GitHub URL', 'Issue 番号または GitHub の URL')}
+      {activeMode === 'read' ? <label className="text-sm">{t('Issue number or URL', 'Issue 番号または URL')}
         <input className={input} required value={issue} disabled={busy} onChange={e => setIssue(e.target.value)} /></label>
-        : review ? <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}><h3 className="font-semibold">{t('Review the issue to publish', 'GitHub に作成する内容を確認')}</h3>
-          <p>{p.fullName}</p><p className="font-medium">{title.trim()}</p><p className="whitespace-pre-wrap text-sm">{body || t('No description', '本文なし')}</p>
-        </div> : <><label className="text-sm">{t('Issue title', 'Issue のタイトル')}<input className={input} required value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
-          <label className="text-sm">{t('Issue description', 'Issue の本文')}<textarea className={input} rows={4} value={body} disabled={busy} onChange={e => setBody(e.target.value)} /></label></>}
+        : confirming ? <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}>
+          <p className="text-sm text-soft">{t('Repository', '起票先')} · {p.fullName}</p><h3 className="font-semibold">{title.trim()}</h3><p className="whitespace-pre-wrap text-sm">{body || t('No description', '本文なし')}</p>
+        </div> : <><label className="text-sm">{t('Title', 'タイトル')}<input className={input} required value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
+          <label className="text-sm">{t('Description', '本文')}<textarea className={input} rows={4} value={body} disabled={busy} onChange={e => setBody(e.target.value)} /></label></>}
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !issue.trim() : !title.trim())}>
-          {activeMode === 'read' ? t('Use this source issue', 'この Issue を着手元にする') : review ? t('Create this issue on GitHub', 'この内容で GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
-        {review && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
+          {activeMode === 'read' ? t('Save source issue', '着手元に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
+        {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
       </div>
     </form>}
     {message && <p role="status" className="text-sm">{message}</p>}
@@ -245,16 +250,16 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const operation = useRef('')
-  const blocked = p.holdReason || (p.pending && t('Check the pending issue creation first.', '先に起票結果を照合してください。'))
-  return <section className={panel}><h2 className="font-semibold">{t('Repository link', 'リポジトリとの紐付け')}</h2>
+  const blocked = p.holdReason || (p.pending && t('Check the issue creation result first.', '先に起票結果を照合してください。'))
+  return <section className={panel} aria-label={t('Repository link', 'リポジトリとの紐付け')}>
     {blocked ? <p className={wrap}>{t('Unlink on hold', '解除を保留')} · {blocked}</p> : review
-      ? <><p className={wrap}>{t('Unlink ' + p.fullName + ' from ARUN? Its GitHub issues and this generation’s history will be preserved.', p.fullName + ' と ARUN の紐付けを解除しますか。GitHub の Issue とこの世代の履歴は保持されます。')}</p>
+      ? <><p className={wrap}>{t('Unlink ' + p.fullName + ' (generation ' + p.generation + ')? GitHub issues and ARUN history are kept.', p.fullName + '（世代 ' + p.generation + '）の紐付けを解除しますか。GitHub の Issue と ARUN の履歴は残ります。')}</p>
         <div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={async () => {
           setBusy(true); setError('')
           try { await post('unlink', {projectId: p.id, generation: p.generation, operationId: operation.current}); setReview(false) }
           catch (err) { setError(errorText(err, t)) }
           finally { changed(); setBusy(false) }
-        }}>{t('Confirm unlink', '解除を確定')}</button><button className={button} disabled={busy} onClick={() => setReview(false)}>{t('Keep link', '紐付けを維持')}</button></div></>
+        }}>{t('Confirm unlink', '解除を確定')}</button><button className={button} disabled={busy} onClick={() => setReview(false)}>{t('Cancel', 'キャンセル')}</button></div></>
       : <button className={button} onClick={() => { operation.current = crypto.randomUUID(); setReview(true) }}>{t('Unlink repository', '紐付けを解除')}</button>}
     {error && <p role="alert">{error}</p>}
   </section>
@@ -308,24 +313,25 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   if (!index) return detail ? <p role="status">{t('Loading project…', 'プロジェクトを読み込み中…')}</p> : overview()
   if (legacyId) {
     const linked = index.projects.filter(p => p.legacyProjectId === legacyId)
-    return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Project source on GitHub', 'プロジェクトの着手元')}</h2>
-      {linked.map(p => <a className={'text-cyan-os underline ' + wrap} key={remoteLink(p)} href={remoteLink(p)}>{p.fullName} · {t('Generation', '世代')} {p.generation} · {statusOf(p,t)}</a>)}</div> : null
+    return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Linked repositories', '紐付け先')}</h2>
+      {linked.map(p => <a className={'text-cyan-os underline ' + wrap} key={remoteLink(p)} href={remoteLink(p)}>{p.fullName} · {t('Generation', '世代')} {p.generation} · {statusOf(p,readableRepos.has(p.repositoryId),t)}</a>)}</div> : null
   }
   if (detail) {
     const p = index.projects.find(project => remoteLink(project) === hash)
-    if (!p) return <>{back}<p role="alert">{t('This project generation is unavailable.', 'この世代のプロジェクトは閲覧できません。')}</p></>
+    if (!p) return <>{back}<p role="alert">{t('This generation is unavailable.', 'この世代は閲覧できません。')}</p></>
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
+    const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
-      <header className={wrap}><h1 className="text-2xl font-semibold">{p.fullName}</h1><p className="mt-1 text-sm text-soft">{t('Generation', '紐付け世代')} {p.generation} · {statusOf(p,t)}</p></header>
-      {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Open the linked project’s work and decisions', '紐付けたプロジェクトの作業と判断履歴を開く')}</a>}
+      <header className={wrap}><h1 className="text-2xl font-semibold">{p.fullName}</h1><p className="mt-1 text-sm text-soft">{t('Generation', '紐付け世代')} {p.generation}{(!p.pending || p.state === 'unlinked') && ' · ' + statusOf(p,!!repo,t)}</p></header>
+      {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{(linkedProject ? linkedProject.name + ' · ' : '') + t('Work and decisions', '作業と判断履歴')}</a>}
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
       {p.state === 'active' && <Unlink p={p} changed={reload} t={t} />}
-      {p.state === 'unlinked' && repo?.canLink && <a className={primary} href="#projects">{t('Return to all projects to link a new generation', '一覧から新しい世代で再登録する')}</a>}
+      {p.state === 'unlinked' && repo?.canLink && <a className={primary} href="#projects">{t('Relink from the project list', '一覧から新しい世代で登録')}</a>}
     </section>
   }
   if (!index.projects.length && !index.repositories.length) return overview(emptyLocal
-    ? <p className={panel}>{t('No projects or repositories are available to you. Ask your operator to check your project permissions and GitHub App access.', '閲覧できるプロジェクトと登録できるリポジトリがありません。運用担当者にプロジェクトの権限と GitHub App の設定を確認してください。')}</p>
+    ? <p className={panel}>{t('No projects or repositories available. Ask your operator to check project permissions and GitHub App access.', '利用できるプロジェクト・リポジトリがありません。権限と GitHub App の設定を運用担当者に確認してください。')}</p>
     : null)
   const history = index.projects.filter(p => p.state === 'unlinked').sort((a, b) => b.generation - a.generation)
   return overview(<>

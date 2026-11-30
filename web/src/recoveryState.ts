@@ -115,6 +115,8 @@ export function recoveryReason(reason: string, t: T) {
       return t('The artifact could not be matched to its signed verification record.', '成果物と署名付きの検証記録を照合できません。')
     case 'No authorized registered Native environment matches this draft':
       return t(reason, 'このプロジェクト・WP・下書きに許可された登録済み Native 環境を特定できません。')
+    case 'registered worker registration unavailable':
+      return t('The execution environment registration could not be read.', '実行環境の登録情報を読み取れません。')
     case 'The authorized Native worker is unavailable':
       return t(reason, '許可された Native ワーカーを利用できません。')
     case 'The original pre-execution stop is no longer current':
@@ -169,6 +171,11 @@ export function recoveryReason(reason: string, t: T) {
     case 'Decision target is no longer current':
       return t(reason, '判断対象が変更されています。')
     default: {
+      const worker = /^waiting for (.+) worker result$/.exec(reason)?.[1]
+      if (worker) {
+        const name = worker === 'codex' ? 'Codex' : worker === 'native' ? 'Native' : worker
+        return t('Waiting for the ' + name + ' worker result.', name + ' の実行結果を待っています。')
+      }
       const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
       return engine ? t(reason, '計画が指定する実行環境「' + engine + '」を利用できません。') : reason
     }

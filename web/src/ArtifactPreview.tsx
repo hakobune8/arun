@@ -26,7 +26,7 @@ export default function ArtifactPreview({ api, request, manifest, artifact, t }:
     if (!event.currentTarget.open) { setPreview(null); setError(null) }
   }}>
     <summary data-testid="rdad-artifact-preview" className="cursor-pointer break-all text-sm text-cyan-os">
-      {t('Read artifact', '成果物の内容を読む')} · {artifact.path}
+      {artifact.path}
     </summary>
     {open && (error ? <p role="alert">{explain(error, t)}</p> : !preview ? <p role="status">{t('Loading…', '読み込み中…')}</p>
       : preview.format === 'text' ? <pre data-testid="rdad-artifact-text" className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-os border border-line bg-void p-3 text-sm">{preview.text || t('(Empty file)', '（空のファイル）')}</pre>

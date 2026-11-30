@@ -300,6 +300,9 @@ async function requestFromCard(owner, id, status) {
   const url = projectURL(id, 'recovery')
   const row = card(owner.page, id)
   await owner.page.reload()
+  if (reason === 'registered worker registration unavailable') {
+    await row.getByText(/^(実行環境の登録情報を読み取れません。|The execution environment registration could not be read\.)$/).waitFor()
+  }
   const response = await clickAndRead(owner.page, row.getByTestId('recovery-request'), url)
   assert.deepEqual(response.request().postDataJSON(), { wp, stopId })
   const request = await response.json()
@@ -322,7 +325,14 @@ async function requestFromCard(owner, id, status) {
 async function recoveryStatus(owner, id, status) {
   const state = await waitForWork(owner.api, id, status, w => w.recoveryRequest?.status === status)
   await owner.page.reload()
-  await card(owner.page, id).locator('[data-testid="recovery-status"][data-status="' + status + '"]').waitFor()
+  const row = card(owner.page, id)
+  if (state.work[wp].stopId === state.work[wp].recoveryRequest.stopId) {
+    await row.locator('[data-testid="recovery-status"][data-status="' + status + '"]').waitFor()
+  } else {
+    await row.getByText('以前の停止への依頼', { exact: true }).click()
+    await row.locator('[data-testid="recovery-history-status"][data-status="' + status + '"]').waitFor()
+    assert.equal(await row.getByTestId('recovery-status').count(), 0)
+  }
   await checkLayout(owner.page)
   return state
 }
@@ -656,6 +666,7 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   }
   await card(reviewer.page, 'c').getByTestId('project-plan-result').click()
   const result = reviewer.page.getByTestId('execution-plan')
+  await result.getByTestId('execution-plan-identifiers').click()
   assert.equal(await result.getByTestId('execution-plan-manifest').innerText(), plan.manifestSHA256)
   await readArtifactPreview(reviewer.page, result, 'c', gate, 'Proposal\n')
   assert.equal(await result.getByTestId('rdad-approve').count(), 0)
@@ -692,6 +703,7 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   await owner.page.locator('summary').filter({ hasText: 'Phase 履歴' }).click()
   await owner.page.getByTestId('execution-plan-record').click()
   const history = owner.page.getByTestId('execution-plan')
+  await history.getByTestId('execution-plan-identifiers').click()
   assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA)
   assert.equal(await history.getByTestId('execution-plan-manifest').innerText(), gate.target.manifestSHA256)
   assert.equal(await history.getByTestId('execution-plan-status').innerText(), '成果物は受入済み')

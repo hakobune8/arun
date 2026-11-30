@@ -43,7 +43,7 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
           <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
         </select>
         {session?.user && <>
-          <span className="max-w-full break-all text-sm text-soft">{t('Signed in as', 'ログイン中')} · {session.user.login}</span>
+          <span className="max-w-full break-all text-sm text-soft"><span className="sr-only">{t('Signed in as', 'ログイン中のユーザー')} </span>@{session.user.login}</span>
           <a className="inline-flex min-h-9 items-center gap-1 text-sm hover:text-cyan-os" href="/auth/logout">
             <LogOut aria-hidden="true" className="size-4" />{t('Sign out', 'サインアウト')}
           </a>
@@ -51,17 +51,17 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
       </div>
     </header>
     <main className="mx-auto grid max-w-6xl min-w-0 gap-4 px-4 py-6 sm:px-6">
-      {error ? <div role="alert">{t('Could not load your session.', 'ログイン状態を確認できませんでした。')}
-        <button className="ml-2 text-cyan-os underline" onClick={retry}>{t('Try again', '再取得')}</button></div>
+      {error ? <div role="alert">{t('Session unavailable.', 'ログイン状態を確認できません。')}
+        <button className="ml-2 text-cyan-os underline" onClick={retry}>{t('Retry', '再試行')}</button></div>
         : !session ? <p role="status">{t('Loading…', '読み込み中…')}</p>
-        : needsLogin ? <section><h1 className="text-xl font-semibold">{t('Sign in to see your work', 'サインインして作業を確認')}</h1>
+        : needsLogin ? <section><h1 className="text-xl font-semibold">{t('Projects', 'プロジェクト')}</h1>
           <a className="mt-4 inline-block text-cyan-os underline" href="/auth/login">{t('Sign in with GitHub', 'GitHub でサインイン')}</a></section>
         : session.rdadProjectsEnabled ? <ProjectsPage language={language} login={session.user?.login ?? ''} />
         : pilot ? <><div><button className="text-sm text-cyan-os" type="button" onClick={() => setPilotRevision(value => value + 1)}>RDAD</button></div>
           <RdadPage key={pilotRevision} language={language} /></>
-        : <section><h1 className="text-xl font-semibold">{t('Project setup required', 'プロジェクトの初期設定が必要です')}</h1>
-          <p className="mt-2 text-soft">{t('Ask your operator to configure the repositories and plans that the project owner may register.',
-            '運用担当者に、オーナーが登録できるリポジトリと計画の設定を依頼してください。')}</p></section>}
+        : <section><h1 className="text-xl font-semibold">{t('Project setup required', 'プロジェクト未設定')}</h1>
+          <p className="mt-2 text-soft">{t('Ask your operator to enable repositories and plans for registration.',
+            '登録するリポジトリと計画の設定を運用担当者に依頼してください。')}</p></section>}
     </main>
   </div>
 }

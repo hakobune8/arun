@@ -22,8 +22,8 @@ export function explain(err: unknown, t: T): string {
   if (err instanceof ApiError) {
     const hints: Record<number, string> = {
       401: t('Sign in again.', '再度サインインしてください。'),
-      403: t('Permission denied. Review the current grant.', '権限がありません。現在の委譲内容を確認してください。'),
-      409: t('This request has changed or already has a decision. Refresh to review it.', '判断対象の変更または判断の競合があります。更新して確認してください。'),
+      403: t('Permission denied. Check your grant.', '操作権限を確認してください。'),
+      409: t('Request changed or already decided. Refresh to check.', '判断対象が変わったか、判断済みです。更新してください。'),
       410: t('This request has expired.', 'この判断要求は期限切れです。'),
     }
     return [String(err.status), hints[err.status], err.message].filter(Boolean).join(' · ')

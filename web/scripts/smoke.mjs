@@ -13,22 +13,28 @@ async function checkViewport(browser, name, width, height) {
   const reason = 'signed verification evidence unavailable'
   const work = { id: 'WP-01', state: 'blocked', blockedKind: 'signed_evidence', reason, requestId: 'gate' }
   const request = { id: 'gate', wp: work.id, state: 'pending', allowedDecisions: [] }
+  const recoveryRequest = { id: 'old-request', wp: work.id, stopId: 'old-stop', actor: 'owner', status: 'rechecking' }
+  const sample = { id: 'sample', name: 'Sample project', owner: 'owner', status: 'in_progress',
+    completed: 0, total: 1, currentWP: work.id, reason: 'waiting for codex worker result', decisions: [], recoveryRequest }
   await page.route('**/api/**', route => {
     const path = new URL(route.request().url()).pathname
     if (path === '/api/auth/session') return route.fulfill({ json: {
       authenticated: true, rdadProjectsEnabled: true, user: { login: actor },
     } })
     if (path === '/api/rdad/projects') return route.fulfill({ json: {
-      projects: [{ id: 'sample', name: 'Sample project', status: 'in_progress', completed: 0, total: 1, currentWP: 'WP-01', decisions: [] },
+      projects: [sample,
         { id: 'hold', name: 'Recovery project', status: 'stopped', owner: 'owner', currentWP: work.id,
           reason, nextActor: 'owner', completed: 0, total: 1, decisions: [] }],
       candidates: [],
     } })
     if (path === '/api/rdad/projects/remotes') return route.fulfill({ json: {repositories: [], projects: []} })
+    if (path === '/api/rdad/projects/sample/state') return route.fulfill({ json: {
+      phase: 'Example', planVersion: 'v1', work: { [work.id]: { id: work.id, state: 'accepted', recoveryRequest } },
+    } })
     if (path === '/api/rdad/projects/hold/state') return route.fulfill({ json: {
       phase: 'Recovery', goal: 'Restore evidence', planVersion: 'v1', work: { [work.id]: work }, requests: { gate: request },
     } })
-    if (path === '/api/rdad/projects/hold/overview') return route.fulfill({ json: {
+    if (path === '/api/rdad/projects/hold/overview' || path === '/api/rdad/projects/sample/overview') return route.fulfill({ json: {
       actor, owner: 'owner', planVersion: 'v1', operations: ['view'], budget: {}, gates: [{ wp: work.id, trigger: 'blocked' }],
     } })
     unexpected.push(path)
@@ -44,6 +50,9 @@ async function checkViewport(browser, name, width, height) {
   }
   await page.screenshot({ path: `../tmp/webui-${name}.png`, fullPage: true })
   await page.getByRole('combobox', { name: 'UI language' }).selectOption('ja')
+  const sampleCard = page.locator('article[data-project-id="sample"]')
+  await sampleCard.getByText('Codex の実行結果を待っています。', { exact: true }).waitFor()
+  assert.equal(await sampleCard.getByTestId('recovery-status').count(), 0)
   const card = page.locator('[data-project-id="hold"]')
   const next = actor === 'owner' ? /バックアップから検証記録と成果物を復元/ : /プロジェクトオーナー（owner）による検証記録の復元を待って/
   await card.getByText('停止', { exact: true }).waitFor()
@@ -55,6 +64,23 @@ async function checkViewport(browser, name, width, height) {
   assert.equal(await details.getByTestId('rdad-request').count(), 0)
   assert.equal(await details.getByRole('button').count(), 0)
   assert.deepEqual(unexpected, [], 'unexpected API reads while a decision is on hold')
+  Object.assign(sample, { status: 'complete', reason: '', currentWP: '', completed: 1 })
+  await page.getByTestId('projects-back').click()
+  await sampleCard.getByTestId('project-open').click()
+  await details.getByText('受入済み', { exact: true }).waitFor()
+  await details.getByText('以前の停止への依頼', { exact: true }).click()
+  await details.locator('[data-testid="recovery-history-status"][data-status="rechecking"]').waitFor()
+  assert.equal(await details.getByTestId('recovery-status').count(), 0)
+  assert.equal(await details.getByTestId('recovery-request').count(), 0)
+  Object.assign(sample, { status: 'stopped', currentWP: work.id, completed: 0, stopId: 'new-stop', canRequestRecovery: actor === 'owner' })
+  await page.getByTestId('projects-back').click()
+  await sampleCard.getByText('以前の停止への依頼', { exact: true }).waitFor()
+  assert.equal(await sampleCard.getByTestId('recovery-request').count(), actor === 'owner' ? 1 : 0)
+  sample.stopId = recoveryRequest.stopId
+  await page.reload()
+  await sampleCard.locator('[data-testid="recovery-status"][data-status="rechecking"]').waitFor()
+  assert.equal(await sampleCard.getByTestId('recovery-request').count(), 0)
+  assert.deepEqual(unexpected, [])
   await page.close()
 }
 
