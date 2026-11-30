@@ -1,6 +1,6 @@
 # ARUN 2.0 Beta 予備設計・実装計画
 
-2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01〜03 は受入済み。WP-04 は復旧試験を完了し、オーナー受入待ち。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
+2026-11-30。[Beta RFC v0.2](arun-2.0-beta-rfc.md#採択記録) と PD v0.5 は採択済み。**IP v0.5 は承認済み。WP-01〜04 は受入済み。WP-05 で統合候補と配布条件を照合する。** 旧 PD v0.2・IP v0.1 は `88dfbf498ac8`、暫定 IP v0.2 は `6f4928455165` で参照できる。
 
 ## PD v0.5 の Contract Gate（採択済み）
 
@@ -388,3 +388,9 @@ git show refs/arun/evidence/beta-wp04:independent-summary.json
 git show refs/arun/evidence/beta-wp04:signed-hold.json
 git show ff98c5c6c5d3:docs/arun-2.0-recovery.md
 ```
+
+## WP-04 の受入と WP-05 の開始
+
+2026-11-30（日本時間）、オーナーが「WP-04を受け入れます。WP-05に着手してください。」と指示した。対象は Linux/Web 2案件の運用復旧。試験・引継ぎを含む実装は `afbafd0d938943d58e3383a35793c4d754d9cacb`、設計は `2b9dbdafdc619ef650046365bc1fde158d8fc643`、独立復元の記録は `refs/arun/evidence/beta-wp04` にある。
+
+WP-05 はローカルの最終候補を固定し、B1〜B6 の案件別結果、本人評価、再検査、CI の実施範囲、統合と配布の条件を独立確認者に引き渡す。最終照合は `refs/arun/evidence/beta-wp05` に保管し、オーナーが WP-05 と Beta の受入を判断する。統合・配布には対象 SHA と配布物を指定した個別の判断が必要。
