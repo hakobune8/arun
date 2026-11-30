@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, ArrowRight, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
-import RemoteProjects from './RemoteProjects'
+import RemoteProjects, { RepositoryLink, RepositoryStatus } from './RemoteProjects'
+import type { RemoteProject } from './RemoteProjects'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
 import { evidenceRecoveryStep, executionLink, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
@@ -137,8 +138,8 @@ function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoi
   </form>
 }
 
-function ProjectCard({ project, login, onRefresh, t }: {
-  project: Project; login: string; onRefresh: (message: string) => void; t: T
+function ProjectCard({ project, source, login, onRefresh, t }: {
+  project: Project; source?: RemoteProject; login: string; onRefresh: (message: string) => void; t: T
 }) {
   const next = nextStep(project, login, t)
   const recoveryWP = project.currentWP || project.recoveryRequest?.wp
@@ -154,13 +155,17 @@ function ProjectCard({ project, login, onRefresh, t }: {
     .filter(wp => !project.planApprovals?.some(item => item.wp === wp) && !links.some(link => link.wp === wp) &&
       !(project.planRevision?.wp === wp && project.planRevision.approvedAt))
   return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 className="min-w-0 break-words text-lg font-semibold">
-        <a data-testid="project-open" className="inline-flex items-center gap-2 hover:text-cyan-os" href={firstPlan ? executionLink(project.id, firstPlan.wp, firstPlan.revisionDigest) : projectLink(project.id)}>
-          {project.name}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
-        </a>
-      </h2>
-      <span className={project.status === 'in_progress' || project.status === 'complete' ? 'text-sm text-soft' : 'text-sm text-amber-os'}>{stage(project, t)}</span>
+    <div className="grid min-w-0 gap-1">
+      {source && <p className="text-sm font-semibold"><RepositoryLink project={source} /></p>}
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 className="min-w-0 break-words text-lg font-semibold">
+          <a data-testid="project-open" className="inline-flex items-center gap-2 hover:text-cyan-os" href={firstPlan ? executionLink(project.id, firstPlan.wp, firstPlan.revisionDigest) : projectLink(project.id)}>
+            {project.name}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+          </a>
+        </h2>
+        <span className={project.status === 'in_progress' || project.status === 'complete' ? 'text-sm text-soft' : 'text-sm text-amber-os'}>{stage(project, t)}</span>
+      </div>
+      {source && <RepositoryStatus project={source} canRead t={t} />}
     </div>
     {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
       <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
@@ -293,8 +298,10 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
     {!projects.length && index.candidates.length > 0 && <p className={panel}>{t('Choose a repository and plan below to register your first project.', 'リポジトリと計画を選んで最初のプロジェクトを登録してください。')}</p>}
-    <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project => <ProjectCard key={project.id} project={project} login={login} onRefresh={afterAction} t={t} />)}</div>
-    <RemoteProjects {...remotes} />
+    <RemoteProjects {...remotes} renderWorkList={sources => projects.length > 0 &&
+      <div className="grid min-w-0 gap-3 md:grid-cols-2">{projects.map(project =>
+        <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login} onRefresh={afterAction} t={t} />
+      )}</div>} />
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
   </section>
 }

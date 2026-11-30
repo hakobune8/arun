@@ -11,10 +11,16 @@ export async function checkRemoteProjects(browser, origin, width) {
   const writes = []
   const unexpected = []
   const clientErrors = []
+  let alphaReadable = true
   let loseResponse = true
   let dropBeforeServer = false
   let unsentId = ''
   page.on('pageerror', err => clientErrors.push(err.message))
+  const expires = '2099-01-01T00:00:00Z'
+  const target = {candidateSHA:'a'.repeat(40), contractVersion:'v1', contractSHA256:'b'.repeat(64), manifestSHA256:'c'.repeat(64), artifacts:[]}
+  const gate = {id:'review', wp:'WP-01', owner:'owner', state:'pending', allowedDecisions:['approve'], expires, target}
+  const verification = {status:'Pass', manifest_sha256:target.manifestSHA256, manifest:{commit:target.candidateSHA,
+    contract_sha256:target.contractSHA256, contract_version:target.contractVersion, observed_at:'2026-11-30T10:00:00Z', conditions:[]}}
   function ticket(p, number, title, body) {
     return {id: p.repositoryId * 10 + number, repositoryId:p.repositoryId, number, url:'https://github.com/' + p.fullName + '/issues/' + number,
       title, body, updatedAt:'2026-11-30T10:00:00Z', snapshotSHA256:'a'.repeat(64)}
@@ -25,9 +31,15 @@ export async function checkRemoteProjects(browser, origin, width) {
     const method = route.request().method()
     if (path === '/api/auth/session') return route.fulfill({json:{authenticated:true,rdadProjectsEnabled:true,user:{login:'owner'}}})
     if (path === '/api/rdad/projects') return route.fulfill({json:{candidates:[],projects:[{id:'legacy',name:'リリース準備',owner:'owner',phase:'Beta',
-      status:'decision_required',decisions:[{wp:'WP-01',requestId:'review',expires:'2099-01-01T00:00:00Z'}],completed:0,total:1,canStart:false}]}})
+      status:'decision_required',decisions:[{wp:gate.wp,requestId:gate.id,expires}],completed:0,total:1,canStart:false}]}})
+    if (method === 'GET' && path === '/api/rdad/projects/legacy/overview') return route.fulfill({json:{
+      actor:'owner', owner:'owner', role:'owner', planVersion:'v1', expires, operations:['view','decide'], budget:{},
+      gates:[{wp:gate.wp, judge:gate.owner, trigger:'awaiting_decision', requestId:gate.id, expires}]}})
+    if (method === 'GET' && path === '/api/rdad/projects/legacy/state') return route.fulfill({json:{
+      phase:'Beta', planVersion:'v1', requests:{[gate.id]:gate}, work:{[gate.wp]:{id:gate.wp, state:'awaiting_acceptance',
+        requestId:gate.id, attempts:[{id:'run-1', number:1, state:'verified', candidateSHA:target.candidateSHA, verification}]}}}})
     const base = '/api/rdad/projects/remotes'
-    if (method === 'GET' && path === base) return route.fulfill({json:{repositories,projects}})
+    if (method === 'GET' && path === base) return route.fulfill({json:{repositories:repositories.filter(r=>alphaReadable || r.repositoryId!==42),projects}})
     if (method !== 'POST' || !path.startsWith(base + '/')) {unexpected.push(path);return route.fulfill({status:404,json:{error:'unexpected'}})}
     const payload=route.request().postDataJSON()
     const op=path.slice(base.length+1)
@@ -69,9 +81,12 @@ export async function checkRemoteProjects(browser, origin, width) {
   })
   const button = name => page.getByRole('button',{name,exact:true})
   const detail = page.getByTestId('remote-project-detail')
+  const localCard = page.locator('article[data-testid="project-card"][data-project-id="legacy"]')
+  const remoteList = page.getByTestId('remote-projects')
+  const repoLink = (region, name, generation) => region.getByRole('link',{name,exact:true}).and(page.locator('[href$="/'+generation+'"]'))
   async function layout() {assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'horizontal overflow at '+width)}
-  async function open(name, generation) {
-    await page.getByTestId('remote-projects').getByRole('link',{name,exact:true}).and(page.locator('[href$="/'+generation+'"]')).click()
+  async function open(name, generation, region=remoteList) {
+    await repoLink(region,name,generation).click()
     await detail.getByRole('heading',{name,exact:true}).waitFor()
   }
   async function link(repo, legacy=false) {
@@ -86,8 +101,9 @@ export async function checkRemoteProjects(browser, origin, width) {
       : repo.fullName + ' を ARUN のプロジェクトとして登録しますか。'
     await page.getByText(confirmation, {exact:true}).waitFor()
     assert.equal(writes.filter(w=>w.op==='link').length,before)
+    const nextGeneration = Math.max(0,...projects.filter(p=>p.repositoryId===repo.repositoryId).map(p=>p.generation))+1
     await button('紐付けを確定').click()
-    await page.getByTestId('remote-projects').getByRole('link',{name:repo.fullName,exact:true}).first().waitFor()
+    await repoLink(legacy ? localCard : remoteList, repo.fullName, nextGeneration).waitFor()
   }
   async function back() {
     await page.getByRole('link',{name:'プロジェクト一覧に戻る',exact:true}).click()
@@ -104,7 +120,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     await layout()
     await link(repositories[0],true)
     assert.equal(writes.at(-1).legacyProjectId,'legacy')
-    await open('sample/alpha',1)
+    await open('sample/alpha',1,localCard)
     await page.getByRole('radio',{name:'新規 Issue を起票'}).check()
     await page.getByLabel('Issue のタイトル').fill('公開するタイトル')
     await page.getByLabel('Issue の本文').fill('確認した本文。')
@@ -116,8 +132,8 @@ export async function checkRemoteProjects(browser, origin, width) {
     await button('この内容で GitHub に起票').click()
     await button('起票結果を照合').waitFor()
     await back()
-    await page.getByText('起票結果未確認 · 公開するタイトル', {exact:true}).waitFor()
-    await open('sample/alpha',1)
+    await localCard.getByText('起票結果未確認 · 公開するタイトル', {exact:true}).waitFor()
+    await open('sample/alpha',1,localCard)
     await page.reload()
     await button('起票結果を照合').click()
     await detail.getByText('確認した本文。',{exact:true}).waitFor()
@@ -152,16 +168,37 @@ export async function checkRemoteProjects(browser, origin, width) {
     await detail.getByText('取得時の本文。',{exact:true}).waitFor()
     assert.equal(await detail.getByRole('link',{name:'sample/beta#7'}).getAttribute('href'),'https://github.com/sample/beta/issues/7')
     await back()
-    const cards = page.getByTestId('remote-projects').getByRole('article')
-    const alpha = cards.filter({has:page.getByRole('heading',{name:'sample/alpha',exact:true})})
-    const beta = cards.filter({has:page.getByRole('heading',{name:'sample/beta',exact:true})})
-    await alpha.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
+    const beta = remoteList.getByRole('article').filter({has:repoLink(page,'sample/beta',1)})
+    const decision = localCard.getByRole('link',{name:'成果物を確認 · WP-01',exact:true})
+    await localCard.getByText('リリース準備',{exact:true}).waitFor()
+    await repoLink(localCard,'sample/alpha',1).waitFor()
+    await decision.waitFor()
+    await localCard.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
-    assert.equal(await alpha.getByText(/在庫表を更新する/).count(),0)
+    assert.equal(await repoLink(remoteList,'sample/alpha',1).count(),0)
+    assert.equal(await localCard.getByText(/在庫表を更新する/).count(),0)
     assert.equal(await beta.getByText(/通知設定を見直す/).count(),0)
     await layout()
     await page.screenshot({path:`../tmp/wp02-active-issue-titles-${width}.png`,fullPage:true})
+    await decision.click()
+    await page.getByTestId('rdad-request').getByText('リリース準備 · WP-01',{exact:true}).waitFor()
+    assert.ok(await page.getByTestId('rdad-request').getByRole('button',{name:'承認',exact:true}).isEnabled())
+    assert.equal(new URL(page.url()).hash,'#projects/legacy?request=review')
+    await back()
+
+    alphaReadable=false
+    await button('更新').click()
+    await repoLink(remoteList,'sample/alpha',1).waitFor()
+    assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
+    assert.equal(await page.getByText(/通知設定を見直す/).count(),0)
+    await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
     await open('sample/alpha',1)
+    await detail.getByText(/運用担当者に GitHub の読取権限を確認/).waitFor()
+    assert.equal(await detail.getByText(/確認した本文|取得時の本文|通知設定を見直す/).count(),0)
+
+    alphaReadable=true
+    await back()
+    await open('sample/alpha',1,localCard)
     projects[0].holdReason='WP-01 の判断待ち。オーナーが成果物を確認してください。'
     await page.reload()
     await detail.getByText(/解除を保留.*WP-01/).waitFor()
@@ -173,9 +210,15 @@ export async function checkRemoteProjects(browser, origin, width) {
     await detail.getByText(/解除済み/).waitFor()
     assert.equal(await button('この Issue を着手元にする').count(),0)
     await back()
+    await repoLink(remoteList,'sample/alpha',1).waitFor()
+    assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
+    assert.equal(await localCard.getByText(/通知設定を見直す/).count(),0)
     await link(repositories[0])
+    assert.equal(await repoLink(localCard,'sample/alpha',2).count(),0)
+    assert.equal(await repoLink(remoteList,'sample/alpha',1).count(),1)
     await open('sample/alpha',2)
     await detail.getByText('着手元の Issue はまだ記録されていません。').waitFor()
+    assert.equal(await detail.getByText(/通知設定を見直す|取得時の本文/).count(),0)
     await back()
     await page.screenshot({path:`../tmp/wp02-repositories-${width}.png`,fullPage:true})
     await open('sample/alpha',1)
@@ -183,12 +226,12 @@ export async function checkRemoteProjects(browser, origin, width) {
     await detail.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
     await layout()
     assert.equal(projects.find(p=>p.repositoryId===51).goals.length,1)
-    repositories.shift()
+    alphaReadable=false
     await page.reload()
     await detail.getByText(/運用担当者に GitHub の読取権限を確認/).waitFor()
     assert.equal(await detail.getByText('#8 公開するタイトル',{exact:true}).count(),0)
     await back()
-    assert.equal(await page.getByTestId('remote-projects').getByText(/通知設定を見直す/).count(),0)
+    assert.equal(await page.getByText(/通知設定を見直す/).count(),0)
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
     assert.equal(writes.filter(w=>w.op.endsWith('/create')).length,1)
     assert.deepEqual(unexpected,[])
