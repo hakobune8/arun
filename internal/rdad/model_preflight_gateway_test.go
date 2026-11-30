@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,7 +22,7 @@ import (
 func TestModelGatewayRequiresExplicitDestination(t *testing.T) {
 	dir := rdadtest.PrivateTempDir(t)
 	g := modelGateway{Provider: "stapis-k3s", KeyFile: filepath.Join(dir, "key")}
-	for _, endpoint := range []string{"https://litellm.example/v1/chat/completions", "https://litellm.service:8443/v1/chat/completions", "https://[::1]/v1/chat/completions"} {
+	for _, endpoint := range []string{"https://litellm.example/v1/chat/completions", "https://litellm.service:8443/v1/chat/completions", "https://[::1]/v1/chat/completions", "https://litellm.example/v1/responses"} {
 		g.Endpoint = endpoint
 		if err := g.validate(); err != nil {
 			t.Fatal(err)
@@ -33,6 +34,8 @@ func TestModelGatewayRequiresExplicitDestination(t *testing.T) {
 		"https://model.invalid/v1/%63hat/completions", "https://model.invalid/v1/chat/completions?",
 		"https://:443/v1/chat/completions", "https://model.invalid:/v1/chat/completions",
 		"https://model.invalid:65536/v1/chat/completions", "https://model.invalid/v1/models",
+		"https://model.invalid/v1/responses/", "https://model.invalid/v1/responses?stream=1", "https://model.invalid/v1/responses/previous",
+		"https://model.invalid/v1/%72esponses", "http://model.invalid/v1/responses",
 	} {
 		g.Endpoint = endpoint
 		if err := g.validate(); err == nil || strings.Contains(err.Error(), "secret") {
@@ -47,6 +50,66 @@ func TestModelGatewayRequiresExplicitDestination(t *testing.T) {
 	g.Provider, g.KeyFile = "stapis-k3s", "relative"
 	if err := g.validate(); err == nil {
 		t.Fatal("relative key accepted")
+	}
+}
+
+func TestModelGatewayUsesPinnedResponsesRequest(t *testing.T) {
+	dir := rdadtest.PrivateTempDir(t)
+	key := filepath.Join(dir, "key")
+	if err := os.WriteFile(key, []byte("responses-test-key"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	policy := strings.Repeat("b", 64)
+	var sends atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		var body struct {
+			Model string `json:"model"`
+			Input []struct {
+				Role    string `json:"role"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"input"`
+			MaxOutputTokens  int                       `json:"max_output_tokens"`
+			Stream           *bool                     `json:"stream"`
+			Store            *bool                     `json:"store"`
+			NumRetries       *int                      `json:"num_retries"`
+			MaxRetries       *int                      `json:"max_retries"`
+			Timeout          float64                   `json:"timeout"`
+			ModelRetryPolicy map[string]map[string]int `json:"model_group_retry_policy"`
+			DisableFallbacks bool                      `json:"disable_fallbacks"`
+		}
+		decoder := json.NewDecoder(r.Body)
+		decoder.DisallowUnknownFields()
+		if r.Method != http.MethodPost || r.URL.String() != "/v1/responses" || r.TLS == nil || r.Header.Get("Authorization") != "Bearer responses-test-key" ||
+			r.Header.Get("X-ARUN-Execution-ID") != "once" || r.Header.Get("X-ARUN-Policy-SHA256") != policy || decoder.Decode(&body) != nil ||
+			body.Model != "provider/pinned" || body.MaxOutputTokens != 32 || len(body.Input) != 1 || body.Input[0].Role != "user" || len(body.Input[0].Content) != 1 ||
+			body.Input[0].Content[0].Type != "input_text" || body.Input[0].Content[0].Text != probePrompt {
+			t.Error("wrong Responses API destination, identity, prompt or generation ceiling")
+		}
+		want := map[string]int{"AuthenticationErrorRetries": 0, "BadRequestErrorRetries": 0, "TimeoutErrorRetries": 0, "RateLimitErrorRetries": 0,
+			"ContentPolicyViolationErrorRetries": 0, "InternalServerErrorRetries": 0}
+		if body.Store == nil || *body.Store || body.Stream == nil || *body.Stream || !body.DisableFallbacks || body.MaxRetries == nil || *body.MaxRetries != 0 ||
+			body.NumRetries == nil || *body.NumRetries != 0 || body.Timeout <= 0 || body.Timeout > 3 || len(body.ModelRetryPolicy) != 1 || !maps.Equal(body.ModelRetryPolicy[body.Model], want) {
+			t.Error("incomplete Responses API execution controls")
+		}
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	g := modelGateway{Provider: "stapis-k3s", Endpoint: srv.URL + "/v1/responses", KeyFile: key, roots: roots}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	res, err := g.send(ctx, "provider/pinned", "once", policy, 32)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusServiceUnavailable || sends.Load() != 1 {
+		t.Fatal("failed response caused a retry or endpoint change")
 	}
 }
 

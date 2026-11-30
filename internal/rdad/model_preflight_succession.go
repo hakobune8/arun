@@ -96,7 +96,7 @@ func loadProbeSuccession(directory string, original *gatewayGrant, ledger *probe
 	old := &previous.Calls[0]
 	o := old.Observation
 	if old.Execution != oldID || old.Billing != nil || o == nil || o.HTTPStatus != 403 || !identifier.MatchString(o.GatewayCallID) ||
-		o.Usage != nil || o.CompletionID != "" || o.Usable || o.Determinate || o.Model != "" {
+		o.Usage != nil || o.CompletionID != "" || o.Usable || o.Determinate || o.Model != "" || o.ResponseStatus != "" {
 		return nil, errors.New("first reservation lacks an unambiguous rejected gateway response")
 	}
 	current := ledger.Calls[0]

@@ -1,6 +1,7 @@
 package rdad
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -113,7 +114,7 @@ func TestModelGatewayPreflightSuccessor(t *testing.T) {
 				t.Fatalf("preview after first 12-unit hold: %+v %v", preview, err)
 			}
 			unmodified, err := os.ReadFile(path)
-			if err != nil || string(unmodified) != string(previous) {
+			if err != nil || !bytes.Equal(unmodified, previous) {
 				t.Fatal("inspection changed the original ledger")
 			}
 			if _, err := f.run("other", ""); err == nil || sends.Load() != 1 {

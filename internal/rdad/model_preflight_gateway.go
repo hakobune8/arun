@@ -35,13 +35,20 @@ var gatewayDNS = regexp.MustCompile(`(?i)^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[
 var gatewayBearer = regexp.MustCompile(`^[A-Za-z0-9._~+/-]+=*(\r?\n)?$`)
 var gatewayModelName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 
+const gatewayResponsesPath = "/v1/responses"
+
+func (g modelGateway) responsesAPI() bool {
+	return strings.HasSuffix(g.Endpoint, gatewayResponsesPath)
+}
+
+// validate rejects query strings, fragments and alternate path spellings.
 func (g modelGateway) validate() error {
 	if g.Provider != "stapis-k3s" {
 		return errors.New("expected the stapis-k3s model provider")
 	}
-	invalidURL := errors.New("expected a trusted HTTPS host and /v1/chat/completions endpoint")
+	invalidURL := errors.New("expected a trusted HTTPS host and /v1/chat/completions or /v1/responses endpoint")
 	u, err := url.Parse(g.Endpoint)
-	if err != nil || u.Scheme != "https" || u.Path != "/v1/chat/completions" || u.RawPath != "" || u.User != nil ||
+	if err != nil || u.Scheme != "https" || (u.Path != "/v1/chat/completions" && u.Path != gatewayResponsesPath) || u.RawPath != "" || u.User != nil ||
 		u.ForceQuery || u.RawQuery != "" || strings.Contains(g.Endpoint, "#") {
 		return invalidURL
 	}
@@ -123,12 +130,23 @@ func (g modelGateway) send(ctx context.Context, model, execution, policySHA stri
 	if err != nil {
 		return nil, err
 	}
-	// These fields must be present even when zero. LiteLLM otherwise uses its
-	// router defaults, which can turn a single authorized send into more work.
-	body, err := json.Marshal(struct {
+	// LiteLLM 1.97 uses the same router retry policy for non-streaming
+	// Responses and Chat Completions. The zero limits must be explicit.
+	type inputText struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	type responseInput struct {
+		Role    llm.Role    `json:"role"`
+		Content []inputText `json:"content"`
+	}
+	request := struct {
 		Model               string                    `json:"model"`
-		Messages            []llm.Message             `json:"messages"`
-		MaxCompletionTokens int                       `json:"max_completion_tokens"`
+		Messages            []llm.Message             `json:"messages,omitempty"`
+		MaxCompletionTokens int                       `json:"max_completion_tokens,omitempty"`
+		Input               []responseInput           `json:"input,omitempty"`
+		MaxOutputTokens     int                       `json:"max_output_tokens,omitempty"`
+		Stream              *bool                     `json:"stream,omitempty"`
 		NumRetries          int                       `json:"num_retries"`
 		MaxRetries          int                       `json:"max_retries"`
 		Timeout             float64                   `json:"timeout"`
@@ -136,14 +154,23 @@ func (g modelGateway) send(ctx context.Context, model, execution, policySHA stri
 		DisableFallbacks    bool                      `json:"disable_fallbacks"`
 		Store               bool                      `json:"store"`
 	}{
-		Model: model, Messages: []llm.Message{{Role: llm.RoleUser, Content: probePrompt}},
-		MaxCompletionTokens: outputTokenCap, DisableFallbacks: true, Timeout: time.Until(deadline).Seconds(),
+		Model: model, DisableFallbacks: true, Timeout: time.Until(deadline).Seconds(),
 		// The per-error policy can take precedence over num_retries on LiteLLM 1.97.
 		ModelRetryPolicy: map[string]map[string]int{model: {
 			"AuthenticationErrorRetries": 0, "BadRequestErrorRetries": 0, "TimeoutErrorRetries": 0,
 			"RateLimitErrorRetries": 0, "ContentPolicyViolationErrorRetries": 0, "InternalServerErrorRetries": 0,
 		}},
-	})
+	}
+	if g.responsesAPI() {
+		stream := false
+		request.Input = []responseInput{{Role: llm.RoleUser, Content: []inputText{{Type: "input_text", Text: probePrompt}}}}
+		request.MaxOutputTokens = outputTokenCap
+		request.Stream = &stream
+	} else {
+		request.Messages = []llm.Message{{Role: llm.RoleUser, Content: probePrompt}}
+		request.MaxCompletionTokens = outputTokenCap
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, errors.New("model probe encoding failed")
 	}

@@ -5,11 +5,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"math/big"
+	"net/http"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -102,21 +106,26 @@ func probeEvidenceBytes(directory, name, digest string) ([]byte, error) {
 }
 
 type gatewayTokens struct {
-	Input  *int    `json:"inputTokens,omitempty"`
-	Output *int    `json:"outputTokens,omitempty"`
-	Total  *uint64 `json:"totalTokens,omitempty"`
+	Input                 *int    `json:"inputTokens,omitempty"`
+	Output                *int    `json:"outputTokens,omitempty"`
+	Total                 *uint64 `json:"totalTokens,omitempty"`
+	CachedInputTokens     *int    `json:"cachedInputTokens,omitempty"`
+	CacheWriteInputTokens *int    `json:"cacheWriteInputTokens,omitempty"`
+	ReasoningOutputTokens *int    `json:"reasoningOutputTokens,omitempty"`
 }
 
 // No generated text, upstream error body, key or HTTP request is persisted.
 type gatewayObservation struct {
-	HTTPStatus    int            `json:"httpStatus,omitempty"`
-	GatewayCallID string         `json:"gatewayCallId,omitempty"`
-	CompletionID  string         `json:"completionId,omitempty"`
-	Model         string         `json:"model,omitempty"`
-	Usage         *gatewayTokens `json:"usage,omitempty"`
-	ElapsedMillis int64          `json:"elapsedMillis"`
-	Determinate   bool           `json:"determinate"`
-	Usable        bool           `json:"usable"`
+	ResponseStatus   string         `json:"responseStatus,omitempty"`
+	IncompleteReason string         `json:"incompleteReason,omitempty"`
+	HTTPStatus       int            `json:"httpStatus,omitempty"`
+	GatewayCallID    string         `json:"gatewayCallId,omitempty"`
+	CompletionID     string         `json:"completionId,omitempty"`
+	Model            string         `json:"model,omitempty"`
+	Usage            *gatewayTokens `json:"usage,omitempty"`
+	ElapsedMillis    int64          `json:"elapsedMillis"`
+	Determinate      bool           `json:"determinate"`
+	Usable           bool           `json:"usable"`
 }
 
 // A record is installed in the grant directory by its authenticated operator
@@ -145,7 +154,7 @@ type gatewayBilling struct {
 func (b *gatewayBilling) matches(g *gatewayGrant, call *probeCall, digest string) bool {
 	if b.ExecutionID != call.Execution || b.PolicySHA256 != digest || !identifier.MatchString(b.LineID) || !sha256Text.MatchString(b.EvidenceSHA256) || b.Source != g.BillingSource ||
 		b.TariffVersion != g.Pricing.Version || b.Currency != g.Pricing.Currency || b.AmountMicros == nil || b.AmountMicros.Sign() < 0 ||
-		(b.Input != nil && *b.Input < 0) || (b.Output != nil && *b.Output < 0) || (b.CompletionID != "" && !identifier.MatchString(b.CompletionID)) || (b.GatewayCallID != "" && !identifier.MatchString(b.GatewayCallID)) ||
+		(b.Input != nil && *b.Input < 0) || (b.Output != nil && *b.Output < 0) || (b.CompletionID != "" && !g.validCompletionID(b.CompletionID)) || (b.GatewayCallID != "" && !identifier.MatchString(b.GatewayCallID)) ||
 		(g.Pricing.GPUCallMillisCap == nil && b.GPUMillis != nil) || (b.GPUMillis != nil && *b.GPUMillis < 0) ||
 		(b.ElapsedMillis != nil && *b.ElapsedMillis <= 0) {
 		return false
@@ -257,6 +266,10 @@ func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execut
 	if values := resp.Header.Values("X-LiteLLM-Call-ID"); len(values) == 1 && identifier.MatchString(values[0]) {
 		obs.GatewayCallID = values[0]
 	}
+	if gateway.responsesAPI() {
+		g.readResponsesObservation(resp.Body, obs)
+		return obs
+	}
 	wire, err := readProbeResponse(resp.Body)
 	if err != nil {
 		return obs
@@ -284,6 +297,144 @@ func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execut
 	obs.Determinate = obs.CompletionID != "" && obs.Model == expected
 	obs.Usable = obs.Determinate && wire.usable(resp.StatusCode)
 	return obs
+}
+
+// LiteLLM wraps a Responses ID as resp_ followed by standard base64
+// (including +, / and padding). It is opaque and never used as a file path.
+var wrappedResponseID = regexp.MustCompile(`^resp_[A-Za-z0-9_+/=-]+$`)
+
+func (g *gatewayGrant) validCompletionID(id string) bool {
+	return identifier.MatchString(id) || ((modelGateway{Endpoint: g.Endpoint}).responsesAPI() && len(id) <= 1024 && wrappedResponseID.MatchString(id))
+}
+
+// readResponsesObservation extracts the Responses API identity and counters even
+// when no usable message was generated. All provider text stays in memory.
+func (g *gatewayGrant) readResponsesObservation(body io.Reader, o *gatewayObservation) {
+	var wire struct {
+		Object            string          `json:"object"`
+		ID                string          `json:"id"`
+		Model             string          `json:"model"`
+		Status            string          `json:"status"`
+		Usage             json.RawMessage `json:"usage"`
+		Output            json.RawMessage `json:"output"`
+		Error             json.RawMessage `json:"error"`
+		IncompleteDetails json.RawMessage `json:"incomplete_details"`
+	}
+	if decodeProbeResponse(body, &wire) != nil || wire.Object != "response" {
+		return
+	}
+	if g.validCompletionID(wire.ID) {
+		o.CompletionID = wire.ID
+	}
+	if gatewayModelName.MatchString(wire.Model) {
+		o.Model = wire.Model
+	}
+	o.Usage = responsesUsage(wire.Usage)
+	switch wire.Status {
+	case "failed", "cancelled", "incomplete", "completed": //nolint:misspell // Exact Responses API wire spelling.
+		o.ResponseStatus = wire.Status
+		o.Determinate = o.CompletionID != "" && o.Model == g.expectedModel()
+	case "in_progress", "queued":
+		o.ResponseStatus = wire.Status
+	}
+	if wire.Status == "incomplete" {
+		var info struct {
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal(wire.IncompleteDetails, &info) == nil && (info.Reason == "max_output_tokens" || info.Reason == "content_filter") {
+			o.IncompleteReason = info.Reason
+		}
+	}
+	o.Usable = o.Determinate && o.HTTPStatus == http.StatusOK && wire.Status == "completed" &&
+		(len(wire.Error) == 0 || string(wire.Error) == "null") && (len(wire.IncompleteDetails) == 0 || string(wire.IncompleteDetails) == "null") &&
+		responsesAssistantText(wire.Output)
+}
+
+func responsesUsage(raw json.RawMessage) *gatewayTokens {
+	// Decode counters independently. A missing or malformed counter cannot
+	// turn into zero or erase another measured counter in the same response.
+	var usage struct {
+		Input         json.RawMessage `json:"input_tokens"`
+		Output        json.RawMessage `json:"output_tokens"`
+		Total         json.RawMessage `json:"total_tokens"`
+		InputDetails  json.RawMessage `json:"input_tokens_details"`
+		OutputDetails json.RawMessage `json:"output_tokens_details"`
+	}
+	if json.Unmarshal(raw, &usage) != nil {
+		return nil
+	}
+	counters := &gatewayTokens{Input: responseCounter(usage.Input, nil), Output: responseCounter(usage.Output, nil)}
+	var total *uint64
+	if json.Unmarshal(usage.Total, &total) == nil {
+		counters.Total = total
+	}
+	var input struct {
+		Cached  json.RawMessage `json:"cached_tokens"`
+		Written json.RawMessage `json:"cache_write_tokens"`
+	}
+	if json.Unmarshal(usage.InputDetails, &input) == nil {
+		counters.CachedInputTokens = responseCounter(input.Cached, counters.Input)
+		counters.CacheWriteInputTokens = responseCounter(input.Written, counters.Input)
+	}
+	var output struct {
+		Reasoning json.RawMessage `json:"reasoning_tokens"`
+	}
+	if json.Unmarshal(usage.OutputDetails, &output) == nil {
+		counters.ReasoningOutputTokens = responseCounter(output.Reasoning, counters.Output)
+	}
+	if *counters == (gatewayTokens{}) {
+		return nil
+	}
+	return counters
+}
+
+func responseCounter(raw json.RawMessage, total *int) *int {
+	var count *int
+	if json.Unmarshal(raw, &count) != nil || count == nil || *count < 0 || (total != nil && *count > *total) {
+		return nil
+	}
+	return count
+}
+
+func responsesAssistantText(raw json.RawMessage) bool {
+	var items []struct {
+		Type    string          `json:"type"`
+		Role    string          `json:"role"`
+		Status  string          `json:"status"`
+		Phase   string          `json:"phase"`
+		Content json.RawMessage `json:"content"`
+	}
+	if json.Unmarshal(raw, &items) != nil {
+		return false
+	}
+	found := false
+	for _, item := range items {
+		if item.Status == "incomplete" || item.Status == "in_progress" || item.Status == "failed" {
+			return false
+		}
+		if item.Type != "message" {
+			continue
+		}
+		if item.Role != "assistant" || item.Status != "completed" {
+			return false
+		}
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(item.Content, &parts) != nil {
+			return false
+		}
+		for _, part := range parts {
+			if part.Type == "refusal" {
+				return false
+			}
+			if part.Type == "output_text" && (item.Phase == "" || item.Phase == "final_answer") && strings.TrimSpace(part.Text) != "" {
+				found = true
+			}
+		}
+	}
+	return found
 }
 
 func (g *gatewayGrant) expectedModel() string {
@@ -394,7 +545,7 @@ func (l *probeLedger) gatewayBalance(goal *gatewayGrant, goalReserve int64, succ
 			return left, ErrInvalid
 		}
 		b, o := c.Billing, c.Observation
-		if o != nil && (o.ElapsedMillis <= 0 || (o.CompletionID != "" && !identifier.MatchString(o.CompletionID)) || (o.Model != "" && !gatewayModelName.MatchString(o.Model))) {
+		if o != nil && (o.ElapsedMillis <= 0 || (o.CompletionID != "" && !g.validCompletionID(o.CompletionID)) || (o.Model != "" && !gatewayModelName.MatchString(o.Model))) {
 			return left, ErrInvalid
 		}
 		if b != nil {

@@ -21,7 +21,7 @@ grant のキーは次のとおり。SHA-256 は小文字の16進64桁を使う�
 | `environment`, `workPackage`, `provider` | この経路では `rancher-desktop`、`WP-01`、`stapis-k3s`。 |
 | `directory`, `goal`, `executions` | この永続ディレクトリの絶対パス、Goal ID、承認された固有の実行 ID の配列。再実行も承認された別 ID と同じ残額を使う。 |
 | `owner`, `operator`, `contractSHA256`, `expires` | 記名した所管者、環境運用者、承認済み契約の digest、RFC3339 の失効時刻。 |
-| `endpoint`, `model`, `resolvedModel`, `keyFile` | HTTPS の完全な `/v1/chat/completions` URL、送信する別名、応答で確認する実モデル名（別名と同じなら省略可）、専用キーをマウントした絶対パス。 |
+| `endpoint`, `model`, `resolvedModel`, `keyFile` | 上流資格とモデルが許可する HTTPS の完全な `/v1/chat/completions` または `/v1/responses` URL、送信する別名、応答で確認する実モデル名（別名と同じなら省略可）、専用キーをマウントした絶対パス。 |
 | `maxCalls`, `maxTokens`, `maxSeconds` | 試行数、入出力トークン合計、時間（秒）の Goal 上限。PD の最大4回・64,000トークン・3,600秒の範囲で実際に認めた量。 |
 | `inputTokenCap`, `outputTokenCap`, `timeoutSeconds` | 1回分の最大入力・出力トークン・所要秒数。 |
 | `pricing` | `currency`（3文字）、`version`、`source`、Goal 金額上限 `maxCostMicros`、100万トークン当たりの上限単価 `inputMicrosPerMillion`・`outputMicrosPerMillion`。入力・出力の各欄はキャッシュ読取・書込などを含む全課金区分を覆う値とし、料金が加算される場合はその合算を覆う。項目別単価と適用条件は根拠に残す。金額は通貨の百万分の一単位で非負整数。無償と確認できた項目は明示的に0とする。 |
@@ -54,6 +54,12 @@ grant のキーは次のとおり。SHA-256 は小文字の16進64桁を使う�
 個別の金額を精算できても、使用量や上流応答の喪失後の時間が欠測なら `accounting: usage_incomplete` となる。元の予約のうち未確認の項目を維持し、新規送信を保留する。後から既存明細の欠測値を確定できたら、確定済みの明細 ID・金額を保ち、追加の根拠を別の digest で保存して同じコマンドで照合できる。利用0は出典で確認できた時だけ明示する。
 
 `settled` は疎通と精算を両方確認できた状態。`no_completion` と `completion_unknown` では精算できた場合も疎通成功を計上しない。`over_budget` と `route_mismatch` は根拠を保存して新規送信を停止する。欠測と実測の件数は別々に数える。
+
+### Responses 専用の上流資格
+
+`/v1/responses` では、応答オブジェクトの `status` が `completed` で、承認した応答モデル・応答 ID と、完了した assistant メッセージの空でない `output_text` が揃ったときに疎通を確認できる。`responseStatus` に実際の状態を記録する。途中終了や拒否、失敗、取消、実行中、待機中、異なるモデルは成功に数えない。返却された入力・出力・合計トークンを記録し、取得できたキャッシュや推論トークンの内訳は再加算しない。途中終了では、上限到達やコンテンツフィルタなど、確認できた理由も記録する。モデル本文・拒否の本文は保存しない。
+
+経路は承認済み grant の URL に固定する。資格がその API を許可するかを運用者が事前確認する。既に使った実行 ID と予約はそのまま保持し、API の変更で新しい送信権限が発生することはない。
 
 ## 終端403を確認した後、同じ Goal で一度だけ追加承認する
 

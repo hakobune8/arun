@@ -464,12 +464,19 @@ type probeResponse struct {
 }
 
 func readProbeResponse(body io.Reader) (*probeResponse, error) {
-	data, err := io.ReadAll(io.LimitReader(body, maxProbeFileBytes+1))
 	var wire probeResponse
-	if err != nil || len(data) > maxProbeFileBytes || json.Unmarshal(data, &wire) != nil {
-		return nil, errors.New("invalid model response")
+	if err := decodeProbeResponse(body, &wire); err != nil {
+		return nil, err
 	}
 	return &wire, nil
+}
+
+func decodeProbeResponse(body io.Reader, wire any) error {
+	data, err := io.ReadAll(io.LimitReader(body, maxProbeFileBytes+1))
+	if err != nil || len(data) > maxProbeFileBytes || json.Unmarshal(data, wire) != nil {
+		return errors.New("invalid model response")
+	}
+	return nil
 }
 
 func (wire *probeResponse) usable(status int) bool {

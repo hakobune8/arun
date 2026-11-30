@@ -15,7 +15,9 @@ func init() {
 		Use:   "model-preflight",
 		Short: "Check a model connection under a protected goal budget",
 		Long: `With --approved-gateway, send one fixed WP-01 request under a separately installed
-Rancher Desktop/stapis-k3s grant. A protected upstream control record, mounted
+Rancher Desktop/stapis-k3s grant. The approved endpoint selects Chat Completions
+or Responses. Responses must return a completed assistant message with text.
+A protected upstream control record, mounted
 credential, operator-approved prices and one shared persistent goal ledger are
 required. The response records observed usage. Reconcile a separate protected
 operator billing record using --billing-record even after a successful response.
