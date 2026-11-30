@@ -52,7 +52,7 @@ function RemoteProjectCard({ project, canRead, t }: { project: RemoteProject; ca
     {(unlinked || project.generation > 1) && <p className="text-xs text-soft">{t('Generation', '世代')} {project.generation}{unlinked && ' · ' + t('Unlinked', '解除済み')}</p>}
     {pending && <p className={'text-sm ' + wrap}>{t('Creation unconfirmed', '起票結果未確認')} · {pending.title}</p>}
     {lastIssue && !pending && <p className={'text-sm ' + wrap}>
-      {project.goals.length > 1 ? t('Latest source issue', '直近の着手元') : t('Source issue', '着手元')} #{lastIssue.number} {lastIssue.title}
+      #{lastIssue.number} {lastIssue.title}
     </p>}
     {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub access.', '運用担当者に GitHub の権限確認を依頼してください。')}</p>}
     {canRead && !pending && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}

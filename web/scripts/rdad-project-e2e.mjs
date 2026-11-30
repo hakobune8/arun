@@ -182,6 +182,7 @@ async function verifyBrowsers({ page, api }) {
   assert.deepEqual(rows.map(row => [row.id, row.completed, row.total, row.decisions.length]), [['a', 0, 1, 0], ['b', 0, 1, 1]])
   await page.reload()
   await card(page, 'b').getByTestId('project-decision').waitFor()
+  await card(page, 'b').getByRole('link', { name: /^(成果物を確認|Review artifact) · / }).waitFor()
   const mine = /^(あなたの判断待ち|Your decision needed)$/
   await card(page, 'b').getByText(mine).waitFor()
   assert.equal(await card(page, 'a').getByText(mine).count(), 0)
@@ -217,6 +218,7 @@ async function verifyBrowsers({ page, api }) {
   await card(page, 'b').getByTestId('project-decision').click()
   const detail = page.getByTestId('project-detail')
   await detail.getByTestId('rdad-request').waitFor()
+  await detail.getByTestId('rdad-request').getByRole('heading', { name: /^(成果物|Artifact)$/ }).waitFor()
   assert.equal(await detail.getAttribute('data-project-id'), 'b')
   const artifact = await readVerifiedArtifact(page, 'b', reqB, 'Project B\n')
   for (const url of [artifactURL('a', reqB, artifact.sha256), artifactURL('b', reqB, reqA.target.artifacts[0].sha256)]) {

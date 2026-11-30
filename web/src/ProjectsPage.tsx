@@ -188,12 +188,12 @@ function ProjectCard({ project, login, onRefresh, t }: {
       </a></li>)}</ul>}
     {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
       <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
-        {t('Review and decide on the proposal', '変更案を確認して判断')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review proposal', '変更案を確認')} · {wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a>
     </li>)}</ul>}
     {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
       <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-        {t('Review the artifact and decide', '成果物を確認して判断')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
+        {t('Review artifact', '成果物を確認')} · {decision.wp}<ArrowRight aria-hidden="true" className="size-4 shrink-0" />
       </a>
     </li>)}</ul>}
   </article>

@@ -193,7 +193,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
   }
 
   return <section id={requestElementId(request.id)} tabIndex={-1} data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
-    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Review the artifact and decide', '成果物を確認して判断') : t('Review this change', '変更の判断')}</h3>
+    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Artifact', '成果物') : t('Review this change', '変更の判断')}</h3>
       <span className="text-sm text-amber-os">{decision ? actionName(decision.action, t) :
         stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span></div>
     {stopped && <p className="text-sm">{t('The project owner checks the decision authority and deadline.', 'プロジェクトオーナーが判断権限と期限を確認します。')}</p>}
@@ -740,7 +740,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {projectId && work.recoveryRequest?.proposalDigest && (!work.planRevision?.approvedAt || work.planRevision.requestId !== work.recoveryRequest.id) && <a className={button + ' justify-self-start'}
             href={proposalLink(projectId, work.id, work.recoveryRequest)}>
             {proposalReviews?.includes(work.id) && !work.recoveryRequest.review
-              ? t('Review and decide on the proposal', '変更案を確認して判断') : t('View proposal record', '変更案の記録を表示')}</a>}
+              ? t('Review proposal', '変更案を確認') : t('View proposal record', '変更案の記録を表示')}</a>}
           {projectId && earlierProposals.length > 0 && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier plan proposals', '過去の変更案')} ({earlierProposals.length})</summary>
             <ul className="mt-2 grid gap-2 text-sm">{earlierProposals.map(record =>
