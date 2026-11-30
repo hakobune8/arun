@@ -57,7 +57,8 @@ function nextStep(project: Project, login: string, t: T) {
     case 'stopped': {
       const mine = actor.toLowerCase() === login.toLowerCase()
       const recovery = stoppedWorkGuidance(project.reason ?? '', actor, t)
-      if (recovery) return recovery + (mine ? '' : t(' You can wait for the owner.', 'あなたはオーナーの対応を待ってください。'))
+      if (recovery) return recovery + (mine ? t(' You own this step.', 'あなたがこの案件の再開担当です。')
+        : t(' You (' + login + ') can wait for the owner.', 'あなた（' + login + '）はオーナーの対応を待ってください。'))
       return mine ? t('Review the stop reason and recovery instructions.', '停止理由と再開条件を確認してください。')
         : t('Waiting for ' + actor + ' to review the stop reason.', actor + ' が停止理由を確認するのを待っています。')
     }

@@ -151,10 +151,11 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
   const allowed = request.allowedDecisions ?? []
   const granted = (!path || !!decisionExpires) && allowed.length > 0 && overview.operations.includes('decide') && !overview.revoked
   const canDecide = request.state === 'pending' && !decision && granted && current?.result.status === 'Pass' && !expired && !locked
+  const needsReason = (action: Action) => !path || action !== 'approve'
   const payload = (action: Action): Submission => ({ requestId: request.id, target: request.target, action, reason: reason.trim() })
 
   async function submit(body: Submission) {
-    if (inFlight.current || !canDecide || reasonTooLong || !body.reason || !allowed.includes(body.action)) return
+    if (inFlight.current || !canDecide || reasonTooLong || (needsReason(body.action) && !body.reason) || !allowed.includes(body.action)) return
     if (Date.now() >= expires) { setNow(Date.now()); return }
     inFlight.current = true
     setSending(true)
@@ -222,7 +223,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
     </details>
     {decision ? <div role="status" className="break-words rounded-os border border-line p-3 text-sm">
       <strong>{actionName(decision.action, t)}</strong> · {decision.actor} · {when(decision.at)}
-      <p className="mt-1 whitespace-pre-wrap">{decision.reason}</p>
+      {decision.reason && <p className="mt-1 whitespace-pre-wrap">{decision.reason}</p>}
       {saved && <p className="mt-2 text-soft">{t('Refresh to view the updated phase.', '更新すると判断後の Phase を確認できます。')}</p>}
     </div> : request.state === 'pending' && <>
       {expired && <p role="status" className="text-sm text-amber-os">{t('Decision deadline passed.', '判断期限を過ぎています。')}</p>}
@@ -231,12 +232,14 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
         : t('You have read-only access to this WP request.', 'この WP の判断要求は閲覧のみです。')}</p>
       {canDecide && <p className="text-sm text-soft">{t('Approve accepts this candidate. Return requests changes. Reject declines this candidate.',
         '承認でこの候補を受け入れます。差戻しは修正を求め、却下はこの候補を退けます。')}</p>}
-      <label className="grid gap-1.5 text-sm">{t('Decision reason', '判断理由')}
+      <label className="grid gap-1.5 text-sm">{path
+        ? t('Reason (optional for approval, required for return or rejection)', '判断理由（承認は任意、差戻し・却下は必須）')
+        : t('Decision reason', '判断理由')}
         <textarea data-testid="rdad-reason" rows={2} maxLength={2048} value={reason} disabled={!canDecide || sending || !!retry}
           onChange={e => setReason(e.target.value)} className="w-full resize-y rounded-os border border-line bg-void p-2 text-ink focus:border-cyan-os" /></label>
       {reasonTooLong && <p className="text-sm text-amber-os">{t('The reason must fit in 2048 UTF-8 bytes.', '判断理由は UTF-8 で 2048 バイト以内にしてください。')}</p>}
       <div className="flex flex-wrap gap-2">{(['approve', 'return', 'reject'] as const).map(action =>
-        <button key={action} type="button" data-testid={'rdad-' + action} disabled={!canDecide || sending || !!retry || reasonTooLong || !reason.trim() || !allowed.includes(action)}
+        <button key={action} type="button" data-testid={'rdad-' + action} disabled={!canDecide || sending || !!retry || reasonTooLong || (needsReason(action) && !reason.trim()) || !allowed.includes(action)}
           onClick={() => void submit(payload(action))} className={button}>{actionName(action, t)}</button>)}</div>
       {retry && <button type="button" disabled={sending || !canDecide} className={button} onClick={() => void submit(retry)}>{t('Resend the same decision', '同じ判断を再送')}</button>}
     </>}
@@ -558,7 +561,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <summary className="cursor-pointer text-sm">{t('Earlier gate requests', '過去の判断要求')} ({prior.length})</summary>
             {prior.map(r => <div key={r.id} className="mt-3 grid min-w-0 gap-2">
               <p className="break-all text-sm">{r.id} · {r.state}</p><TargetView target={r.target} t={t} />
-              {r.decision && <p className="whitespace-pre-wrap break-words text-sm">{actionName(r.decision.action, t)} · {r.decision.actor} · {when(r.decision.at)} · {r.decision.reason}</p>}
+              {r.decision && <p className="whitespace-pre-wrap break-words text-sm">{actionName(r.decision.action, t)} · {r.decision.actor} · {when(r.decision.at)}{r.decision.reason && <> · {r.decision.reason}</>}</p>}
             </div>)}</details>}
         </article>
       })}

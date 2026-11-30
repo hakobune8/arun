@@ -67,6 +67,18 @@ async function clickAndRead(page, action, url) {
   return response
 }
 
+async function replayOperation(api, url, data) {
+  let replay = await api.post(url, { data })
+  const deadline = Date.now() + 5_000
+  while (replay.status() === 409 && (await replay.json()).error === 'RDAD controller is executing another operation' && Date.now() < deadline) {
+    // A worker can briefly own the writer lease. The payload stays identical.
+    await new Promise(resolve => setTimeout(resolve, 100))
+    replay = await api.post(url, { data })
+  }
+  assert.equal(replay.status(), 200, await replay.text())
+  return replay.json()
+}
+
 async function checkLayout(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, 'horizontal overflow')
 }
@@ -113,16 +125,7 @@ async function registerAndStart({ page, api }) {
     await card(page, id).getByTestId('project-open').click()
     const startURL = projectsURL + '/' + id + '/start'
     const started = await clickAndRead(page, page.getByTestId('project-start'), startURL)
-    const data = started.request().postDataJSON()
-    let replayStart = await api.post(startURL, { data })
-    const deadline = Date.now() + 5_000
-    while (replayStart.status() === 409 && (await replayStart.json()).error === 'RDAD controller is executing another operation' && Date.now() < deadline) {
-      // Reuse the *same* operation key if the startup worker owns the writer lease.
-      await new Promise(resolve => setTimeout(resolve, 100))
-      replayStart = await api.post(startURL, { data })
-    }
-    assert.equal(replayStart.status(), 200, await replayStart.text())
-    const snapshot = await replayStart.json()
+    const snapshot = await replayOperation(api, startURL, started.request().postDataJSON())
     assert.equal(snapshot.phase, id)
     assert.ok(snapshot.work['WP-01'].attempts.length <= 1)
     await page.getByTestId('projects-back').click()
@@ -195,15 +198,34 @@ async function verifyBrowsers({ page, api }) {
     assert.doesNotMatch(await response.text(), /Project [AB]/)
   }
   await checkLayout(page)
-  const reason = 'Browser decision at width ' + viewport.width
-  await detail.getByTestId('rdad-reason').fill(reason)
-  await clickAndRead(page, detail.getByTestId('rdad-approve'), projectsURL + '/b/decide')
+  const field = detail.getByTestId('rdad-reason')
+  const approve = detail.getByTestId('rdad-approve')
+  assert.equal(await field.inputValue(), '')
+  assert.equal(await approve.isEnabled(), true)
+  const reason = width === 1440 ? '' : 'Browser decision at width ' + viewport.width
+  for (const action of ['return', 'reject']) {
+    assert.equal(await detail.getByTestId('rdad-' + action).isDisabled(), true)
+  }
+  if (reason) {
+    await field.fill(reason)
+    for (const action of ['return', 'reject']) {
+      assert.equal(await detail.getByTestId('rdad-' + action).isEnabled(), true)
+    }
+  }
+  const decisionURL = projectsURL + '/b/decide'
+  const submitted = await clickAndRead(page, approve, decisionURL)
+  const initial = (await submitted.json()).requests[reqB.id].decision
   await page.reload()
-  const saved = (await state('b')).requests[reqB.id].decision
-  assert.equal(saved.actor, 'reviewer')
-  assert.equal(saved.action, 'approve')
-  assert.equal(saved.reason, reason)
-  await page.getByTestId('rdad-request').getByText(reason, { exact: true }).waitFor()
+  await page.getByTestId('rdad-request').getByRole('status').filter({ hasText: 'reviewer' }).waitFor()
+  if (reason) await page.getByTestId('rdad-request').getByText(reason, { exact: true }).waitFor()
+  const replayed = await replayOperation(api, decisionURL, submitted.request().postDataJSON())
+  const reloaded = await state('b')
+  assert.deepEqual(reloaded.requests[reqB.id].decision, initial)
+  assert.deepEqual(replayed.requests[reqB.id].decision, initial)
+  assert.equal(initial.actor, 'reviewer')
+  assert.equal(initial.action, 'approve')
+  assert.equal(initial.reason, reason)
+  assert.equal(reloaded.events.filter(e => e.requestId === reqB.id && e.action === 'gate_decided').length, 1)
   await page.getByTestId('projects-back').click()
   await card(page, 'b').waitFor()
   assert.equal(await page.getByTestId('my-decision-count').innerText(), '0')
@@ -227,7 +249,7 @@ try {
     const stoppedCard = card(reviewer.page, stopped.id)
     const language = reviewer.page.getByRole('combobox', { name: /UI language|表示言語/ })
     await language.selectOption('ja')
-    await stoppedCard.getByText(/あなたはオーナーの対応を待ってください/).waitFor()
+    await stoppedCard.getByText(/あなた（reviewer）はオーナーの対応を待ってください/).waitFor()
     const recovery = await stoppedCard.innerText()
     assert.match(recovery, /uninstalled/)
     assert.match(recovery, /owner が運用担当者に利用できる実行環境を確認/)

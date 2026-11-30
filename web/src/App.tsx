@@ -43,7 +43,7 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
           <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
         </select>
         {session?.user && <>
-          <span className="hidden max-w-40 truncate text-sm text-soft sm:inline">{session.user.login}</span>
+          <span className="max-w-full break-all text-sm text-soft">{t('Signed in as', 'ログイン中')} · {session.user.login}</span>
           <a className="inline-flex min-h-9 items-center gap-1 text-sm hover:text-cyan-os" href="/auth/logout">
             <LogOut aria-hidden="true" className="size-4" />{t('Sign out', 'サインアウト')}
           </a>

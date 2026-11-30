@@ -68,7 +68,7 @@ func (c *Controller) DecideBefore(ctx context.Context, actor string, answer Answ
 		decisionCtx = capped
 	}
 	answer.Reason = strings.TrimSpace(answer.Reason)
-	if answer.Reason == "" {
+	if answer.Reason == "" && (c.ProjectID == "" || answer.Action != "approve") {
 		return nil, ErrInvalid
 	}
 	if actor == "" {
