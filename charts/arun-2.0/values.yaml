@@ -8,3 +8,5 @@ authSecret: ""
 tlsSecret: ""
 # Existing GitHub App Secret for linking repositories and working with Issues.
 githubAppSecret: ""
+# Existing model gateway Secret for RFC preparation.
+rfcModelSecret: ""

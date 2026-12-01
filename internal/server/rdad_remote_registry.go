@@ -53,6 +53,10 @@ func validateRemoteGrants(grants []remoteRepositoryGrant) error {
 				return errors.New("invalid registrar in GitHub repository grant")
 			}
 		}
+		if prep := g.RFCPreparation; prep != nil && prep.ModelBudgetDirectory != "" &&
+			(!filepath.IsAbs(prep.ModelBudgetDirectory) || filepath.Clean(prep.ModelBudgetDirectory) != prep.ModelBudgetDirectory) {
+			return errors.New("RFC model budget directory must be an absolute canonical path")
+		}
 		ids[g.RepositoryID] = true
 	}
 	return nil
@@ -137,7 +141,7 @@ func (p *remoteProject) checkRecordSize(size int) error {
 			limit -= arungh.MaxProjectIssueJSON + 1024
 		}
 		if p.RFC != nil && p.RFC.Draft == nil {
-			limit -= maxRFCDraftBytes + 2048
+			limit -= rdad.MaxRFCDraftBytes + 2048
 		}
 	}
 	if size > limit {

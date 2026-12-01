@@ -8,7 +8,7 @@
 | 運用 | 運用担当者が `/Users/ssl222/Downloads/kubeconfig/local.yaml` で接続先を指定。context、クラスタ識別子、namespace、権限を作業前に照合。 |
 | モデル | 両環境とも運用者が指定する `stapis-k3s` の LiteLLM HTTPS エンドポイント。専用資格・許可モデル・価格表・上限を環境ごとに用意。[事前確認](arun-2.0-model-preflight.md) |
 
-環境ごとに専用 PVC、HTTPS origin、OAuth App、対象 repo の Issue 権限を持つ GitHub App を準備します。環境別 values、カタログ、Secret のキー名、PVC の準備は [chart の手順](../charts/arun-2.0/README.md) に従います。リリース用の配布先と信頼済み署名者の指紋は、環境運用者が承認記録から確認します。
+環境ごとに専用 PVC、HTTPS origin、OAuth App、対象 repo の Issue 権限を持つ GitHub App を準備します。 RFC の自動準備には、対象 repo の [モデル予算と接続設定](arun-2.0-rfc-model.md) も用意します。環境別 values、カタログ、Secret のキー名、PVC の準備は [chart の手順](../charts/arun-2.0/README.md) に従います。リリース用の配布先と信頼済み署名者の指紋は、環境運用者が承認記録から確認します。
 
 ## 同じ版を照合する
 
