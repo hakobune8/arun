@@ -114,6 +114,12 @@ Rancher Desktop 用の `arun model-proposal --directory <台帳ディレクト�
 
 対象 WP が現行の Phase で変更案を待っている間だけ送信します。返った編集は、承認済みのパス・ファイル数・作業版・検証契約に照らしてから Controller に渡します。応答の完了 ID と変更案の digest は台帳に、許可範囲内の編集本文は保護された変更案ファイルに記録します。結果が利用できても請求が未照合なら予約を保持します。`--billing-record` で独立した請求記録を取り込みます。同じ実行 ID を指定し直すと記録を再確認でき、送信は繰り返しません。
 
+### 署名付き不合格から残り1回を実行する
+
+Final の第5実行は `model-preflight-revision-5.json` の `failedRetrySHA256` で対象別の承認を指定します。`model-preflight-failed-retry-<SHA256>.evidence` は第4実行のポリシー・ソース案・不合格候補・署名・期限更新済み計画を固定します。署名原本は `model-preflight-failed-receipt-<SHA256>.evidence` に置き、元の計画が指定した独立検証鍵で確認します。
+
+所管者が予約を保持した続行を承認した場合は、不合格からの再試行承認に `retainedReservation` を指定します。`auditSHA256` は `model-preflight-retained-<SHA256>.evidence` の暫定比較を指します。第4実行の確定応答と実行 ID、利用量、元の予約額を照合し、予約を全額控除した残枠に第5実行が収まることを `--inspect` で確認します。暫定比較は請求の精算に使いません。[承認済みの試験範囲](arun-2.0-final-ip.md)
+
 ### Web を変更する代表課題
 
 `builder.webAssets` を有効にする場合、承認済みの変更範囲に Web ソースと生成先の `internal/server/static/` を含めます。モデルに渡す変更範囲はソースです。ソース案の保存直後は `awaiting_web_assets` を返し、Native への受け渡しは生成結果がそろってから行います。請求の予約は同じ実行 ID で維持します。
