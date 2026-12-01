@@ -21,10 +21,12 @@ const base = 'projects/remotes'
 const panel = 'grid min-w-0 content-start gap-3 rounded-os border border-line bg-panel p-4'
 const button = 'inline-flex min-h-10 items-center justify-center justify-self-start rounded-os border border-line px-3 py-1 text-sm disabled:opacity-50'
 const primary = button + ' border-cyan-os/50 text-cyan-os'
+const danger = button + ' border-red-os/60 text-red-os'
+const dialogStyle = 'fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-os border border-line bg-panel p-5 text-ink shadow-xl backdrop:bg-void/80'
 const input = 'mt-1 block min-h-10 w-full min-w-0 rounded-os border border-line bg-void px-3 py-2 text-ink'
 const wrap = '[overflow-wrap:anywhere]'
 
-function remoteLink(p: RemoteProject) {
+function remoteLink(p: Pick<RemoteProject, 'id' | 'generation'>) {
   return '#repositories/' + encodeURIComponent(p.id) + '/' + p.generation
 }
 
@@ -37,6 +39,60 @@ function errorText(err: unknown, t: T) {
 
 function post<T = unknown>(path: string, body: object) {
   return read<T>(base + '/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+}
+
+type IssueDraft = { mode: 'read' | 'create'; issue: string; title: string; body: string }
+type IssueResult = { status?: string; operationId?: string; issue?: Issue }
+type RemoteBinding = Pick<RemoteProject, 'id' | 'generation' | 'state'>
+const emptyIssue: IssueDraft = {mode: 'read', issue: '', title: '', body: ''}
+const issueOperationKey = (login: string, p: RemoteBinding) =>
+  'arun.issue-operation.' + JSON.stringify([login.toLowerCase(), p.id, p.generation])
+
+function storeIssueOperation(key: string, id: string) {
+  try { if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key) } catch { /* The server also holds the operation. */ }
+}
+
+function issuePost(project: RemoteBinding, action: IssueDraft['mode'] | 'reconcile', operationId: string, draft: IssueDraft) {
+  return post<IssueResult>(encodeURIComponent(project.id) + '/issues/' + action, {
+    generation: project.generation, operationId,
+    ...(action === 'read' && {issue: draft.issue.trim()}),
+    ...(action === 'create' && {title: draft.title.trim(), body: draft.body}),
+  })
+}
+
+function issueRejected(err: unknown) {
+  return err instanceof ApiError && [400,401,403,404,422,507].includes(err.status)
+}
+
+function IssueFields({ draft, setDraft, repo, confirming, busy, t }: {
+  draft: IssueDraft; setDraft: (draft: IssueDraft) => void; repo: Repository; confirming: boolean; busy: boolean; t: T
+}) {
+  const modeName = useId()
+  const create = repo.canCreate && draft.mode === 'create'
+  if (confirming) return <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}>
+    <dl className="rdad-facts text-sm"><div><dt>{t('Repository', '起票先')}</dt><dd>{repo.fullName}</dd></div></dl>
+    <h3 className="font-semibold">{draft.title.trim()}</h3>
+    <p className="whitespace-pre-wrap text-sm">{draft.body || t('No description', '本文なし')}</p>
+  </div>
+  return <>
+    <fieldset className="flex flex-wrap gap-2 text-sm" disabled={busy}>
+      <legend className="sr-only">{t('Source issue options', '起点 Issue の登録方法')}</legend>
+      <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2">
+        <input name={modeName} type="radio" className="accent-cyan-os" checked={!create} onChange={() => setDraft({...draft, mode: 'read'})} />
+        {t('Choose an existing issue', '既存 Issue を指定')}
+      </label>
+      <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2 has-disabled:cursor-default has-disabled:text-soft">
+        <input name={modeName} type="radio" className="accent-cyan-os" disabled={!repo.canCreate} checked={create} onChange={() => setDraft({...draft, mode: 'create'})} />
+        {t('Create a new issue', '新規作成')}
+      </label>
+    </fieldset>
+    {create ? <>
+      <label className="text-sm">{t('Title', 'タイトル')}<input className={input} required value={draft.title} disabled={busy} onChange={e => setDraft({...draft, title: e.target.value})} /></label>
+      <label className="text-sm">{t('Description', '本文')}<textarea className={input} rows={4} value={draft.body} disabled={busy} onChange={e => setDraft({...draft, body: e.target.value})} /></label>
+    </> : <label className="text-sm">{t('Issue number or URL', 'Issue 番号または URL')}
+      <input className={input} required value={draft.issue} disabled={busy} onChange={e => setDraft({...draft, issue: e.target.value})} />
+    </label>}
+  </>
 }
 
 function statusOf(p: RemoteProject, canRead: boolean, t: T) {
@@ -90,7 +146,7 @@ function RepositoryCard({ project, canRead, t }: { project: RemoteProject; canRe
   </article>
 }
 
-function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Legacy[]; changed: () => void; t: T }) {
+function NewProject({ index, legacy, login, changed, t }: { index: Remotes; legacy: Legacy[]; login: string; changed: () => void; t: T }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const title = useId()
@@ -102,11 +158,84 @@ function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Leg
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const [draft, setDraft] = useState(emptyIssue)
+  const [review, setReview] = useState(false)
+  const [linked, setLinked] = useState<{project: RemoteBinding; repo: Repository} | null>(null)
+  const [awaitingIssue, setAwaitingIssue] = useState(false)
   const operation = useRef({ key: '', id: '' })
   const choices = index.repositories.filter(r => r.canLink && !index.projects.some(p => p.repositoryId === r.repositoryId && p.state === 'active'))
-  const repo = choices.find(r => r.repositoryId === repoId)
+  const repo = linked?.repo ?? choices.find(r => r.repositoryId === repoId)
   const legacyChoices = legacy.filter(l => !index.projects.some(p => p.legacyProjectId === l.id))
   const legacyTarget = showLegacy ? legacyChoices.find(l => l.id === legacyId) : undefined
+  const action = repo?.canCreate ? draft.mode : 'read'
+  const confirming = !legacyTarget && action === 'create' && review
+  const issueOperation = useRef({key: '', id: ''})
+  const ready = legacyTarget || (action === 'read' ? draft.issue.trim() : draft.title.trim())
+
+  async function register(repo: Repository) {
+    if (busy || !ready || awaitingIssue) return
+    if (!legacyTarget && action === 'create' && !review) {
+      setError('')
+      setReview(true)
+      return
+    }
+    const projectName = legacyTarget ? '' : name.trim()
+    let project = linked?.project
+    setBusy(true)
+    setError('')
+    try {
+      if (!project) {
+        const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation))
+        const key = JSON.stringify([repo.repositoryId, generation, legacyTarget?.id, projectName])
+        if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID()}
+        project = await post<RemoteBinding>('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current.id,
+          ...(legacyTarget && { legacyProjectId: legacyTarget.id }), ...(projectName && { name: projectName }) })
+        if (!project.id || project.generation !== generation + 1 || project.state !== 'active') throw new Error('Registration reply did not match')
+        operation.current = {key: '', id: ''}
+      }
+      if (!legacyTarget) {
+        setLinked({project, repo})
+        const key = JSON.stringify([project.id, project.generation, action, action === 'read' ? draft.issue.trim() : [draft.title.trim(), draft.body]])
+        if (issueOperation.current.key !== key) issueOperation.current = {key, id: crypto.randomUUID()}
+        const pendingKey = issueOperationKey(login, project)
+        if (action === 'create') storeIssueOperation(pendingKey, issueOperation.current.id)
+        try {
+          const id = issueOperation.current.id
+          const result = await issuePost(project, action, id, draft)
+          const pending = action === 'create' && result.status === 'pending'
+          if (result.operationId !== id || (!pending && result.issue?.repositoryId !== repo.repositoryId)) {
+            throw new Error('Issue reply did not match')
+          }
+          if (pending) {
+            setAwaitingIssue(true)
+            return
+          }
+          if (action === 'create') storeIssueOperation(pendingKey, '')
+        } catch (err) {
+          if (action === 'create' && !issueRejected(err)) {
+            setAwaitingIssue(true)
+            return
+          }
+          if (action === 'create') {
+            storeIssueOperation(pendingKey, '')
+            issueOperation.current = {key: '', id: ''}
+            setReview(false)
+          }
+          throw err
+        }
+      }
+      const displayName = legacyTarget?.name || projectName || repo.fullName
+      setNotice(legacyTarget ? t('Repository linked to “' + displayName + '”.', '「' + displayName + '」に紐付けました。')
+        : t('Created “' + displayName + '” with its source issue.', '「' + displayName + '」を起点 Issue とともに作成しました。'))
+      setLinked(null)
+      dialog.current?.close()
+      changed()
+    } catch (err) {
+      setError(!project && err instanceof ApiError && err.status === 409
+        ? t('Refresh the project list before trying again.', '一覧を更新してからやり直してください。')
+        : errorText(err, t))
+    } finally { setBusy(false) }
+  }
 
   return <>
     <button ref={trigger} data-testid="new-project-menu" className={primary + ' gap-2'} aria-haspopup="dialog"
@@ -115,50 +244,35 @@ function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Leg
     </button>
     <p role="status" className={'text-sm text-green-os empty:hidden ' + wrap}>{notice}</p>
     <dialog ref={dialog} aria-labelledby={title}
-      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-os border border-line bg-panel p-5 text-ink shadow-xl backdrop:bg-void/80"
+      className={dialogStyle}
       onCancel={event => { if (busy) event.preventDefault() }} onClose={() => {
+        if (linked) changed()
         setRepoId(0); setName(''); setLegacyId(''); setShowLegacy(false); setError('')
+        setDraft(emptyIssue); setReview(false); setLinked(null); setAwaitingIssue(false)
+        issueOperation.current = {key: '', id: ''}
         trigger.current?.focus()
       }}>
       <h2 id={title} className="text-xl font-semibold">{t('New project', '新規プロジェクト')}</h2>
-      <form className="mt-4 grid gap-4" onSubmit={async event => {
-        event.preventDefault()
-        if (busy || !repo) return
-        const projectName = legacyTarget ? '' : name.trim()
-        const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation))
-        const key = JSON.stringify([repo.repositoryId, generation, legacyTarget?.id, projectName])
-        if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID()}
-        setBusy(true); setError('')
-        try {
-          await post('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current.id,
-            ...(legacyTarget && { legacyProjectId: legacyTarget.id }), ...(projectName && { name: projectName }) })
-          operation.current = {key: '', id: ''}
-          dialog.current?.close()
-          const displayName = legacyTarget?.name || projectName || repo.fullName
-          setNotice(legacyTarget ? t('Repository linked to “' + displayName + '”.', '「' + displayName + '」に紐付けました。')
-            : t('Created “' + displayName + '”.', '「' + displayName + '」を作成しました。'))
-          changed()
-        } catch (err) {
-          setError(err instanceof ApiError && err.status === 409
-            ? t('Refresh the project list before trying again.', '一覧を更新してからやり直してください。')
-            : errorText(err, t))
-        } finally { setBusy(false) }
-      }}>
-        {choices.length ? <>
+      <form className="mt-4 grid gap-4" onSubmit={event => { event.preventDefault(); if (repo) void register(repo) }}>
+        {awaitingIssue && linked ? <p role="status" className="text-sm">
+          {t('Project registered. Check the issue creation result in the project.', 'プロジェクトを登録しました。起票結果はプロジェクト詳細で照合してください。')}
+        </p> : (choices.length > 0 || linked) ? <>
           {!legacyTarget && <label className="text-sm">{t('Project name (optional)', 'プロジェクト名（任意）')}
-            <input className={input} maxLength={80} value={name} disabled={busy}
+            <input className={input} maxLength={80} value={name} disabled={busy || confirming || !!linked}
               placeholder={repo?.fullName || t('Defaults to the repository name', '未入力ならリポジトリ名')} onChange={event => setName(event.target.value)} />
           </label>}
           <div className="text-sm">
             <label htmlFor={repositoryField}>{t('GitHub repository', 'GitHub リポジトリ')}</label>
-            <select id={repositoryField} className={input} aria-describedby={repo ? repositoryField + '-access' : undefined} required value={repo?.repositoryId ?? ''} disabled={busy} onChange={event => setRepoId(Number(event.target.value))}>
+            <select id={repositoryField} className={input} aria-describedby={repo ? repositoryField + '-access' : undefined} required value={repo?.repositoryId ?? ''} disabled={busy || confirming || !!linked} onChange={event => {
+              setRepoId(Number(event.target.value)); setDraft(emptyIssue); setError('')
+            }}>
               <option value="" disabled>{t('Select a repository', '選択してください')}</option>
-              {choices.map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
+              {(linked ? [linked.repo] : choices).map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
             </select>
             {repo && <p id={repositoryField + '-access'} className="mt-1 text-xs text-soft">{repo.canCreate
               ? t('Issues: read and create', 'Issue の読取と起票が可能') : t('Issues: read only', 'Issue は読取のみ')}</p>}
           </div>
-          {legacyChoices.length > 0 && <details open={showLegacy} onToggle={event => setShowLegacy(event.currentTarget.open)}>
+          {!linked && !confirming && legacyChoices.length > 0 && <details open={showLegacy} onToggle={event => setShowLegacy(event.currentTarget.open)}>
             <summary className="cursor-pointer text-sm text-soft">{t('Link to an existing project', '既存プロジェクトに紐付ける')}</summary>
             <label className="mt-2 block text-sm">{t('Existing project', '既存プロジェクト')}
               <select className={input} value={legacyTarget?.id ?? ''} disabled={busy} onChange={event => setLegacyId(event.target.value)}>
@@ -171,13 +285,27 @@ function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Leg
                 '「' + legacyTarget.name + '」に ' + repo.fullName + ' を紐付けます。履歴は残ります。')}
             </p>}
           </details>}
+          {repo && !legacyTarget && <section className="grid gap-3 border-t border-line pt-3" aria-label={t('Source issue', '起点 Issue')}>
+            <h3 className="font-semibold">{confirming ? t('Review the new source issue', '起点 Issue の作成内容を確認') : t('Source issue', '起点 Issue')}</h3>
+            <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
+          </section>}
+          {linked && <p role="status" className="text-sm text-soft">
+            {t('Project registered. Finish setting its source issue.', 'プロジェクトを登録しました。起点 Issue の設定を完了してください。')}
+          </p>}
         </> : <p className="text-sm">{t('No repositories available to link.', '紐付けられるリポジトリがありません。')}</p>}
         {error && <p role="alert" className={'text-sm text-red-os ' + wrap}>{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
-          <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t('Cancel', 'キャンセル')}</button>
-          {choices.length > 0 && <button type="submit" className={primary} disabled={busy || !repo}>
-            {legacyTarget ? t('Link repository', '紐付ける') : t('Create project', '作成')}
+          <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>
+            {linked ? t('Close', '閉じる') : t('Cancel', 'キャンセル')}
+          </button>
+          {confirming && !awaitingIssue && <button className={button} type="button" disabled={busy} onClick={() => setReview(false)}>
+            {t('Edit', '編集に戻る')}
           </button>}
+          {awaitingIssue && linked ? <a className={primary} href={remoteLink(linked.project)}>{t('Open project', 'プロジェクトを開く')}</a>
+            : (choices.length > 0 || linked) && <button type="submit" className={primary} disabled={busy || !repo || !ready}>
+              {legacyTarget ? t('Link repository', '紐付ける') : action === 'read' ? t('Create project', '作成')
+                : confirming ? t('Create project and GitHub issue', 'GitHub に起票して作成') : t('Review issue', '起票内容を確認')}
+            </button>}
         </div>
       </form>
     </dialog>
@@ -202,15 +330,12 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
 }
 
 function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?: Repository; login: string; changed: () => void; t: T }) {
-  const [mode, setMode] = useState<'read'|'create'>('read')
-  const [issue, setIssue] = useState('')
-  const [title, setTitle] = useState('')
-  const [body, setBody] = useState('')
+  const [draft, setDraft] = useState(emptyIssue)
   const [review, setReview] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
-  const pendingKey = 'arun.issue-operation.' + JSON.stringify([login.toLowerCase(), p.id, p.generation])
+  const pendingKey = issueOperationKey(login, p)
   const [localId, setLocalId] = useState(() => { try { return sessionStorage.getItem(pendingKey) || '' } catch { return '' } })
   const readOperation = useRef({ input: '', id: '' })
   const creating = useRef(false)
@@ -218,7 +343,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
   const pendingId = p.pending?.operationId || (saved ? '' : localId)
   function remember(id: string) {
     setLocalId(id)
-    try { if (id) sessionStorage.setItem(pendingKey, id); else sessionStorage.removeItem(pendingKey) } catch { /* The server also holds the operation. */ }
+    storeIssueOperation(pendingKey, id)
   }
   useEffect(() => {
     if (saved) { try { sessionStorage.removeItem(pendingKey) } catch { /* Optional across reloads. */ } }
@@ -228,32 +353,31 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     creating.current = true; setBusy(true); setMessage(''); setError('')
     let id = pendingId
     if (action === 'read') {
-      if (readOperation.current.input !== issue.trim()) readOperation.current = {input: issue.trim(), id: crypto.randomUUID()}
+      if (readOperation.current.input !== draft.issue.trim()) readOperation.current = {input: draft.issue.trim(), id: crypto.randomUUID()}
       id = readOperation.current.id
     }
     if (action === 'create') { id = crypto.randomUUID(); remember(id) }
     try {
-      const result = await post<{status?: string; operationId?: string}>(encodeURIComponent(p.id) + '/issues/' + action, { generation: p.generation, operationId: id,
-        ...(action === 'read' && {issue: issue.trim()}), ...(action === 'create' && {title: title.trim(), body}) })
+      const result = await issuePost(p, action, id, draft)
       if (action === 'reconcile' && result.status === 'not_submitted') {
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
-        setMode('create'); setReview(false)
+        setDraft({...draft, mode: 'create'}); setReview(false)
         setMessage(t('GitHub never received the request. To create the issue, review it again.',
           'GitHub への送信はありませんでした。起票するには、内容をもう一度確認してください。'))
         return
       }
-      if (action === 'read') { setIssue(''); readOperation.current = { input: '', id: '' } }
+      if (action === 'read') { setDraft({...draft, issue: ''}); readOperation.current = { input: '', id: '' } }
       if (action === 'create' || (action === 'reconcile' && localId === id && result.status !== 'pending')) {
-        setReview(false); setTitle(''); setBody('')
+        setReview(false); setDraft({...draft, title: '', body: ''})
       }
       if (result.status !== 'pending') setMessage(t('Source issue saved.', '起点 Issue を登録しました。'))
     } catch (err) {
-      if (action === 'create' && err instanceof ApiError && [400,401,403,404,422,507].includes(err.status)) remember('')
+      if (action === 'create' && issueRejected(err)) remember('')
       setError(errorText(err, t))
     } finally { changed(); setBusy(false); creating.current = false }
   }
-  const activeMode = repo?.canCreate ? mode : 'read'
+  const activeMode = repo?.canCreate ? draft.mode : 'read'
   const confirming = activeMode === 'create' && review
   if (!repo && !pendingId) return null
   return <section className={panel}>
@@ -270,30 +394,12 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       if (activeMode === 'create' && !review) { setReview(true); setError(''); setMessage(''); return }
       void submit(activeMode)
     }}>
-      {!confirming && <>
-        <p className="text-sm text-soft">{t(
-          'The source issue defines the work. The Phase Tracking Issue is the agent’s record of phase progress.',
-          '起点 Issue は開発依頼の入力です。Phase Tracking Issue はエージェントが進捗を管理する記録です。')}</p>
-        <fieldset className="flex flex-wrap gap-2 text-sm" disabled={busy}>
-          <legend className="sr-only">{t('Source issue options', '起点 Issue の登録方法')}</legend>
-          <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2">
-            <input name="issue-mode" type="radio" className="accent-cyan-os" checked={activeMode === 'read'} onChange={() => { setMode('read'); setError('') }} />
-            {t('Choose an existing issue', '既存 Issue を指定')}
-          </label>
-          <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2 has-disabled:cursor-default has-disabled:text-soft">
-            <input name="issue-mode" type="radio" className="accent-cyan-os" disabled={!repo.canCreate} checked={activeMode === 'create'} onChange={() => { setMode('create'); setError('') }} />
-            {t('Create a new issue', '新規作成')}
-          </label>
-        </fieldset>
-      </>}
+      {!confirming && <p className="text-sm text-soft">{t(
+        'The source issue defines the work. The Phase Tracking Issue is the agent’s record of phase progress.',
+        '起点 Issue は開発依頼の入力です。Phase Tracking Issue はエージェントが進捗を管理する記録です。')}</p>}
       {!repo.canCreate && <p className="text-sm text-soft">{t('Read-only access', '読取専用')}</p>}
-      {activeMode === 'read' ? <label className="text-sm">{t('Issue number or URL', 'Issue 番号または URL')}
-        <input className={input} required value={issue} disabled={busy} onChange={e => setIssue(e.target.value)} /></label>
-        : confirming ? <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}>
-          <dl className="rdad-facts text-sm"><div><dt>{t('Repository', '起票先')}</dt><dd>{p.fullName}</dd></div></dl><h3 className="font-semibold">{title.trim()}</h3><p className="whitespace-pre-wrap text-sm">{body || t('No description', '本文なし')}</p>
-        </div> : <><label className="text-sm">{t('Title', 'タイトル')}<input className={input} required value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
-          <label className="text-sm">{t('Description', '本文')}<textarea className={input} rows={4} value={body} disabled={busy} onChange={e => setBody(e.target.value)} /></label></>}
-      <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !issue.trim() : !title.trim())}>
+      <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
+      <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
           {activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
         {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
       </div>
@@ -304,22 +410,39 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
 }
 
 function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T }) {
-  const [review, setReview] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const title = useId()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const operation = useRef('')
   const blocked = p.holdReason || (p.pending && t('Check the issue creation result first.', '先に起票結果を照合してください。'))
   return <section className={panel} aria-label={t('Repository link', 'リポジトリとの紐付け')}>
-    {blocked ? <div className={'grid gap-1 ' + wrap}><p>{t('Unlink on hold', '解除を保留')}</p><p className="text-sm text-soft">{blocked}</p></div> : review
-      ? <><p className={wrap}>{t('Unlink ' + p.fullName + ' (generation ' + p.generation + ')? GitHub issues and ARUN history are kept.', p.fullName + '（世代 ' + p.generation + '）の紐付けを解除しますか。GitHub の Issue と ARUN の履歴は残ります。')}</p>
-        <div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={async () => {
+    {blocked ? <div className={'grid gap-1 ' + wrap}><p>{t('Unlink on hold', '解除を保留')}</p><p className="text-sm text-soft">{blocked}</p></div>
+      : <button className={danger} aria-haspopup="dialog" onClick={() => {
+        if (!operation.current) operation.current = crypto.randomUUID()
+        setError('')
+        dialog.current?.showModal()
+      }}>{t('Unlink repository', '紐付けを解除')}</button>}
+    <dialog ref={dialog} aria-labelledby={title} className={dialogStyle} onCancel={event => { if (busy) event.preventDefault() }}>
+      <h2 id={title} className="text-xl font-semibold text-red-os">{t('Unlink this project?', '紐付けを解除しますか？')}</h2>
+      <p className={'mt-3 font-medium ' + wrap}>{p.name}{p.name !== p.fullName && <span className="ml-2 text-sm text-soft">{p.fullName}</span>}</p>
+      <p className="mt-2 text-sm">{t('Unlinking closes this registration for future ARUN work. GitHub issues and ARUN history are kept.',
+        '解除すると、この登録では ARUN の作業を開始・再開できなくなります。GitHub の Issue と ARUN の履歴は残ります。')}</p>
+      <p className="mt-2 text-sm text-soft">{t('If work or cost reconciliation is still open, finish it before unlinking.',
+        '進行中の作業や未精算の処理がある場合は、解消するまで解除が保留されます。')}</p>
+      {(error || blocked) && <p role="alert" className={'mt-2 text-sm text-red-os ' + wrap}>{error || blocked}</p>}
+      <div className="mt-4 flex flex-wrap justify-end gap-2">
+        <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t('Cancel', 'キャンセル')}</button>
+        <button className={button + ' border-red-os/60 bg-red-os/20 text-red-os'} type="button" disabled={busy || !!blocked} onClick={async () => {
           setBusy(true); setError('')
-          try { await post('unlink', {projectId: p.id, generation: p.generation, operationId: operation.current}); setReview(false) }
-          catch (err) { setError(errorText(err, t)) }
+          try {
+            await post('unlink', {projectId: p.id, generation: p.generation, operationId: operation.current})
+            dialog.current?.close()
+          } catch (err) { setError(errorText(err, t)) }
           finally { changed(); setBusy(false) }
-        }}>{t('Confirm unlink', '解除を確定')}</button><button className={button} disabled={busy} onClick={() => setReview(false)}>{t('Cancel', 'キャンセル')}</button></div></>
-      : <button className={button} onClick={() => { operation.current = crypto.randomUUID(); setReview(true) }}>{t('Unlink repository', '紐付けを解除')}</button>}
-    {error && <p role="alert">{error}</p>}
+        }}>{t('Confirm unlink', '解除を確定')}</button>
+      </div>
+    </dialog>
   </section>
 }
 
@@ -402,5 +525,5 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       <h2 id="project-registration-history" className="text-xl font-semibold">{t('Registration history', '登録履歴')}</h2>
       <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
     </section>}
-  </>, index.repositories.length > 0 && <NewProject index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
+  </>, index.repositories.length > 0 && <NewProject index={index} login={login} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
 }

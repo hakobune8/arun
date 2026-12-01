@@ -17,7 +17,7 @@ export async function checkRemoteProjects(browser, origin, width) {
   let alphaReadable = true
   let loseResponse = true
   let loseLinkResponse = false
-  const linkOperations = new Set()
+  const linkOperations = new Map()
   let dropBeforeServer = false
   let unsentId = ''
   page.on('pageerror', err => clientErrors.push(err.message))
@@ -64,32 +64,52 @@ export async function checkRemoteProjects(browser, origin, width) {
     writes.push({op,...payload})
     assert.match(payload.operationId,/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/)
     if (op==='link') {
-      if (linkOperations.has(payload.operationId)) return route.fulfill({json:{ok:true}})
+      if (linkOperations.has(payload.operationId)) return route.fulfill({json:linkOperations.get(payload.operationId)})
       const r=repositories.find(r=>r.repositoryId===payload.repositoryId)
       const generations=projects.filter(p=>p.repositoryId===r.repositoryId)
       assert.ok(generations.every(p=>p.state==='unlinked'))
       assert.equal(payload.generation,Math.max(0,...generations.map(p=>p.generation)))
       projects.push({id:'p'+r.repositoryId, name:payload.name || r.fullName, fullName:r.fullName, repositoryId:r.repositoryId,
         generation:payload.generation+1,state:'active',goals:[],legacyProjectId:payload.legacyProjectId})
-      linkOperations.add(payload.operationId)
+      const result={id:'p'+r.repositoryId, generation:payload.generation+1, state:'active'}
+      linkOperations.set(payload.operationId,result)
       if (loseLinkResponse) {loseLinkResponse=false; return route.abort('connectionreset')}
+      return route.fulfill({json:result})
     } else {
       const p=projects.find(p => p.id===(op==='unlink'?payload.projectId:op.split('/')[0]) && p.generation===payload.generation)
       assert.ok(p)
       assert.equal(p.state,'active')
-      if (op==='unlink') { assert.ok(!p.holdReason && !p.pending); p.state='unlinked' }
+      if (op==='unlink') {
+        if (p.holdReason || p.pending) return route.fulfill({status:409,json:{error:p.holdReason || '先に照合してください。'}})
+        p.state='unlinked'
+      }
       else if (op.endsWith('/create')) {
-        assert.equal(p.repositoryId,42); assert.equal(payload.title,'公開するタイトル');assert.equal(payload.body,'確認した本文。')
+        assert.equal(p.repositoryId,42)
+        if (p.generation===2) {
+          assert.equal(payload.title,'次の作業を始める')
+          assert.equal(payload.body,'起点 Issue の本文。')
+          const issue=ticket(p,10,payload.title,payload.body)
+          if (width===390) {
+            p.goals.push({operationId:payload.operationId,issue})
+            return route.fulfill({json:{operationId:payload.operationId,issue}})
+          }
+          p.pending={operationId:payload.operationId,title:payload.title}
+          return route.abort('connectionreset')
+        }
+        assert.equal(payload.title,'公開するタイトル')
+        assert.equal(payload.body,'確認した本文。')
         p.pending={operationId:payload.operationId,title:payload.title}
         if (loseResponse) {loseResponse=false; return route.abort('connectionreset')}
       } else if (op.endsWith('/reconcile')) {
         if (payload.operationId===unsentId) return route.fulfill({json:{status:'not_submitted',operationId:unsentId}})
         assert.equal(payload.operationId,p.pending.operationId)
-        p.goals.push({operationId:payload.operationId,issue:ticket(p,payload.operationId==='other-tab'?9:8,p.pending.title,'確認した本文。\n\n<!-- arun:issue-operation='+payload.operationId+' -->')})
+        p.goals.push({operationId:payload.operationId,issue:ticket(p,p.generation===2?10:payload.operationId==='other-tab'?9:8,p.pending.title,'確認した本文。\n\n<!-- arun:issue-operation='+payload.operationId+' -->')})
         delete p.pending
       } else if (op.endsWith('/read')) {
         if (payload.issue!=='7' && payload.issue!=='https://github.com/'+p.fullName+'/issues/7') return route.fulfill({status:400,json:{error:'紐付け先と異なるリポジトリです。'}})
-        p.goals.push({operationId:payload.operationId,issue:ticket(p,7,p.repositoryId===42?'通知設定を見直す':'在庫表を更新する','取得時の本文。')})
+        const issue=ticket(p,7,p.repositoryId===42?'通知設定を見直す':'在庫表を更新する','取得時の本文。')
+        if (!p.goals.some(g=>g.operationId===payload.operationId)) p.goals.push({operationId:payload.operationId,issue})
+        return route.fulfill({json:{operationId:payload.operationId,issue}})
       } else unexpected.push(op)
     }
     return route.fulfill({json:{ok:true}})
@@ -109,34 +129,68 @@ export async function checkRemoteProjects(browser, origin, width) {
   const nameField = dialog.getByRole('textbox',{name:'プロジェクト名（任意）'})
   const repositoryPicker = dialog.getByRole('combobox',{name:'GitHub リポジトリ',exact:true})
   const betaName = '在庫レポート'
-  async function link(repo, {legacy=false, name='', retry=false} = {}) {
-    const before=writes.filter(w=>w.op==='link').length
+  async function link(repo, {legacy=false, name='', retry=false, newIssue=false} = {}) {
+    const before=writes.length
     await createProject.click()
     await repositoryPicker.selectOption(String(repo.repositoryId))
     if (legacy) {
       await dialog.getByText('既存プロジェクトに紐付ける',{exact:true}).click()
       await dialog.getByRole('combobox',{name:'既存プロジェクト',exact:true}).selectOption('legacy')
       await dialog.getByText('「' + projectName + '」に ' + repo.fullName + ' を紐付けます。履歴は残ります。',{exact:true}).waitFor()
-    } else if (name) {
-      await nameField.fill('  ' + name + '  ')
+    } else {
+      if (name) await nameField.fill('  ' + name + '  ')
+      const createIssue = dialog.getByRole('radio',{name:'新規作成',exact:true})
+      if (newIssue) {
+        await createIssue.check()
+        await dialog.getByLabel('タイトル').fill('次の作業を始める')
+        await dialog.getByLabel('本文').fill('起点 Issue の本文。')
+        await dialog.getByRole('button',{name:'起票内容を確認',exact:true}).click()
+        await dialog.getByText('起点 Issue の作成内容を確認',{exact:true}).waitFor()
+        await dialog.getByText('起点 Issue の本文。',{exact:true}).waitFor()
+        await page.screenshot({path:`../tmp/wp03-project-create-issue-${width}.png`})
+      } else {
+        assert.ok(await createIssue.isDisabled())
+        assert.ok(await dialog.getByRole('button',{name:'作成',exact:true}).isDisabled())
+        const issueField = dialog.getByLabel('Issue 番号または URL')
+        await issueField.fill('https://github.com/sample/alpha/issues/7')
+        const refocus = page.waitForResponse(response => response.url().endsWith('/api/rdad/projects/remotes'))
+        await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await refocus
+        assert.equal(await issueField.inputValue(),'https://github.com/sample/alpha/issues/7')
+        await page.screenshot({path:`../tmp/wp03-project-select-issue-${width}.png`})
+      }
     }
-    assert.equal(writes.filter(w=>w.op==='link').length,before)
+    assert.equal(writes.length,before)
     const nextGeneration = Math.max(0,...projects.filter(p=>p.repositoryId===repo.repositoryId).map(p=>p.generation))+1
-    const submit = dialog.getByRole('button',{name:legacy?'紐付ける':'作成',exact:true})
+    const submit = dialog.getByRole('button',{name:legacy?'紐付ける':newIssue?'GitHub に起票して作成':'作成',exact:true})
     await submit.click()
     if (retry) {
       await dialog.getByRole('alert').waitFor()
       assert.equal(await nameField.inputValue(),'  ' + name + '  ')
+      assert.equal(writes.slice(before).filter(w=>w.op.endsWith('/read')).length,0)
       await submit.click()
+    }
+    if (!legacy && !newIssue) {
+      await dialog.getByRole('alert').filter({hasText:'紐付け先と異なるリポジトリ'}).waitFor()
+      await dialog.getByLabel('Issue 番号または URL').fill('https://github.com/'+repo.fullName+'/issues/7')
+      await submit.click()
+      assert.equal(writes.slice(before).filter(w=>w.op.endsWith('/read')).length,2)
+    }
+    if (newIssue && width===1440) {
+      await dialog.getByText(/起票結果はプロジェクト詳細で照合/).waitFor()
+      assert.equal(writes.slice(before).filter(w=>w.op.endsWith('/create')).length,1)
+      await dialog.getByRole('link',{name:'プロジェクトを開く',exact:true}).click()
+      await detail.getByRole('button',{name:'起票結果を照合',exact:true}).click()
+      await detail.getByText('#10 次の作業を始める',{exact:true}).waitFor()
+      await back()
     }
     await dialog.waitFor({state:'hidden'})
     await repoLink(legacy ? localCard : overview, name || repo.fullName, nextGeneration).waitFor()
-    assert.equal(await createProject.evaluate(trigger => trigger === document.activeElement),true)
-    if (retry) {
-      const attempts=writes.filter(w=>w.op==='link').slice(before)
-      assert.equal(attempts.length,2)
-      assert.deepEqual(attempts[0],attempts[1])
-    }
+    if (!newIssue || width===390) assert.equal(await createProject.evaluate(trigger => trigger === document.activeElement),true)
+    const attempts=writes.slice(before).filter(w=>w.op==='link')
+    assert.equal(attempts.length,retry?2:1)
+    if (retry) assert.deepEqual(attempts[0],attempts[1])
+    if (newIssue) assert.equal(writes.slice(before).filter(w=>w.op.endsWith('/create')).length,1)
   }
   async function back() {
     await page.getByRole('link',{name:'プロジェクト一覧に戻る',exact:true}).click()
@@ -222,10 +276,8 @@ export async function checkRemoteProjects(browser, origin, width) {
     loseLinkResponse=true
     await link(repositories[1],{name:betaName,retry:true})
     await open(betaName,1)
-    assert.equal(await detail.getByText('sample/beta',{exact:true}).isVisible(),true)
+    assert.equal(await detail.getByText('sample/beta',{exact:true}).filter({visible:true}).isVisible(),true)
     assert.ok(await page.getByRole('radio',{name:'新規作成'}).isDisabled())
-    await page.getByLabel('Issue 番号または URL').fill('https://github.com/sample/beta/issues/7')
-    await button('起点 Issue に登録').click()
     await detail.getByText('取得時の本文。',{exact:true}).waitFor()
     assert.equal(await detail.getByRole('link',{name:'sample/beta#7'}).getAttribute('href'),'https://github.com/sample/beta/issues/7')
     await back()
@@ -293,15 +345,33 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(await button('解除を確定').count(),0)
     delete projects[0].holdReason
     await page.reload()
-    await button('紐付けを解除').click()
-    await button('解除を確定').click()
+    const unlink = button('紐付けを解除')
+    const confirm = page.getByRole('dialog',{name:'紐付けを解除しますか？',exact:true})
+    assert.match(await unlink.getAttribute('class'),/text-red-os/)
+    const priorUnlinks = writes.filter(w=>w.op==='unlink').length
+    await unlink.click()
+    assert.equal(await confirm.getByRole('button',{name:'キャンセル',exact:true}).evaluate(cancel => cancel===document.activeElement),true)
+    await confirm.getByText(/ARUN の作業を開始・再開できなく/).waitFor()
+    await page.screenshot({path:`../tmp/wp03-unlink-project-${width}.png`})
+    await confirm.getByRole('button',{name:'キャンセル',exact:true}).click()
+    assert.equal(writes.filter(w=>w.op==='unlink').length,priorUnlinks)
+    await unlink.click()
+    projects[0].holdReason='WP-01 の実行結果を照合してください。'
+    await confirm.getByRole('button',{name:'解除を確定',exact:true}).click()
+    await confirm.getByRole('alert').filter({hasText:'実行結果を照合'}).waitFor()
+    assert.equal(projects[0].state,'active')
+    await confirm.getByRole('button',{name:'キャンセル',exact:true}).click()
+    delete projects[0].holdReason
+    await page.reload()
+    await unlink.click()
+    await confirm.getByRole('button',{name:'解除を確定',exact:true}).click()
     await detail.getByText(/解除済み/).waitFor()
     assert.equal(await button('起点 Issue に登録').count(),0)
     await back()
     await repoLink(overview,'sample/alpha',1).waitFor()
     assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
     assert.equal(await localCard.getByText(/通知設定を見直す/).count(),0)
-    await link(repositories[0])
+    await link(repositories[0],{newIssue:true})
     await overview.getByRole('heading',{name:'登録履歴',exact:true}).waitFor()
     const oldAlpha = overview.getByRole('article').filter({has:repoLink(page,'sample/alpha',1)})
     const newAlpha = overview.getByRole('article').filter({has:repoLink(page,'sample/alpha',2)})
@@ -313,8 +383,8 @@ export async function checkRemoteProjects(browser, origin, width) {
       'the unlinked generation belongs in history')
     await open('sample/alpha',2)
     await detail.getByText('紐付け世代 2',{exact:true}).waitFor()
-    await detail.getByText('起点 Issue 未設定',{exact:true}).waitFor()
-    assert.equal(await detail.getByRole('heading',{name:'登録済みの起点 Issue',exact:true}).count(),0)
+    await detail.getByText('#10 次の作業を始める',{exact:true}).waitFor()
+    assert.equal(await detail.getByRole('heading',{name:'登録済みの起点 Issue',exact:true}).count(),1)
     assert.equal(await detail.getByText(/通知設定を見直す|取得時の本文/).count(),0)
     await back()
     await page.screenshot({path:`../tmp/wp02-repositories-${width}.png`,fullPage:true})
@@ -333,7 +403,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     await back()
     assert.equal(await page.getByText(/通知設定を見直す/).count(),0)
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
-    assert.equal(writes.filter(w=>w.op.endsWith('/create')).length,1)
+    assert.equal(writes.filter(w=>w.op.endsWith('/create')).length,2)
     assert.deepEqual(unexpected,[])
     assert.deepEqual(clientErrors,[])
   } finally { showRepositories(); await page.close() }

@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { BookOpen, Boxes, LogOut } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { BookOpen, Boxes, ChevronDown, LogOut } from 'lucide-react'
 import ProjectsPage from './ProjectsPage'
 import RdadPage from './RdadPage'
 import type { Language } from './rdadApi'
@@ -16,6 +16,9 @@ const languageKey = 'arun.uiLanguage'
 
 function Workspace({ session, error, retry }: { session: Session | null; error: boolean; retry: () => void }) {
   const [pilotRevision, setPilotRevision] = useState(0)
+  const account = useRef<HTMLDetailsElement>(null)
+  const accountTrigger = useRef<HTMLElement>(null)
+  const languageId = useId()
   const scopedKey = session?.user?.login ? languageKey + '.' + session.user.login : languageKey
   const [language, setLanguage] = useState<Language>(() => {
     const saved = localStorage.getItem(scopedKey) || localStorage.getItem(languageKey)
@@ -24,6 +27,30 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
   })
   const t = (en: string, ja: string) => language === 'ja' ? ja : en
   useEffect(() => { document.documentElement.lang = language }, [language])
+
+  useEffect(() => {
+    function closeOnOutside(event: PointerEvent) {
+      const menu = account.current
+      if (menu?.open && event.target instanceof Node && !menu.contains(event.target)) menu.open = false
+    }
+    window.addEventListener('pointerdown', closeOnOutside)
+    return () => window.removeEventListener('pointerdown', closeOnOutside)
+  }, [])
+
+  const languagePicker = <select id={languageId} aria-label={t('UI language', '表示言語')}
+    className="min-h-9 rounded-os border border-line bg-void px-2 text-sm" value={language}
+    onChange={event => {
+      const next = event.target.value === 'ja' ? 'ja' : 'en'
+      localStorage.setItem(scopedKey, next)
+      localStorage.setItem(languageKey, next)
+      setLanguage(next)
+      if (account.current?.open) {
+        account.current.open = false
+        accountTrigger.current?.focus()
+      }
+    }}>
+    <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
+  </select>
 
   const needsLogin = session && (session.authRequired || session.rdadEnabled || session.rdadProjectsEnabled) && !session.authenticated
   const pilot = !!session?.rdadEnabled && !session.rdadProjectsEnabled
@@ -41,23 +68,28 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
             {t('RDAD specification', 'RDAD 仕様')}<span className="sr-only"> {t('(opens in a new tab)', '（新しいタブで開く）')}</span>
           </a>
         </nav>
-        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm sm:ml-auto sm:w-auto">
-          <select aria-label={t('UI language', '表示言語')} className="min-h-9 rounded-os border border-line bg-panel px-2" value={language}
-            onChange={event => {
-              const next = event.target.value === 'ja' ? 'ja' : 'en'
-              localStorage.setItem(scopedKey, next)
-              localStorage.setItem(languageKey, next)
-              setLanguage(next)
-            }}>
-            <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
-          </select>
-          {session?.user && <>
-            <span className="max-w-full break-all text-soft"><span className="sr-only">{t('Signed in as', 'ログイン中のユーザー')} </span>@{session.user.login}</span>
-            <a className="inline-flex min-h-9 items-center gap-1 hover:text-cyan-os" href="/auth/logout">
+        {session?.user ? <details ref={account} className="relative ml-auto text-sm"
+          onKeyDown={event => {
+            if (event.key === 'Escape' && account.current?.open) {
+              event.preventDefault()
+              account.current.open = false
+              accountTrigger.current?.focus()
+            }
+          }}>
+          <summary ref={accountTrigger} data-testid="account-menu" title={'@' + session.user.login}
+            className="flex min-h-10 cursor-pointer list-none items-center gap-1 rounded-os px-1 hover:text-cyan-os [&::-webkit-details-marker]:hidden">
+            <span className="sr-only">{t('Account menu', 'アカウントメニュー')} </span>
+            <span className="max-w-25 truncate sm:max-w-48">@{session.user.login}</span>
+            <ChevronDown aria-hidden="true" className="size-4 text-soft" />
+          </summary>
+          <div className="absolute right-0 z-10 mt-1 grid w-44 gap-2 rounded-os border border-line bg-panel p-3 shadow-xl">
+            <label className="text-xs text-soft" htmlFor={languageId}>{t('UI language', '表示言語')}</label>
+            {languagePicker}
+            <a className="inline-flex min-h-9 items-center gap-1.5 border-t border-line pt-1 hover:text-cyan-os" href="/auth/logout">
               <LogOut aria-hidden="true" className="size-4" />{t('Sign out', 'サインアウト')}
             </a>
-          </>}
-        </div>
+          </div>
+        </details> : <div className="ml-auto">{languagePicker}</div>}
       </div>
     </header>
     <main className="mx-auto grid max-w-6xl min-w-0 gap-4 px-4 py-6 sm:px-6">

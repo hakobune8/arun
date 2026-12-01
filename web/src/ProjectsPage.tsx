@@ -273,8 +273,12 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
     const deadlines = visible.flatMap(project => [...project.decisions, ...(project.planApprovals ?? [])].map(decision => Date.parse(decision.expires)))
     const next = Math.min(...deadlines.filter(time => time > now))
     const timer = Number.isFinite(next) ? window.setTimeout(refresh, Math.min(next - now + 1, 2147483647)) : undefined
-    if (!route.id) window.addEventListener('focus', refresh)
-    return () => { window.clearTimeout(polling); window.clearTimeout(timer); window.removeEventListener('focus', refresh) }
+    function refreshOnFocus() {
+      setRevision(value => value + 1)
+      setRemoteRefresh(value => value + 1)
+    }
+    if (!route.id) window.addEventListener('focus', refreshOnFocus)
+    return () => { window.clearTimeout(polling); window.clearTimeout(timer); window.removeEventListener('focus', refreshOnFocus) }
   }, [index, route.id, hash])
 
   const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">

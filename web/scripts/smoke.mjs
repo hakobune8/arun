@@ -49,7 +49,17 @@ async function checkViewport(browser, name, width, height) {
     throw new Error(`${name} has horizontal overflow of ${overflow}px`)
   }
   await page.screenshot({ path: `../tmp/webui-${name}.png`, fullPage: true })
+  const account = page.getByTestId('account-menu')
+  assert.equal(await page.getByRole('combobox', { name: 'UI language' }).isVisible(), false)
+  await account.press('Enter')
+  assert.equal(await page.getByRole('link', { name: 'Sign out' }).getAttribute('href'), '/auth/logout')
+  await page.screenshot({ path: `../tmp/wp03-account-menu-${width}.png` })
+  await page.keyboard.press('Escape')
+  assert.equal(await account.evaluate(summary => summary === document.activeElement), true)
+  assert.equal(await page.getByRole('combobox', { name: 'UI language' }).isVisible(), false)
+  await account.click()
   await page.getByRole('combobox', { name: 'UI language' }).selectOption('ja')
+  assert.equal(await page.getByRole('combobox', { name: '表示言語' }).isVisible(), false)
   const navigation = page.getByRole('navigation', { name: 'メインナビゲーション' })
   assert.equal(await navigation.getByRole('link', { name: 'プロジェクト', exact: true }).getAttribute('href'), '#projects')
   const [reference] = await Promise.all([
