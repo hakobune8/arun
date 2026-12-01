@@ -1,3 +1,4 @@
+import { projectSignInURL } from './authNavigation'
 import { useEffect, useId, useRef, useState } from 'react'
 import { BookOpen, Boxes, ChevronDown, LogOut } from 'lucide-react'
 import ProjectsPage from './ProjectsPage'
@@ -97,7 +98,7 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
         <button className="ml-2 text-cyan-os underline" onClick={retry}>{t('Retry', '再試行')}</button></div>
         : !session ? <p role="status">{t('Loading…', '読み込み中…')}</p>
         : needsLogin ? <section><h1 className="text-xl font-semibold">{t('Projects', 'プロジェクト')}</h1>
-          <a className="mt-4 inline-block text-cyan-os underline" href="/auth/login">{t('Sign in with GitHub', 'GitHub でサインイン')}</a></section>
+          <a className="mt-4 inline-block text-cyan-os underline" href={projectSignInURL()}>{t('Sign in with GitHub', 'GitHub でサインイン')}</a></section>
         : session.rdadProjectsEnabled ? <ProjectsPage language={language} login={session.user?.login ?? ''} />
         : pilot ? <><div><button className="text-sm text-cyan-os" type="button" onClick={() => setPilotRevision(value => value + 1)}>RDAD</button></div>
           <RdadPage key={pilotRevision} language={language} /></>

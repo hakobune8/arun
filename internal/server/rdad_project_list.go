@@ -39,6 +39,7 @@ type projectWork struct {
 }
 
 type projectProgress struct {
+	Notification  *notificationStatus   `json:"notification,omitempty"`
 	PlanRevision  *rdad.PlanRevision    `json:"planRevision,omitempty"`
 	PlanApprovals []projectPlanApproval `json:"planApprovals,omitempty"`
 	RevisedPlans  []string              `json:"revisedPlans,omitempty"`
@@ -94,7 +95,11 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			}
 			cfg = grant
 		}
-		row := projectProgress{projectName: p.projectName, Owner: cfg.Plan.Owner, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable"}
+		notice, validIdentity := s.legacyProjectNotification(p.ID, user)
+		if !validIdentity {
+			continue
+		}
+		row := projectProgress{projectName: p.projectName, Owner: cfg.Plan.Owner, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable", Notification: notice}
 		row.Total = countVisiblePackages(&cfg.Plan, user.Login)
 		if row.Total == 0 {
 			continue

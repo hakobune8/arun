@@ -1,3 +1,5 @@
+import { GitHubNotification } from './GitHubNotification'
+import type { NotificationStatus } from './GitHubNotification'
 import { Plus } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -15,7 +17,7 @@ type Issue = { id: number; repositoryId: number; number: number; url: string; ti
 export type RemoteProject = {
   id: string; name: string; repositoryId: number; fullName: string; generation: number; state: 'active' | 'unlinked'
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
-  holdReason?: string; legacyProjectId?: string; rfc?: RFC
+  holdReason?: string; legacyProjectId?: string; rfc?: RFC; notification?: NotificationStatus
 }
 type Remotes = { repositories: Repository[]; projects: RemoteProject[] }
 type Legacy = { id: string; name: string; owner?: string }
@@ -586,9 +588,17 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       </div>)}</div> : null
   }
   if (detail) {
-    const p = index.projects.find(project => remoteLink(project) === hash)
+    const [path, query] = hash.split('?')
+    const requested = new URLSearchParams(query).get('request')
+    const p = index.projects.find(project => remoteLink(project) === path)
     if (!p) return <>{back}<p role="alert">{t('This generation is unavailable.', 'この世代は閲覧できません。')}</p></>
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
+    const rfc = p.rfc
+    const current = p.state === 'active' && (rfc?.canDecide && rfc.version && requested === 'rfc-' + rfc.version ||
+      rfc?.state === 'stopped' && rfc.canRestart && rfc.executionTarget && requested === 'rfc-stop-' + rfc.executionTarget)
+    if (requested && !current) return <>{back}<p role="status">
+      {t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
+      {repo && <a href={remoteLink(p)} className={primary}>{t('Open project', 'プロジェクトを開く')}</a>}</>
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     const showGeneration = p.generation > 1 || p.state === 'unlinked'
     const statusInPanel = p.state === 'active' && (p.pending || repo && p.rfc?.state)
@@ -615,7 +625,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
           await post(encodeURIComponent(p.id) + '/rfc/restart', {generation: p.generation, executionId: p.rfc?.executionTarget})
           reload()
         }} t={t} />}
-      {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
+      <GitHubNotification notification={p.notification} t={t} />
+      {p.state === 'active' && !requested && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>
         <p className="text-sm text-soft">{t('This setting applies to this browser.', 'このブラウザにのみ適用されます。')}</p>

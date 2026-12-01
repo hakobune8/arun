@@ -1,3 +1,6 @@
+import { GitHubNotification } from './GitHubNotification'
+import type { NotificationStatus } from './GitHubNotification'
+import { projectSignInURL } from './authNavigation'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
@@ -17,6 +20,7 @@ type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'decision_required
 type ProjectChoice = { id: string; name: string }
 type DecisionLink = { wp: string; requestId: string; expires: string }
 type Project = ProjectChoice & RecoveryFields & {
+  notification?: NotificationStatus
   owner?: string
   hasPendingRecovery?: boolean
   hasPendingProposal?: boolean
@@ -51,7 +55,7 @@ function projectRoute(hash: string) {
   const [path, query] = hash.split('?')
   const match = /^#projects\/([^/]+)$/.exec(path)
   const params = new URLSearchParams(query)
-  return { id: match?.[1], request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft', execution: params.get('execution') ?? undefined, revision: params.get('revision') ?? undefined }
+  return { id: match?.[1], stop: params.get('stop') ?? undefined, request: params.get('request') ?? undefined, proposal: params.get('proposal') ?? undefined, target: params.get('target') ?? undefined, draftOnly: params.get('view') === 'draft', execution: params.get('execution') ?? undefined, revision: params.get('revision') ?? undefined }
 }
 
 function awaitingUsageReconciliation(project: Project) {
@@ -311,7 +315,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
     <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', 'プロジェクト一覧に戻る')}</a>
   if (failure != null) return <>{route.id && back}<div role="alert">{explain(failure, t)}
     <button type="button" className={button + ' ml-2'} onClick={refresh}>{t('Refresh', '再取得')}</button>
-    {failure instanceof ApiError && failure.status === 401 && <a href="/auth/login" className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
+    {failure instanceof ApiError && failure.status === 401 && <a href={projectSignInURL()} className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
   if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', 'プロジェクトを読み込み中…')}</p></>
   const projects = index.projects.map<Project>(project => awaitingUsageReconciliation(project)
     ? { ...project, decisions: [], planApprovals: [], proposalReviews: [], canStart: false }
@@ -327,6 +331,9 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
     const usagePending = awaitingUsageReconciliation(project)
     const focused = !!(route.execution || route.proposal)
     const reviewingDecision = project.status === 'decision_required' && project.decisions.some(item => item.requestId === route.request)
+    if (route.stop && (project.stopId !== route.stop || !project.canRequestRecovery)) return <>{back}
+      <p role="status">{t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
+      <a href={projectLink(project.id)} className={primary}>{t('Open project', 'プロジェクトを開く')}</a></>
     return <section data-testid="project-detail" data-project-id={project.id} className="grid min-w-0 gap-4">
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
         {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('Project work', '作業一覧')}</a>}
@@ -343,6 +350,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
           href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review restart plan', '再開計画を確認')} ({item.wp})</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
+      <GitHubNotification notification={project.notification} t={t} />
       {!focused && !route.request && <>
         <RemoteProjects {...remotes} legacyId={project.id} />
         {!project.remoteHistoryOnly && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={visibility} returnToList t={t} />}

@@ -37,6 +37,7 @@ type remoteRFC struct {
 	Attempt              int          `json:"attempt,omitempty"`
 	TotalUsedUnits       int64        `json:"totalUsedUnits,omitempty"`
 	State                string       `json:"state,omitempty"`
+	ActionNeededAt       *time.Time   `json:"actionNeededAt,omitempty"`
 	ExecutionID          string       `json:"executionId,omitempty"`
 	ModelBudgetDirectory string       `json:"modelBudgetDirectory,omitempty"`
 	ReservedUnits        int64        `json:"reservedUnits,omitempty"`
@@ -427,11 +428,15 @@ func (s *Server) finishRFC(active *remoteProject, request rfcRequest, result rfc
 	}
 	k.Version = fmt.Sprintf("%x", sha256.Sum256(append([]byte(k.ExecutionID+"\x00"), data...)))
 	k.State, k.Draft = "ready", &result.Draft
+	now := time.Now().UTC()
+	k.ActionNeededAt = &now
 	return nil
 }
 
 func (k *remoteRFC) stop(reason string) {
 	k.State, k.Reason = "stopped", reason
+	now := time.Now().UTC()
+	k.ActionNeededAt = &now
 }
 
 func (k *remoteRFC) executionTarget() string {
@@ -618,7 +623,8 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 	if err != nil {
 		return "", err
 	}
-	if currentGrant.InstallationID != grant.InstallationID || !strings.EqualFold(current.LinkedBy, user.Login) {
+	if currentGrant.InstallationID != grant.InstallationID || !strings.EqualFold(current.LinkedBy, user.Login) ||
+		!s.notificationIdentityAllowed(current, currentGrant, user) {
 		return "", rdad.ErrForbidden
 	}
 	k := current.RFC

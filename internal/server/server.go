@@ -79,6 +79,7 @@ type Server struct {
 	legacyFences     sync.Map // project ID -> *sync.Mutex
 	projectRegistry  *Server  // on phase servers only
 	projectGitHub    projectGitHubClient
+	decisionGitHub   projectNotificationClient
 	rfcRunner        rfcRunner
 	rfcInspect       func(context.Context, rfcRequest) (rfcResult, error)
 	rfcCancels       sync.Map // RFC execution ID -> context.CancelFunc
@@ -180,6 +181,11 @@ func (s *Server) Start() error {
 		go func() {
 			defer s.recoveryWorkers.Done()
 			s.runRemoteRFCs(s.rdadContext)
+		}()
+		s.recoveryWorkers.Add(1)
+		go func() {
+			defer s.recoveryWorkers.Done()
+			s.runProjectNotifications(s.rdadContext)
 		}()
 	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {

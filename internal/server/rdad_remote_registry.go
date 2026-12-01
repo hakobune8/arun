@@ -35,11 +35,12 @@ func (s *Server) remoteGitHub() projectGitHubClient {
 }
 
 type remoteRepositoryGrant struct {
-	RepositoryID   int64                `json:"repositoryId"`
-	InstallationID int64                `json:"installationId"`
-	Actors         []string             `json:"actors"`
-	AllowCreate    bool                 `json:"allowCreate"`
-	RFCPreparation *rfcPreparationGrant `json:"rfcPreparation,omitempty"`
+	RepositoryID   int64                     `json:"repositoryId"`
+	InstallationID int64                     `json:"installationId"`
+	Actors         []string                  `json:"actors"`
+	AllowCreate    bool                      `json:"allowCreate"`
+	RFCPreparation *rfcPreparationGrant      `json:"rfcPreparation,omitempty"`
+	Notifications  *projectNotificationGrant `json:"notifications,omitempty"`
 }
 
 func validateRemoteGrants(grants []remoteRepositoryGrant) error {
@@ -56,6 +57,9 @@ func validateRemoteGrants(grants []remoteRepositoryGrant) error {
 		if prep := g.RFCPreparation; prep != nil && prep.ModelBudgetDirectory != "" &&
 			(!filepath.IsAbs(prep.ModelBudgetDirectory) || filepath.Clean(prep.ModelBudgetDirectory) != prep.ModelBudgetDirectory) {
 			return errors.New("RFC model budget directory must be an absolute canonical path")
+		}
+		if err := g.Notifications.validate(g.AllowCreate); err != nil {
+			return err
 		}
 		ids[g.RepositoryID] = true
 	}

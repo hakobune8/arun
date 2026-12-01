@@ -331,6 +331,10 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	p := &s.projects.Projects[i]
+	if _, allowed := s.legacyProjectNotification(id, user); !allowed {
+		rdadFailure(w, 404, "project unavailable")
+		return
+	}
 	b, err := s.projects.registered(p)
 	if err != nil {
 		rdadFailure(w, 404, "project unavailable")
@@ -340,6 +344,10 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		fence := s.legacyFence(id)
 		fence.Lock()
 		defer fence.Unlock()
+		if _, allowed := s.legacyProjectNotification(id, user); !allowed {
+			rdadFailure(w, 404, "project unavailable")
+			return
+		}
 		active, historical, err := s.legacyMapping(id)
 		if err != nil || historical && (!active || op == "start") {
 			rdadFailure(w, http.StatusConflict, "このプロジェクトの旧計画を開始・変更することはできません。プロジェクト一覧を更新してください。")

@@ -53,17 +53,18 @@ type remotePendingView struct {
 }
 
 type remoteProjectView struct {
-	ID              string             `json:"id"`
-	Generation      int64              `json:"generation"`
-	State           string             `json:"state"`
-	Name            string             `json:"name"`
-	FullName        string             `json:"fullName"`
-	RepositoryID    int64              `json:"repositoryId"`
-	LegacyProjectID string             `json:"legacyProjectId,omitempty"`
-	Goals           []remoteGoalView   `json:"goals"`
-	Pending         *remotePendingView `json:"pending,omitempty"`
-	HoldReason      string             `json:"holdReason,omitempty"`
-	RFC             *remoteRFCView     `json:"rfc,omitempty"`
+	ID              string              `json:"id"`
+	Generation      int64               `json:"generation"`
+	State           string              `json:"state"`
+	Name            string              `json:"name"`
+	FullName        string              `json:"fullName"`
+	RepositoryID    int64               `json:"repositoryId"`
+	LegacyProjectID string              `json:"legacyProjectId,omitempty"`
+	Goals           []remoteGoalView    `json:"goals"`
+	Pending         *remotePendingView  `json:"pending,omitempty"`
+	HoldReason      string              `json:"holdReason,omitempty"`
+	RFC             *remoteRFCView      `json:"rfc,omitempty"`
+	Notification    *notificationStatus `json:"notification,omitempty"`
 }
 
 func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
@@ -304,10 +305,15 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		if registered {
 			for i := range rec.Generations {
 				p := &rec.Generations[i]
-				view := remoteView(p, live)
+				identityOK := s.notificationIdentityAllowed(p, g, user)
+				view := remoteView(p, live && identityOK)
+				if live && identityOK && p.State == "active" {
+					view.Notification = s.visibleProjectNotification(p, user.Login)
+				}
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
-					view.RFC.CanDecide = owner && view.RFC.State == "ready"
+					_, decisionHold := s.rfcGrant(p)
+					view.RFC.CanDecide = owner && view.RFC.State == "ready" && decisionHold == ""
 					view.RFC.CanStop = owner && (view.RFC.State == "queued" || view.RFC.State == "running")
 					preparation := g.RFCPreparation
 					if preparation != nil {

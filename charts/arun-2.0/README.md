@@ -83,3 +83,26 @@ helm verify "$CHART_PACKAGE" --keyring "$ARUN_TRUSTED_KEYRING" &&
     abort "unexpected image" unless a.fetch("arun.hakobune8.github.io/image") == ENV.fetch("EXPECTED_IMAGE")
   '
 ```
+
+### GitHub での判断通知
+
+対象リポジトリの `notifications` をカタログで有効にします。現在の紐付け世代、通知開始日時、個人の GitHub ユーザー ID とログイン名、投稿先を指定します。既存の依頼に遡って投稿することはありません。Phase Tracking Issue を設定すると、投稿できない場合も起点 Issue へ振り替えません。起点 Issue に投稿する場合は `phaseIssue` を省き、`sourceIssueId` に登録済みの起点 Issue の不変 ID を指定します。
+
+```json
+{
+  "repositoryId": 123,
+  "installationId": 456,
+  "actors": ["YOUR_GITHUB_LOGIN"],
+  "allowCreate": true,
+  "notifications": {
+    "generation": 1,
+    "enabledAt": "2026-12-01T19:00:00+09:00",
+    "phaseIssue": {"id": 789, "number": 12},
+    "recipients": [{"userId": 1001, "login": "YOUR_GITHUB_LOGIN"}]
+  }
+}
+```
+
+Issues 書込権限のある専用 GitHub App と、通知対象者のリポジトリ閲覧権限を確認します。投稿前に対象 Issue の ID・リポジトリ・依頼・宛先を照合します。投稿本文にはプロジェクト名、必要な操作、`publicOrigin` の ARUN へのリンクを載せます。通知対象者はログインし直すと元の依頼に戻れます。詳細画面の「GitHub に投稿済み」は App の投稿記録です。本人への到達は GitHub の通知から確認します。
+
+通知台帳はプロジェクト台帳と同じ保護領域の `github-notifications` に保存します。投稿結果が不明な場合は、元の Issue のコメントを照合する間、その不明な通知を再送せず、別の投稿先への切り替えを保留します。復旧時は writer を止め、保護コピーより後に外部で成立したコメントを照合してから受付を再開します。判断は Web の依頼画面で記録します。

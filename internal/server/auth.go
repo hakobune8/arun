@@ -45,6 +45,7 @@ type authConfig struct {
 }
 
 type authUser struct {
+	GitHubID    int64     `json:"githubId,omitempty"`
 	Login       string    `json:"login"`
 	Name        string    `json:"name,omitempty"`
 	AvatarURL   string    `json:"avatarUrl,omitempty"`
@@ -105,6 +106,7 @@ type authDevicePollResponse struct {
 }
 
 type githubUserResponse struct {
+	ID        int64  `json:"id"`
 	Login     string `json:"login"`
 	Name      string `json:"name"`
 	AvatarURL string `json:"avatar_url"`
@@ -234,8 +236,19 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := randomToken()
-	http.SetCookie(w, signedCookie(stateCookieName, state, 10*time.Minute, s.auth.SessionSecret))
+	const loginLifetime = 10 * time.Minute
+	now := time.Now().UTC()
+	state := oauthLoginState{Nonce: randomToken(), ExpiresAt: now.Add(loginLifetime)}
+	if redirect := projectReturnFragment(r.URL.Query().Get("returnTo")); redirect != "" {
+		state.ReturnTo = redirect
+		state.ReturnUntil = now.Add(5 * time.Minute)
+	}
+	stateJSON, err := json.Marshal(state)
+	if err != nil {
+		http.Error(w, "create OAuth state", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, signedCookie(stateCookieName, string(stateJSON), loginLifetime, s.auth.SessionSecret))
 	u, err := url.Parse(s.auth.AuthorizeURL)
 	if err != nil {
 		http.Error(w, "invalid authorize URL", http.StatusInternalServerError)
@@ -245,7 +258,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("client_id", s.auth.ClientID)
 	q.Set("redirect_uri", s.auth.RedirectURL)
 	q.Set("scope", s.auth.OAuthScope)
-	q.Set("state", state)
+	q.Set("state", state.Nonce)
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
@@ -346,7 +359,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	expected, err := s.readSignedCookie(r, stateCookieName)
-	if err != nil || state == "" || !hmac.Equal([]byte(state), []byte(expected)) {
+	var login oauthLoginState
+	now := time.Now().UTC()
+	if err != nil || state == "" || json.Unmarshal([]byte(expected), &login) != nil ||
+		!hmac.Equal([]byte(state), []byte(login.Nonce)) || !now.Before(login.ExpiresAt) {
 		http.Error(w, "invalid OAuth state", http.StatusBadRequest)
 		return
 	}
@@ -373,7 +389,11 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, signedCookie(sessionCookieName, string(session), 24*time.Hour, s.auth.SessionSecret))
 	http.SetCookie(w, expiredCookie(stateCookieName))
-	http.Redirect(w, r, "/", http.StatusFound)
+	destination := "/"
+	if now.Before(login.ReturnUntil) {
+		destination += projectReturnFragment(login.ReturnTo)
+	}
+	http.Redirect(w, r, destination, http.StatusFound)
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
@@ -561,6 +581,7 @@ func (s *Server) fetchGitHubUser(ctx context.Context, token string) (*authUser, 
 	}
 	return &authUser{
 		Login:     ghUser.Login,
+		GitHubID:  ghUser.ID,
 		Name:      ghUser.Name,
 		AvatarURL: ghUser.AvatarURL,
 		HTMLURL:   ghUser.HTMLURL,

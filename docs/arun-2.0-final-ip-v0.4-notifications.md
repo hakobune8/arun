@@ -1,4 +1,4 @@
-# ARUN 2.0 Final IP v0.4 追補案 — GitHub での判断通知
+# ARUN 2.0 Final IP v0.4 追補 — GitHub での判断通知
 
 2026年12月1日（日本時間）。オーナーが Final PD v0.4 追補 `f98bc02` の Contract Gate を承認した。本案は #463 の F5・F6 に関わる実装計画。適用規範は RDAD v0.4 draft `6252c2f5b624b61ac754f458523a97691df8ceb3`。[承認済み設計](arun-2.0-final-pd-v0.4-notifications.md)・[Final IP v0.2](arun-2.0-final-ip.md)・[Final Phase #463](https://github.com/hakobune8/arun/issues/463)
 
@@ -22,4 +22,4 @@
 
 ## 3. Plan Gate の判断
 
-判断対象はオーナー承認済みの通知契約に対する作業順、ローカルでの失敗・回復の検証、別途承認する実環境の投稿と受信確認の枠。実装許可が成立したら、GitHub への副作用より先に、1〜3 をローカルの模擬環境で実証する。[RDAD §11.2](../web/public/rdad-v0.4-draft.html)
+オーナーは 2026年12月1日に Plan Gate `389b541` を承認した。GitHub への副作用より先に、1〜3 をローカルの模擬環境で実証する。実環境の通知実証は投稿先、宛先、配布候補、上限を別途承認する。[RDAD §11.2](../web/public/rdad-v0.4-draft.html)
