@@ -12,6 +12,8 @@
 
 投稿例は「@approver 配送ポータルの成果物を確認してください。[ARUN で確認](https://arun.example.invalid/#projects/delivery-portal?request=example-request)」。公開範囲をプロジェクトで確認し、本文は通知に必要な表示名、操作の要点、ARUN の認証付き画面へのリンクに限る。リンクは運用者が指定した Web origin と依頼の識別子から作る。開いた時点でユーザーと権限、依頼 ID、世代、対象版、期限を照合する。解決済み・期限切れ・旧版の依頼はその状態を表示する。承認や操作の記録は Web の既存の判断経路を使う。
 
+通知リンクをログアウト状態で開いた場合は、GitHub ログインの前に ARUN 内の遷移先を保持し、認証後に元の依頼へ戻す。遷移先には同一 origin の有効なプロジェクト・依頼ルートを使う。外部 URL、不正な形式、期限切れの遷移情報では、認証後にプロジェクト一覧を表示する。ループバックの模擬 OAuth を使った基点の確認では、1440px と390pxの両方でログイン自体は成功し、遷移先が一覧に変わった。通知リンクの修正と検証は既存のログイン経路も対象にする。[ARUN の OAuth コールバック](../internal/server/auth.go)
+
 GitHub App の installation token は対象 repo の Issues 書込に限定する。GitHub 側の受信は本人の閲覧権限と通知設定にもよる。App が投稿したことと、対象者の受信確認をそれぞれ記録する。[Issue コメント API](https://docs.github.com/en/rest/issues/comments#create-an-issue-comment)・[メンションの条件](https://docs.github.com/en/get-started/writing-on-github/getting-started-with-writing-and-formatting-on-github/basic-writing-and-formatting-syntax#mentioning-people-and-teams)・[通知設定](https://docs.github.com/en/subscriptions-and-notifications/get-started/configuring-notifications)
 
 ## 2. 記録、送信、復旧
@@ -30,6 +32,6 @@ GitHub App の installation token は対象 repo の Issues 書込に限定す�
 
 - **正しい人と場所。** Phase Tracking Issue に1コメントを作り、設定前の明示許可済み起点 Issue でも同じ内容を確認する。読取専用、別 repo、別世代、期限切れ、宛先差し替えでは書込0件。障害時に別の Issue へ送られないことも確認する。
 - **重複と復元。** コメントの保存直後に応答を失い、再起動・再送しても投稿は1件。送信結果が不明の間は、新規コメントが増えず Web で照合状態が分かる。承認済みの依頼へ新たな通知が出ない。
-- **本人への到達。** 対象者が Web UI を開いていない状態から、明示承認済みの試験 Issue に1コメントを投稿する。本人が GitHub の通知で確認し、PC とモバイルでリンクから当該依頼へ遷移する。受信、投稿 ID、対象版、Web の判断結果を実施記録に残す。通知を受けた別アカウントや後から失効したアカウントが判断できないことを検証する。
+- **本人への到達。** 対象者が Web UI を開いていない状態から、明示承認済みの試験 Issue に1コメントを投稿する。本人が GitHub の通知で確認し、PC とモバイルでリンクから当該依頼へ遷移する。未ログイン・セッション切れの状態でも、認証後に同じ依頼へ戻る。外部 URL と期限切れの遷移情報がプロジェクト一覧に戻ることを確認する。受信、投稿 ID、対象版、Web の判断結果を実施記録に残す。通知を受けた別アカウントや後から失効したアカウントが判断できないことを検証する。
 
 オーナーの Contract Gate では、通知イベント、投稿先、権限、重複防止、本人による受信確認の契約を判断する。承認後の Plan Gate で実装対象と、試験先・宛先・投稿回数を固定する。既存の試験 Issue 起票枠と、今回のコメント投稿の許可はそれぞれ記録する。[Final IP v0.2 §4](arun-2.0-final-ip.md)
