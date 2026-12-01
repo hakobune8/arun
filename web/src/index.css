@@ -60,14 +60,19 @@ code {
 }
 
 .project-card-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
-  column-gap: .75rem;
+  gap: .25rem .75rem;
+}
+
+.project-card-heading > h2 {
+  flex: 1 1 auto;
+  max-inline-size: 100%;
 }
 
 .project-card-heading > span {
-  text-align: end;
+  max-inline-size: 100%;
   overflow-wrap: anywhere;
 }
 

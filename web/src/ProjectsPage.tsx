@@ -220,10 +220,9 @@ function ProjectCard({ project, source, login, onRefresh, restore, t }: {
       {source && source.fullName === project.name && <p className="text-sm"><RepositoryLink project={source} label={t('Open linked repository', '紐付け先を開く')} /></p>}
     </header>
     <div className="grid min-w-0 content-start gap-2">
-      {usagePending && <p className="break-words text-sm font-medium">{next}</p>}
+      {next && <p className={usagePending ? 'break-words text-sm font-medium' : 'text-sm'}>{next}</p>}
       {source && <RepositoryStatus project={source} canRead t={t} />}
       <ProjectProgress project={project} t={t} />
-      {!usagePending && next && <p className="text-sm">{next}</p>}
       {!usagePending && project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
       {!usagePending && activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
       {!usagePending && combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
