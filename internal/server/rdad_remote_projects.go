@@ -309,9 +309,15 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
 					view.RFC.CanDecide = owner && view.RFC.State == "ready"
 					view.RFC.CanStop = owner && (view.RFC.State == "queued" || view.RFC.State == "running")
-					view.RFC.CanRestart = owner && s.rfcRunner != nil && g.RFCPreparation != nil &&
-						time.Now().Before(g.RFCPreparation.Expires) && g.RFCPreparation.Units > p.RFC.TotalUsedUnits &&
-						p.RFC.ReservedUnits == 0 && (view.RFC.State == "stopped" || view.RFC.State == "canceled" || view.RFC.State == "returned")
+					preparation := g.RFCPreparation
+					if preparation != nil {
+						directory := preparation.ModelBudgetDirectory
+						configured := s.rfcInspect == nil || (directory != "" &&
+							(p.RFC.ModelBudgetDirectory == "" || p.RFC.ModelBudgetDirectory == directory))
+						view.RFC.CanRestart = owner && live && s.rfcRunner != nil && configured &&
+							time.Now().Before(preparation.Expires) && preparation.Units > p.RFC.TotalUsedUnits &&
+							p.RFC.ReservedUnits == 0 && (view.RFC.State == "stopped" || view.RFC.State == "canceled" || view.RFC.State == "returned")
+					}
 				}
 				if p.State == "active" {
 					active = true

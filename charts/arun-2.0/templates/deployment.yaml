@@ -117,6 +117,11 @@ spec:
               mountPath: /var/run/arun/github-app
               readOnly: true
             {{- end }}
+            {{- if .Values.rfcModelSecret }}
+            - name: rfc-model
+              mountPath: /var/run/arun/rfc-model
+              readOnly: true
+            {{- end }}
             - name: tmp
               mountPath: /tmp
       volumes:
@@ -138,6 +143,14 @@ spec:
             items:
               - key: GITHUB_APP_PRIVATE_KEY
                 path: app.pem
+        {{- end }}
+        {{- if .Values.rfcModelSecret }}
+        - name: rfc-model
+          secret:
+            secretName: {{ .Values.rfcModelSecret }}
+            items:
+              - key: token
+                path: token
         {{- end }}
         - name: tmp
           emptyDir: {}

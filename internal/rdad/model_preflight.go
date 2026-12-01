@@ -93,14 +93,15 @@ func (r *ProbeReceipt) UnmarshalJSON(data []byte) error {
 }
 
 type probeCall struct {
-	Execution     string              `json:"executionId"`
-	ReservedAt    *time.Time          `json:"reservedAt,omitempty"`
-	Comparison    *gatewayBilling     `json:"comparison,omitempty"`
-	BillingProofs []string            `json:"priorBillingEvidence,omitempty"`
-	Receipt       *ProbeReceipt       `json:"receipt,omitempty"`
-	NoCompletion  bool                `json:"noCompletion,omitempty"`
-	Observation   *gatewayObservation `json:"observation,omitempty"`
-	Billing       *gatewayBilling     `json:"billing,omitempty"`
+	Execution       string              `json:"executionId"`
+	RFCSourceSHA256 string              `json:"rfcSourceSHA256,omitempty"`
+	ReservedAt      *time.Time          `json:"reservedAt,omitempty"`
+	Comparison      *gatewayBilling     `json:"comparison,omitempty"`
+	BillingProofs   []string            `json:"priorBillingEvidence,omitempty"`
+	Receipt         *ProbeReceipt       `json:"receipt,omitempty"`
+	NoCompletion    bool                `json:"noCompletion,omitempty"`
+	Observation     *gatewayObservation `json:"observation,omitempty"`
+	Billing         *gatewayBilling     `json:"billing,omitempty"`
 }
 
 type probeLedger struct {

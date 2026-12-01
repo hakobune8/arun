@@ -50,17 +50,25 @@ type gatewayGrant struct {
 	Controls           gatewayControls       `json:"controls"`
 	Pricing            probePricing          `json:"pricing"`
 	Builder            *modelProposalBinding `json:"builder,omitempty"`
+	RFC                *rfcModelBinding      `json:"rfc,omitempty"`
 }
 
 func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) error {
-	purpose := (g.WorkPackage == "WP-01" && g.Builder == nil) ||
-		(g.WorkPackage == builderWP && g.Builder != nil && g.Builder.validate() == nil && gateway.responsesAPI())
-	if g.Directory != dir || filepath.Clean(dir) != dir || !purpose || g.Environment != "rancher-desktop" ||
+	purpose := ((g.WorkPackage == "WP-01" && g.Builder == nil) ||
+		(g.WorkPackage == builderWP && g.Builder != nil && g.Builder.validate() == nil && gateway.responsesAPI())) && g.RFC == nil
+	allowedExecution := slices.Contains(g.Executions, execution)
+	validEnvironment := g.Environment == "rancher-desktop"
+	if g.RFC != nil {
+		purpose = g.WorkPackage == "RFC" && g.Builder == nil && g.RFC.valid() && gateway.responsesAPI() && len(g.Executions) == 0
+		allowedExecution = rfcExecutionID.MatchString(execution)
+		validEnvironment = validEnvironment || g.Environment == "operations"
+	}
+	if g.Directory != dir || filepath.Clean(dir) != dir || !purpose || !validEnvironment || !allowedExecution ||
 		!identifier.MatchString(g.Goal) || !gatewayModelName.MatchString(g.Model) || (g.ResolvedModel != "" && !gatewayModelName.MatchString(g.ResolvedModel)) ||
 		g.Expires.IsZero() || strings.TrimSpace(g.Owner) == "" || strings.TrimSpace(g.Operator) == "" || !sha256Text.MatchString(g.ContractSHA256) ||
 		(g.BillingCorrelation != "exclusive_credential" && g.BillingCorrelation != "execution_policy" && g.BillingCorrelation != "period_only") ||
-		strings.TrimSpace(g.BillingSource) == "" || len(g.Executions) > g.MaxCalls || !slices.Contains(g.Executions, execution) {
-		return errors.New("expected a named Rancher Desktop grant for this purpose, directory, goal and execution")
+		strings.TrimSpace(g.BillingSource) == "" || len(g.Executions) > g.MaxCalls {
+		return errors.New("expected a named environment grant for this purpose, directory, goal and execution")
 	}
 	seen := map[string]bool{}
 	for _, id := range g.Executions {
@@ -141,6 +149,7 @@ type gatewayObservation struct {
 	Determinate      bool           `json:"determinate"`
 	Usable           bool           `json:"usable"`
 	ProposalSHA256   string         `json:"proposalSHA256,omitempty"`
+	RFCDraftSHA256   string         `json:"rfcDraftSHA256,omitempty"`
 }
 
 // A record is installed in the grant directory by its authenticated operator
@@ -564,6 +573,7 @@ func (l *probeLedger) gatewayBalance(history probeHistory) (gatewayBalance, erro
 		return left, ErrInvalid
 	}
 	seenExecutions, seenLines, billedCompletions := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	var rfcSource string
 	var windowEnd *time.Time
 	var priorCall *probeCall
 	var priorElapsed int64
@@ -583,6 +593,15 @@ func (l *probeLedger) gatewayBalance(history probeHistory) (gatewayBalance, erro
 			return left, ErrInvalid
 		}
 		seenExecutions[c.Execution] = true
+		if g.RFC != nil {
+			if !sha256Text.MatchString(c.RFCSourceSHA256) || (rfcSource != "" && rfcSource != c.RFCSourceSHA256) ||
+				(g.RFC.SourceSHA256 != "" && g.RFC.SourceSHA256 != c.RFCSourceSHA256) {
+				return left, ErrInvalid
+			}
+			rfcSource = c.RFCSourceSHA256
+		} else if c.RFCSourceSHA256 != "" {
+			return left, ErrInvalid
+		}
 		if windowEnd != nil && c.ReservedAt.Before(*windowEnd) {
 			return left, errors.New("another execution falls inside an attributed billing window")
 		}
@@ -595,6 +614,10 @@ func (l *probeLedger) gatewayBalance(history probeHistory) (gatewayBalance, erro
 		}
 		if o != nil && o.ProposalSHA256 != "" &&
 			(g.Builder == nil || !o.Usable || !sha256Text.MatchString(o.ProposalSHA256)) {
+			return left, ErrInvalid
+		}
+		if o != nil && o.RFCDraftSHA256 != "" &&
+			(g.RFC == nil || !o.Usable || !sha256Text.MatchString(o.RFCDraftSHA256)) {
 			return left, ErrInvalid
 		}
 		if b != nil {
@@ -781,6 +804,10 @@ func ModelGatewayProposal(ctx context.Context, directory, execution, billingFile
 }
 
 func runApprovedGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool) (PreflightResult, error) {
+	return runGateway(ctx, directory, execution, billingFile, roots, inspect, builder, nil)
+}
+
+func runGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool, rfc *rfcModelJob) (PreflightResult, error) {
 	var empty PreflightResult
 	if inspect && billingFile != "" {
 		return empty, errors.New("inspection cannot import billing")
@@ -796,10 +823,16 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 		return empty, err
 	}
 	gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
-	if len(g.Executions) == 0 || g.Builder != nil {
+	if g.Builder != nil || (g.RFC != nil) != (rfc != nil) || (g.RFC == nil && len(g.Executions) == 0) {
 		return empty, ErrInvalid
 	}
-	if err := g.validate(directory, g.Executions[0], gateway); err != nil {
+	baseExecution := execution
+	if g.RFC == nil {
+		baseExecution = g.Executions[0]
+	} else if err := rfc.validateGrant(g); err != nil {
+		return empty, err
+	}
+	if err := g.validate(directory, baseExecution, gateway); err != nil {
 		return empty, err
 	}
 	digest, err := fingerprint(g)
@@ -857,9 +890,27 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 			break
 		}
 	}
+	if rfc != nil && call != nil {
+		rfc.outcome.Reserved = true
+	}
+	if rfc != nil && !rfc.accounting && len(ledger.Calls) != 0 && ledger.Calls[0].RFCSourceSHA256 != rfc.input.SourceSHA256 {
+		return empty, errors.New("RFC budget already belongs to a different source issue snapshot")
+	}
 	result, statusErr := describe(call)
 	var job *modelProposalJob
 	deliver := func() (PreflightResult, error) {
+		if rfc != nil && call != nil {
+			rfc.outcome.Determinate = call.Observation != nil && call.Observation.Determinate
+			if !rfc.accounting && call.Observation != nil && call.Observation.RFCDraftSHA256 != "" && left.overrunExecution == "" &&
+				left.routeViolation == "" && ctx.Err() == nil && time.Now().Before(g.Expires) {
+				draft, err := rfc.readDraft(call.Observation.RFCDraftSHA256)
+				if err != nil {
+					return result, err
+				}
+				rfc.outcome.Draft = draft
+			}
+			return result, statusErr
+		}
 		if !builder || call == nil || call.Observation == nil || call.Observation.ProposalSHA256 == "" ||
 			left.overrunExecution != "" || left.routeViolation != "" || approval != latest ||
 			ctx.Err() != nil || !time.Now().Before(g.Expires) {
@@ -878,7 +929,13 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 		return result, statusErr
 	}
 	if inspect && call != nil {
+		if rfc != nil && !rfc.accounting {
+			return deliver()
+		}
 		return result, nil
+	}
+	if rfc != nil && rfc.accounting && call == nil {
+		return empty, errors.New("RFC accounting needs an existing reservation")
 	}
 	if billingFile != "" {
 		if len(history) > 1 && ledger.approvalDigest(len(history)) == "" {
@@ -954,6 +1011,12 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 			}
 			prompt = job.prompt
 		}
+		if rfc != nil {
+			prompt, err = rfc.prompt(g.InputTokenCap)
+			if err != nil {
+				return result, err
+			}
+		}
 		if inspect {
 			result.Status = "ready"
 			return result, nil
@@ -961,9 +1024,17 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 		if _, err := mountedGatewayBearer(g.KeyFile); err != nil {
 			return empty, err
 		}
+		if rfc != nil {
+			if err := rfc.admit(); err != nil {
+				return result, err
+			}
+		}
 		now := time.Now().UTC()
 		ledger.Calls = append(ledger.Calls, probeCall{Execution: execution, ReservedAt: &now})
 		call = &ledger.Calls[len(ledger.Calls)-1]
+		if rfc != nil {
+			call.RFCSourceSHA256 = rfc.input.SourceSHA256
+		}
 		if len(history) == 2 {
 			ledger.SuccessorSHA256 = approval.digest
 		}
@@ -983,8 +1054,19 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 				return result, err
 			}
 		}
+		if rfc != nil {
+			rfc.outcome.Reserved = true
+		}
 		observation, answer := g.observe(ctx, gateway, execution, digest, prompt)
 		call.Observation = observation
+		if rfc != nil && observation.Usable {
+			draft, err := rfc.stage(answer)
+			if err != nil {
+				observation.Usable = false
+			} else {
+				observation.RFCDraftSHA256 = draft
+			}
+		}
 		if builder && observation.Usable {
 			proposal, err := job.stage(answer, observation.CompletionID)
 			if err != nil {

@@ -80,6 +80,7 @@ type Server struct {
 	projectRegistry  *Server  // on phase servers only
 	projectGitHub    projectGitHubClient
 	rfcRunner        rfcRunner
+	rfcInspect       func(context.Context, rfcRequest) (rfcResult, error)
 	rfcCancels       sync.Map // RFC execution ID -> context.CancelFunc
 	projectsMu       sync.Mutex
 	projectDrivers   map[string]bool
@@ -171,6 +172,10 @@ func (s *Server) Start() error {
 			s.recoveryWorkers.Wait()
 		}()
 		s.recoverRegisteredProjects()
+		if s.rfcRunner == nil {
+			s.rfcRunner = runModelRFC
+			s.rfcInspect = inspectModelRFC
+		}
 		s.recoveryWorkers.Add(1)
 		go func() {
 			defer s.recoveryWorkers.Done()

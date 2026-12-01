@@ -52,6 +52,17 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o 
 
 一覧の「新規プロジェクト」で名前とリポジトリを指定する。同じ画面で既存の起点 Issue の番号・URL を指定するか、タイトルと本文を確認して新規 Issue を作成する。登録時の内容と出典を保存し、RFC 案の作成を始める。起票結果が未確認なら同じ操作を照合する。Beta のプロジェクトを引き継ぐ場合は、モーダル内で対象を指定する。紐付け解除後も過去の記録を権限に応じて閲覧できる。
 
+### RFC 準備の実行環境
+
+起点 Issue の確定後に RFC 案を作成するには、対象リポジトリのカタログに `rfcPreparation` を設定する。`expires` は RFC3339 の期限、`units` は許可する処理回数、`modelBudgetDirectory` はそのプロジェクト世代専用の保護されたモデル予算ディレクトリの絶対パス。永続領域の `data` 配下で、運用者が既存の予算と重複しない承認記録に対応付ける。Issue の権限とモデルの予算は別に照合する。
+
+```json
+{"repositoryId":123,"installationId":456,"actors":["YOUR_GITHUB_LOGIN"],"allowCreate":true,
+ "rfcPreparation":{"expires":"2026-12-01T18:00:00+09:00","units":1,"modelBudgetDirectory":"/var/lib/arun/data/model-goals/rfc-123"}}
+```
+
+期限と ID は承認された値を指定する。モデル用の既存 Secret を `rfcModelSecret` に指定すると、キー `token` を Controller が `/var/run/arun/rfc-model/token` から読み取る。専用の予算、モデルの保護設定、予約や不明結果の扱いは [RFC 準備のモデル運用](../../docs/arun-2.0-rfc-model.md) を参照する。
+
 ### Web ログインと公開経路
 
 - **認証。** `authSecret` は同じ namespace の既存 Secret で、キーは `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET`、`ARUN_SESSION_SECRET`。OAuth App の callback を `publicOrigin` に `/auth/callback` を加えた URL に合わせる。`tlsSecret` の `tls.crt` と `tls.key` は公開ホストに対応する証明書と鍵。秘密の値は values に記載しない。

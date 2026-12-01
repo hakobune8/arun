@@ -57,7 +57,7 @@ type probeHistory []probeApproval
 func (h probeHistory) latest() *probeApproval { return &h[len(h)-1] }
 func (h probeHistory) forExecution(id string) *probeApproval {
 	for i := range h {
-		if slices.Contains(h[i].grant.Executions, id) {
+		if slices.Contains(h[i].grant.Executions, id) || (h[i].grant.RFC != nil && rfcExecutionID.MatchString(id)) {
 			return &h[i]
 		}
 	}
@@ -89,6 +89,19 @@ func loadProbeHistory(directory string, original *gatewayGrant, ledger *probeLed
 		return nil, err
 	}
 	history := probeHistory{{grant: original, digest: ledger.Policy, reserve: reserve, controlsFile: "model-preflight-controls.evidence"}}
+	if original.RFC != nil {
+		if ledger.SuccessorSHA256 != "" || len(ledger.RevisionSHA256s) != 0 {
+			return nil, ErrInvalid
+		}
+		for _, call := range ledger.Calls {
+			if call.Billing != nil && call.Billing.Attribution == "single_key_day" {
+				if err := verifySingleKeyDay(directory, &history[0], &call, call.Billing); err != nil {
+					return nil, err
+				}
+			}
+		}
+		return history, nil
+	}
 	if len(ledger.RevisionSHA256s) > maxProbeApprovals-2 {
 		return nil, ErrInvalid
 	}
@@ -161,6 +174,9 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 	var empty probeApproval
 	parent := h.latest()
 	prior, g := parent.grant, &s.Grant
+	if g.RFC != nil {
+		return empty, ErrInvalid
+	}
 	if s.FailedRetrySHA256 != "" && (slot != signedFailureSlot || g.Builder == nil || s.BudgetApprovalSHA256 == "") {
 		return empty, errors.New("a signed failed candidate can authorize only the fifth validation call")
 	}

@@ -99,4 +99,24 @@ The loopback mode uses no cluster or production model credential.`,
 	builder.Flags().StringVar(&builderBilling, "billing-record", "", "Private independently sourced billing record filename")
 	builder.Flags().BoolVar(&builderInspect, "inspect", false, "Check the approval and budget without a model call or proposal publication")
 	rootCmd.AddCommand(builder)
+
+	var rfcDirectory, rfcExecution, rfcBilling string
+	rfc := &cobra.Command{
+		Use:   "model-rfc-accounting",
+		Short: "Inspect or reconcile an existing RFC model reservation",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result, err := rdad.ModelGatewayRFCAccounting(cmd.Context(), rfcDirectory, rfcExecution, rfcBilling)
+			if result.Status != "" {
+				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
+					return writeErr
+				}
+			}
+			return err
+		},
+	}
+	rfc.Flags().StringVar(&rfcDirectory, "directory", "", "Absolute path to the private RFC model goal ledger")
+	rfc.Flags().StringVar(&rfcExecution, "execution", "", "RFC execution ID from the protected ledger")
+	rfc.Flags().StringVar(&rfcBilling, "billing-record", "", "Private independently sourced billing record filename")
+	rootCmd.AddCommand(rfc)
 }

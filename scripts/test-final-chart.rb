@@ -75,7 +75,14 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
   app_mount = github_container.fetch('volumeMounts').find { |m| m['name'] == 'github-app' }
   check('GitHub App ID from its own Secret', app_env.dig('GITHUB_APP_ID', 'valueFrom', 'secretKeyRef') == { 'name' => 'issue-app', 'key' => 'GITHUB_APP_ID' })
   check('App key read from control plane mount', app_volume == { 'secretName' => 'issue-app', 'items' => [{ 'key' => 'GITHUB_APP_PRIVATE_KEY', 'path' => 'app.pem' }] } && app_mount.fetch('readOnly') && app_env.dig('GITHUB_APP_PRIVATE_KEY_FILE', 'value') == File.join(app_mount.fetch('mountPath'), 'app.pem'))
-  %w[githubAppSecret=../outside image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
+  check('RFC model Secret is optional', !volumes.key?('rfc-model'))
+  with_rfc = YAML.load_stream(helm('template', 'demo', package, '-f', values_path, '--set-string', 'rfcModelSecret=rfc-gateway')).compact
+  rfc_pod = with_rfc.find { |obj| obj['kind'] == 'Deployment' }.dig('spec', 'template', 'spec')
+  rfc_secret = rfc_pod.fetch('volumes').find { |v| v['name'] == 'rfc-model' }.fetch('secret')
+  rfc_mount = rfc_pod.fetch('containers').first.fetch('volumeMounts').find { |m| m['name'] == 'rfc-model' }
+  check('RFC model key is mounted read-only in the controller', rfc_secret == { 'secretName' => 'rfc-gateway', 'items' => [{ 'key' => 'token', 'path' => 'token' }] } &&
+        rfc_mount.fetch('readOnly') && rfc_mount.fetch('mountPath') == '/var/run/arun/rfc-model')
+  %w[githubAppSecret=../outside rfcModelSecret=../outside image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
     expect_rejection(package, values_path, override)
   end
   puts "#{File.basename(package)} #{Digest::SHA256.file(package).hexdigest}"

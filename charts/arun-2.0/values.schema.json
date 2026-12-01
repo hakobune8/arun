@@ -24,7 +24,8 @@
     "existingClaim": {"$ref": "#/definitions/objectName"},
     "authSecret": {"$ref": "#/definitions/objectName"},
     "tlsSecret": {"$ref": "#/definitions/objectName"},
-    "githubAppSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]}
+    "githubAppSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
+    "rfcModelSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]}
   },
   "definitions": {
     "objectName": {
