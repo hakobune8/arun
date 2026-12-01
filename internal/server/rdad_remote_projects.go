@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	arungh "github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
@@ -23,6 +25,7 @@ type remoteRequest struct {
 	Generation      *int64 `json:"generation"`
 	OperationID     string `json:"operationId"`
 	LegacyProjectID string `json:"legacyProjectId,omitempty"`
+	Name            string `json:"name,omitempty"`
 }
 
 type remoteResult struct {
@@ -226,13 +229,18 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 	var result *remoteResult
 	var err error
 	if path == "/link" {
+		in.Name = strings.TrimSpace(in.Name)
+		if !validRemoteDisplayName(in.Name) || (in.LegacyProjectID != "" && in.Name != "") {
+			remoteFailure(w, rdad.ErrInvalid)
+			return
+		}
 		if in.RepositoryID <= 0 || in.ProjectID != "" || in.LegacyProjectID != "" && !projectIDPattern.MatchString(in.LegacyProjectID) {
 			remoteFailure(w, rdad.ErrInvalid)
 			return
 		}
 		result, err = s.linkRemote(r, user, &in)
 	} else {
-		if in.RepositoryID != 0 || in.LegacyProjectID != "" {
+		if in.RepositoryID != 0 || in.LegacyProjectID != "" || in.Name != "" {
 			remoteFailure(w, rdad.ErrInvalid)
 			return
 		}
@@ -282,7 +290,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 					active = true
 					if live {
 						view.FullName = repo.FullName
-						view.Name = repo.FullName
+						if !p.CustomName {
+							view.Name = repo.FullName
+						}
 					}
 					view.HoldReason = s.remoteHoldReason(p, user.Login)
 				}
@@ -302,13 +312,23 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 	_ = json.NewEncoder(w).Encode(&list)
 }
 
-// Replay is bound to the actor, repository, operation, generation and explicit
-// Beta project choice, including when a previous generation has been closed.
+// An empty display name follows the repository's current name.
+func validRemoteDisplayName(name string) bool {
+	return utf8.RuneCountInString(name) <= 80 && strings.IndexFunc(name, unicode.IsControl) == -1
+}
+
+// Replay is bound to the actor, repository, operation, generation, display name
+// and explicit Beta project choice, including after a generation has been closed.
 func remoteReplay(rec *remoteRecord, in *remoteRequest, actor string, link bool) (*remoteResult, error) {
 	for i := range rec.Generations {
 		p := &rec.Generations[i]
 		if p.LinkOperation == in.OperationID {
-			if link && strings.EqualFold(p.LinkedBy, actor) && p.Generation-1 == *in.Generation && p.LegacyProjectID == in.LegacyProjectID {
+			name := ""
+			if p.CustomName {
+				name = p.Name
+			}
+			if link && strings.EqualFold(p.LinkedBy, actor) && p.Generation-1 == *in.Generation &&
+				p.LegacyProjectID == in.LegacyProjectID && name == in.Name {
 				return &remoteResult{p.ID, p.Generation, "active"}, nil
 			}
 			return nil, rdad.ErrConflict
@@ -387,7 +407,11 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 			return nil, rdad.ErrConflict
 		}
 	}
-	p := remoteProject{ID: remoteID(repo.ID), Host: "github.com", RepositoryID: repo.ID, Name: repo.FullName, FullName: repo.FullName, State: "active", Generation: *in.Generation + 1, LinkedBy: user.Login, LinkOperation: in.OperationID, LegacyProjectID: in.LegacyProjectID, Goals: []remoteGoal{}}
+	name := in.Name
+	if name == "" {
+		name = repo.FullName
+	}
+	p := remoteProject{ID: remoteID(repo.ID), Host: "github.com", RepositoryID: repo.ID, Name: name, CustomName: in.Name != "", FullName: repo.FullName, State: "active", Generation: *in.Generation + 1, LinkedBy: user.Login, LinkOperation: in.OperationID, LegacyProjectID: in.LegacyProjectID, Goals: []remoteGoal{}}
 	rec.Generations = append(rec.Generations, p)
 	if err := s.writeRemoteRecord(repo.ID, rec); err != nil {
 		return nil, err

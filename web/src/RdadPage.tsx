@@ -24,13 +24,13 @@ type Gate = {
   id: string; wp: string; target: Target; state: string; expires: string; owner: string
   allowedDecisions?: Action[]; decision?: Decision
 }
-type Condition = { id: string; path: string; status: string; expected_sha256: string; artifact_sha256?: string; reason?: string }
+type Condition = { id: string; path: string; status: string; reason?: string }
 type Verification = {
   status: string; manifest_sha256?: string; reason?: string
   manifest: {
     commit: string; contract_version: string; contract_sha256: string
     actual_os: string; target_os: string; arch: string; retry: boolean; conditions?: Condition[]; observed_at: string
-    outputs?: { path: string; sha256: string }[]
+    outputs?: { path: string }[]
   }
 }
 type Attempt = {
@@ -49,9 +49,9 @@ type Work = RecoveryFields & {
   recovery?: { owner: string; targetOS: string }
 }
 type BrowserObservation = {
-  commit: string; artifactSHA256: string; image: string; verifierSHA256: string
-  os: string; arch: string; browser: string; browserVersion: string; status: string; receiptSHA256: string
-  executionID?: string; manifestSHA256?: string; checks: { name: string; status: string }[]
+  commit: string; image: string
+  os: string; arch: string; browser: string; browserVersion: string; status: string
+  executionID?: string; checks: { name: string; status: string }[]
 }
 type Comparison = { initial?: BrowserObservation; candidate?: BrowserObservation }
 type Phase = {
@@ -112,10 +112,8 @@ function TargetView({ target, t }: { target: Target; t: T }) {
   return <dl data-testid="rdad-target" className="grid min-w-0 gap-3 rounded-os border border-line bg-void p-3 sm:grid-cols-2">
     <Item name={t('Contract version', '契約版')}>{target.contractVersion}</Item>
     <Item name={t('Candidate commit', '候補 commit')}><code>{target.candidateSHA}</code></Item>
-    <Item name="Contract SHA-256"><code>{target.contractSHA256}</code></Item>
-    <Item name="Manifest SHA-256"><code>{target.manifestSHA256}</code></Item>
     <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-soft">{t('Artifacts', '成果物')}</dt>
-      {(target.artifacts ?? []).map(a => <dd key={a.path + a.sha256} className="mt-2 grid gap-1 break-all text-sm"><span>{a.path}</span><code>{a.sha256}</code></dd>)}
+      {(target.artifacts ?? []).map(a => <dd key={a.path + a.sha256} className="mt-2 [overflow-wrap:anywhere] text-sm">{a.path}</dd>)}
     </div>
   </dl>
 }
@@ -270,7 +268,6 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
       <Item name={t('Attempt ID', '試行 ID')}>{attempt.id}</Item>
       <Item name={t('Candidate commit', '候補 commit')}><code>{manifest.commit}</code></Item>
       <Item name={t('Contract version', '契約版')}>{manifest.contract_version}</Item>
-      <Item name="Manifest SHA-256"><code>{result.manifest_sha256 ?? '—'}</code></Item>
       <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{manifest.actual_os} / {manifest.arch}</Item>
       <Item name={t('Target OS', '対象 OS')}>{manifest.target_os}</Item>
       <Item name={t('Verified at', '検証日時')}>{when(manifest.observed_at)}</Item>
@@ -278,18 +275,14 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
     {result.reason && <p className="break-words text-sm">{result.reason}</p>}
     {!!manifest.outputs?.length && <dl data-testid="rdad-verified-outputs" className="grid min-w-0 gap-2 rounded-os bg-void p-2">
       <dt className="text-xs text-soft">{t('Verified build outputs', '検証済みビルド成果物')}</dt>
-      {manifest.outputs.map(output => <dd key={output.path} className="grid min-w-0 gap-1 break-all text-sm">
-        <span>{output.path}</span><code>{output.sha256}</code></dd>)}
+      {manifest.outputs.map(output => <dd key={output.path} className="[overflow-wrap:anywhere] text-sm">{output.path}</dd>)}
     </dl>}
     {(manifest.conditions ?? []).map(c => <div key={c.id} className="grid min-w-0 gap-2 rounded-os bg-void p-2">
       <div className="grid min-w-0 gap-1 text-sm">
         <p className="rdad-meta justify-between"><span>{c.id}</span><strong>{c.status}</strong></p>
         <code className="[overflow-wrap:anywhere] text-soft">{c.path}</code>
       </div>
-      <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <Item name={t('Expected SHA-256', '期待 SHA-256')}><code>{c.expected_sha256}</code></Item>
-        <Item name={t('Observed SHA-256', '実測 SHA-256')}><code>{c.artifact_sha256 ?? '—'}</code></Item>
-      </dl>{c.reason && <p className="break-words text-xs text-soft">{c.reason}</p>}
+      {c.reason && <p className="break-words text-xs text-soft">{c.reason}</p>}
     </div>)}
   </div>
 }
@@ -378,14 +371,10 @@ function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) 
             <dl className="grid min-w-0 gap-2">
               <Item name={t('Result', '検証結果')}>{observation.status}</Item>
               <Item name="Commit"><code>{observation.commit}</code></Item>
-              <Item name={t('Distribution artifact SHA-256', '配布物 SHA-256')}><code>{observation.artifactSHA256}</code></Item>
               <Item name={t('Browser', 'ブラウザ')}>{observation.browser} {observation.browserVersion}</Item>
               <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{observation.os} / {observation.arch}</Item>
-              <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image}</code></Item>
-              <Item name={t('Verifier SHA-256', '検証器 SHA-256')}><code>{observation.verifierSHA256}</code></Item>
-              <Item name={t('Verification receipt SHA-256', '検証記録 SHA-256')}><code>{observation.receiptSHA256}</code></Item>
+              <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image.split('@sha256:')[0]}</code></Item>
               {observation.executionID && <Item name={t('Execution ID', '実行 ID')}><code>{observation.executionID}</code></Item>}
-              {observation.manifestSHA256 && <Item name={t('Verification manifest SHA-256', '検証マニフェスト SHA-256')}><code>{observation.manifestSHA256}</code></Item>}
             </dl>
             <h5 className="text-xs text-soft">{t('Checks', '条件別結果')}</h5>
             <dl className="grid min-w-0 gap-1">{observation.checks.map(check =>
@@ -804,7 +793,6 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
               {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
                 ? <span>{proposalOutcome(e.decision, t)}</span> : <>{e.decision && e.decision !== 'decline' && <span>{actionName(e.decision, t)}</span>}{e.outcome && <span>{e.outcome}</span>}</>}
             </dd></div></dl>}
-          {e.targetSHA256 && <dl className="rdad-facts text-xs"><div><dt>Target SHA-256</dt><dd><code>{e.targetSHA256}</code></dd></div></dl>}
           {e.reason && <p className="whitespace-pre-wrap break-words text-soft">{e.reason}</p>}
         </li>)}</ol></details>}
     </>}

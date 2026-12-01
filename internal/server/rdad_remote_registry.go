@@ -87,6 +87,7 @@ type remoteProject struct {
 	ID                      string         `json:"id"`
 	Host                    string         `json:"host"`
 	Name                    string         `json:"name"`
+	CustomName              bool           `json:"customName,omitempty"`
 	FullName                string         `json:"fullName"`
 	RepositoryID            int64          `json:"repositoryId"`
 	Generation              int64          `json:"generation"`

@@ -157,27 +157,19 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
       <div className="sm:col-span-2"><dt className="text-xs text-soft">{t('Verification conditions', '検証条件')}</dt>
         <dd className="mt-1 grid gap-2 text-sm">{plan.contract?.conditions?.map(c => <div key={c.id} className="[overflow-wrap:anywhere]">
           <p className="font-medium">{c.id}</p>
-          <code>{c.path}</code><dl className="rdad-facts"><Field label="SHA-256"><code>{c.sha256}</code></Field></dl></div>)}</dd></div>
-      <Field label={t('Previous plan SHA-256', '変更前の計画 SHA-256')}>{plan.oldPlanSHA256}</Field>
-      <Field label={t('Revised plan SHA-256', '変更後の計画 SHA-256')}>{plan.newPlanSHA256 || unknown}</Field>
+          <code>{c.path}</code></div>)}</dd></div>
+      {plan.stopId && <Field label={t('Stop ID', '対象の停止 ID')}>{plan.stopId}</Field>}
     </dl>
-      {plan.revisionDigest && <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <Field label={t('Displayed revision digest', '表示した改訂版の digest')}>{plan.revisionDigest}</Field>
-        <Field label={t('Draft digest', '下書きの digest')}>{plan.draftDigest}</Field>
-        <Field label={t('Worker binary SHA-256', 'ワーカーのバイナリ SHA-256')}>{plan.binarySHA256}</Field>
-        <Field label={t('Stop ID', '対象の停止 ID')}>{plan.stopId}</Field>
-      </dl>}
     </details>
     {plan.approvedBy && <dl className="rdad-facts grid-cols-2 gap-x-4 text-sm">
       <Field label={t('Execution approved by', '実行承認者')}>{plan.approvedBy}</Field>
       {plan.approvedAt && <Field label={t('Approved at', '承認日時')}><time dateTime={plan.approvedAt}>{new Date(plan.approvedAt).toLocaleString()}</time></Field>}
     </dl>}
     {plan.executionId && <details className="min-w-0 rounded-os border border-line p-3">
-      <summary data-testid="execution-plan-identifiers" className="cursor-pointer text-sm font-semibold">{t('Execution and verification IDs', '実行と検証の識別子')}</summary>
+      <summary data-testid="execution-plan-identifiers" className="cursor-pointer text-sm font-semibold">{t('Execution record', '実行記録')}</summary>
       <dl className="mt-3 grid min-w-0 gap-2 text-sm">
         <Field label={t('Execution ID', '実行 ID')} testId="execution-plan-id">{plan.executionId}</Field>
         {plan.candidateSHA && <Field label={t('Candidate SHA', '候補 SHA')} testId="execution-plan-candidate">{plan.candidateSHA}</Field>}
-        {plan.manifestSHA256 && <Field label={t('Verification manifest SHA-256', '検証 manifest SHA-256')} testId="execution-plan-manifest">{plan.manifestSHA256}</Field>}
       </dl>
     </details>}
     {(plan.status === 'blocked' || (plan.status === 'ready' && now >= expires)) && <button type="button"

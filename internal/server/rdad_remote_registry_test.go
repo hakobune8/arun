@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -98,14 +99,22 @@ func TestRemoteRegistryBetaHistoryAndStartFence(t *testing.T) {
 	post("/remotes/link", `{"repositoryId":92,"generation":0,"operationId":"other","legacyProjectId":"beta"}`, "owner", 409)
 	post("/remotes/link", `{"repositoryId":92,"generation":0,"operationId":"attach"}`, "owner", 409)
 	names[91] = "test/renamed"
-	if rows := list(); len(rows) != 1 || rows[0].ID != "github-91" || rows[0].FullName != names[91] {
+	if rows := list(); len(rows) != 1 || rows[0].ID != "github-91" || rows[0].FullName != names[91] || rows[0].Name != names[91] {
 		t.Fatalf("renamed binding: %+v", rows)
 	}
 	post("/remotes/unlink", unlink, "owner", 200)
 	post("/remotes/unlink", unlink, "owner", 200)
 	s.rdadCancel()
 	s = spawn()
-	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new"}`, "owner", 200)
+	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new","name":"改行は\n不可"}`, "owner", 400)
+	post("/remotes/link", fmt.Sprintf(`{"repositoryId":91,"generation":1,"operationId":"attach-new","name":%q}`, strings.Repeat("名", 81)), "owner", 400)
+	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new","name":"  在庫レポート  "}`, "owner", 200)
+	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new","name":"在庫レポート"}`, "owner", 200)
+	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new","name":"別の名前"}`, "owner", 409)
+	post("/remotes/link", `{"repositoryId":91,"generation":1,"operationId":"attach-new"}`, "owner", 409)
+	s.rdadCancel()
+	s = spawn()
+	names[91] = "test/renamed-again"
 	post("/remotes/unlink", `{"projectId":"github-91","generation":1,"operationId":"stale-unlink"}`, "owner", 409)
 	post("/beta/pump", `{}`, "owner", 409)
 	cfg.StartKey = "stale-automatic-start"
@@ -127,7 +136,8 @@ func TestRemoteRegistryBetaHistoryAndStartFence(t *testing.T) {
 		t.Fatal("Beta registration was modified")
 	}
 	rows := list()
-	if len(rows) != 2 || rows[0].State != "unlinked" || rows[1].Generation != 2 || rows[1].LegacyProjectID != "" || rows[0].LegacyProjectID != "beta" {
+	if len(rows) != 2 || rows[0].State != "unlinked" || rows[1].Generation != 2 || rows[1].LegacyProjectID != "" || rows[0].LegacyProjectID != "beta" ||
+		rows[1].Name != "在庫レポート" || rows[1].FullName != names[91] {
 		t.Fatalf("generations: %+v", rows)
 	}
 	if _, err := os.Stat(filepath.Join(cfg.Directory, "controller", "phase.json")); !os.IsNotExist(err) {

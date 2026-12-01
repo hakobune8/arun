@@ -669,7 +669,7 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   await card(reviewer.page, 'c').getByTestId('project-plan-result').click()
   const result = reviewer.page.getByTestId('execution-plan')
   await result.getByTestId('execution-plan-identifiers').click()
-  assert.equal(await result.getByTestId('execution-plan-manifest').innerText(), plan.manifestSHA256)
+  assert.ok(!(await result.innerText()).includes(plan.manifestSHA256))
   await readArtifactPreview(reviewer.page, result, 'c', gate, 'Proposal\n')
   assert.equal(await result.getByTestId('rdad-approve').count(), 0)
 
@@ -707,7 +707,7 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   const history = owner.page.getByTestId('execution-plan')
   await history.getByTestId('execution-plan-identifiers').click()
   assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA)
-  assert.equal(await history.getByTestId('execution-plan-manifest').innerText(), gate.target.manifestSHA256)
+  assert.ok(!(await history.innerText()).includes(gate.target.manifestSHA256))
   assert.equal(await history.getByTestId('execution-plan-status').innerText(), '成果物は受入済み')
   assert.match(await history.getByTestId('execution-result-decision').innerText(), new RegExp(decided.requests[gate.id].decision.actor))
 }

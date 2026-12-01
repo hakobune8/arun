@@ -108,7 +108,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
     <details className="min-w-0 text-sm text-soft">
       <summary className="cursor-pointer">{t('Proposal identifiers', '判断対象の識別子')}</summary>
       <dl className="rdad-facts mt-2 grid gap-x-4 sm:grid-cols-2">
-        {[[t('Phase', 'Phase'), phase], [t('Recovery request', '再開依頼 ID'), request.id], [t('Stop ID', '停止 ID'), request.stopId], ['SHA-256', request.proposalDigest]].map(([label,value]) =>
+        {[[t('Phase', 'Phase'), phase], [t('Recovery request', '再開依頼 ID'), request.id], [t('Stop ID', '停止 ID'), request.stopId]].map(([label,value]) =>
           <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}
       </dl>
     </details>

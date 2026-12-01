@@ -1,11 +1,11 @@
 import { Plus } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, explain, read } from './rdadApi'
 import type { T } from './rdadApi'
 
 type Repository = { repositoryId: number; fullName: string; canCreate: boolean; canLink: boolean }
-type Issue = { id: number; repositoryId: number; number: number; url: string; title: string; body: string | null; updatedAt: string; snapshotSHA256: string }
+type Issue = { id: number; repositoryId: number; number: number; url: string; title: string; body: string | null; updatedAt: string }
 export type RemoteProject = {
   id: string; name: string; repositoryId: number; fullName: string; generation: number; state: 'active' | 'unlinked'
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
@@ -77,68 +77,111 @@ function RepositoryCard({ project, canRead, t }: { project: RemoteProject; canRe
   const active = project.state === 'active'
   const Heading = active ? 'h2' : 'h3'
   return <article className={panel + ' project-card'}>
-    <header className="project-card-heading">
-      <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} /></Heading>
-      {active && canRead && !project.pending && !!project.goals?.length &&
-        <span className="text-sm text-soft">{t('Issue registered', 'Issue 登録済み')}</span>}
+    <header className="grid min-w-0 content-start gap-1">
+      <div className="project-card-heading">
+        <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} label={project.name} /></Heading>
+        {active && canRead && !project.pending && !!project.goals?.length &&
+          <span className="text-sm text-soft">{t('Issue registered', 'Issue 登録済み')}</span>}
+      </div>
+      {project.name !== project.fullName && <p className={'text-sm text-soft ' + wrap}>{project.fullName}</p>}
     </header>
     <div className="grid min-w-0 content-start gap-2"><RepositoryStatus project={project} canRead={canRead} t={t} /></div>
     <div><RepositoryAction project={project} canRead={canRead} t={t} /></div>
   </article>
 }
 
-function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy: Legacy[]; changed: () => void; t: T }) {
+function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Legacy[]; changed: () => void; t: T }) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const title = useId()
+  const repositoryField = useId()
   const [repoId, setRepoId] = useState(0)
+  const [name, setName] = useState('')
   const [legacyId, setLegacyId] = useState('')
-  const [review, setReview] = useState(false)
+  const [showLegacy, setShowLegacy] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const operation = useRef('')
+  const [notice, setNotice] = useState('')
+  const operation = useRef({ key: '', id: '' })
   const choices = index.repositories.filter(r => r.canLink && !index.projects.some(p => p.repositoryId === r.repositoryId && p.state === 'active'))
-  const repo = choices.find(r => r.repositoryId === repoId) ?? choices[0]
+  const repo = choices.find(r => r.repositoryId === repoId)
   const legacyChoices = legacy.filter(l => !index.projects.some(p => p.legacyProjectId === l.id))
-  const legacyTarget = legacyChoices.find(l => l.id === legacyId)
-  const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo?.repositoryId).map(p => p.generation))
-  const identity = repo && JSON.stringify([repo.repositoryId, generation, legacyTarget?.id || ''])
-  const [reviewed, setReviewed] = useState('')
-  const confirmed = review && identity === reviewed
-  return <details className="justify-self-start open:w-full">
-    <summary data-testid="new-project-menu" className={primary + ' cursor-pointer list-none gap-2'}>
+  const legacyTarget = showLegacy ? legacyChoices.find(l => l.id === legacyId) : undefined
+
+  return <>
+    <button ref={trigger} data-testid="new-project-menu" className={primary + ' gap-2'} aria-haspopup="dialog"
+      onClick={() => { setNotice(''); dialog.current?.showModal() }}>
       <Plus aria-hidden="true" className="size-4" />{t('New project', '新規プロジェクト')}
-    </summary>
-    {repo ? <form className={panel + ' mt-3 grid gap-3'} onSubmit={async event => {
-    event.preventDefault()
-    if (busy) return
-    if (!confirmed) {
-      operation.current = crypto.randomUUID(); setReviewed(identity || ''); setReview(true); setError(''); return
-    }
-    setBusy(true); setError('')
-    try {
-      await post('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current, ...(legacyTarget && {legacyProjectId: legacyTarget.id}) })
-      setReview(false); setLegacyId(''); changed()
-    } catch (err) { setError(errorText(err, t)); changed() }
-    finally { setBusy(false) }
-  }}>
-    {!confirmed && <><label className="text-sm">{t('Repository', 'リポジトリ')}
-      <select className={input} value={repo.repositoryId} disabled={busy || confirmed} onChange={e => setRepoId(Number(e.target.value))}>
-        {choices.map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
-      </select>
-    </label>
-    <p className="text-sm text-soft">{repo.canCreate ? t('Can read and create issues', 'Issue は読取と起票が可能') : t('Issues: read only', 'Issue は読取のみ')}</p>
-    {legacyChoices.length > 0 && <label className="text-sm">{t('ARUN project', 'ARUN のプロジェクト')}
-      <select className={input} value={legacyTarget?.id ?? ''} disabled={busy || confirmed} onChange={e => setLegacyId(e.target.value)}>
-        <option value="">{t('New project', '新しいプロジェクト')}</option>
-        {legacyChoices.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
-      </select>
-    </label>}</>}
-    {confirmed && <p className={wrap}>{legacyTarget
-      ? t('Link ' + legacyTarget.name + ' to ' + repo.fullName + '? Its history will be kept.', '「' + legacyTarget.name + '」を ' + repo.fullName + ' に紐付けます。履歴は残ります。')
-      : t('Register ' + repo.fullName + ' as a new project?', repo.fullName + ' を新しいプロジェクトとして登録します。')}</p>}
-    <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy}>{confirmed ? t('Link repository', '紐付ける') : t('Review link', '紐付け先を確認')}</button>
-      {confirmed && <button className={button} type="button" disabled={busy} onClick={() => setReview(false)}>{t('Edit', '選び直す')}</button>}</div>
-    {error && <p role="alert" className={wrap}>{error}</p>}
-  </form> : <p className={panel + ' mt-3 text-sm'}>{t('No repositories available to link.', '紐付けられるリポジトリがありません。')}</p>}
-  </details>
+    </button>
+    <p role="status" className={'text-sm text-green-os empty:hidden ' + wrap}>{notice}</p>
+    <dialog ref={dialog} aria-labelledby={title}
+      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md overflow-y-auto rounded-os border border-line bg-panel p-5 text-ink shadow-xl backdrop:bg-void/80"
+      onCancel={event => { if (busy) event.preventDefault() }} onClose={() => {
+        setRepoId(0); setName(''); setLegacyId(''); setShowLegacy(false); setError('')
+        trigger.current?.focus()
+      }}>
+      <h2 id={title} className="text-xl font-semibold">{t('New project', '新規プロジェクト')}</h2>
+      <form className="mt-4 grid gap-4" onSubmit={async event => {
+        event.preventDefault()
+        if (busy || !repo) return
+        const projectName = legacyTarget ? '' : name.trim()
+        const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation))
+        const key = JSON.stringify([repo.repositoryId, generation, legacyTarget?.id, projectName])
+        if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID()}
+        setBusy(true); setError('')
+        try {
+          await post('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current.id,
+            ...(legacyTarget && { legacyProjectId: legacyTarget.id }), ...(projectName && { name: projectName }) })
+          operation.current = {key: '', id: ''}
+          dialog.current?.close()
+          const displayName = legacyTarget?.name || projectName || repo.fullName
+          setNotice(legacyTarget ? t('Repository linked to “' + displayName + '”.', '「' + displayName + '」に紐付けました。')
+            : t('Created “' + displayName + '”.', '「' + displayName + '」を作成しました。'))
+          changed()
+        } catch (err) {
+          setError(err instanceof ApiError && err.status === 409
+            ? t('Refresh the project list before trying again.', '一覧を更新してからやり直してください。')
+            : errorText(err, t))
+        } finally { setBusy(false) }
+      }}>
+        {choices.length ? <>
+          {!legacyTarget && <label className="text-sm">{t('Project name (optional)', 'プロジェクト名（任意）')}
+            <input className={input} maxLength={80} value={name} disabled={busy}
+              placeholder={repo?.fullName || t('Defaults to the repository name', '未入力ならリポジトリ名')} onChange={event => setName(event.target.value)} />
+          </label>}
+          <div className="text-sm">
+            <label htmlFor={repositoryField}>{t('GitHub repository', 'GitHub リポジトリ')}</label>
+            <select id={repositoryField} className={input} aria-describedby={repo ? repositoryField + '-access' : undefined} required value={repo?.repositoryId ?? ''} disabled={busy} onChange={event => setRepoId(Number(event.target.value))}>
+              <option value="" disabled>{t('Select a repository', '選択してください')}</option>
+              {choices.map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
+            </select>
+            {repo && <p id={repositoryField + '-access'} className="mt-1 text-xs text-soft">{repo.canCreate
+              ? t('Issues: read and create', 'Issue の読取と起票が可能') : t('Issues: read only', 'Issue は読取のみ')}</p>}
+          </div>
+          {legacyChoices.length > 0 && <details open={showLegacy} onToggle={event => setShowLegacy(event.currentTarget.open)}>
+            <summary className="cursor-pointer text-sm text-soft">{t('Link to an existing project', '既存プロジェクトに紐付ける')}</summary>
+            <label className="mt-2 block text-sm">{t('Existing project', '既存プロジェクト')}
+              <select className={input} value={legacyTarget?.id ?? ''} disabled={busy} onChange={event => setLegacyId(event.target.value)}>
+                <option value="">{t('Select a project', '選択してください')}</option>
+                {legacyChoices.map(l => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </label>
+            {legacyTarget && repo && <p className={'mt-2 text-sm ' + wrap}>
+              {t('Link ' + repo.fullName + ' to “' + legacyTarget.name + '”. Its history will be kept.',
+                '「' + legacyTarget.name + '」に ' + repo.fullName + ' を紐付けます。履歴は残ります。')}
+            </p>}
+          </details>}
+        </> : <p className="text-sm">{t('No repositories available to link.', '紐付けられるリポジトリがありません。')}</p>}
+        {error && <p role="alert" className={'text-sm text-red-os ' + wrap}>{error}</p>}
+        <div className="flex flex-wrap justify-end gap-2">
+          <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t('Cancel', 'キャンセル')}</button>
+          {choices.length > 0 && <button type="submit" className={primary} disabled={busy || !repo}>
+            {legacyTarget ? t('Link repository', '紐付ける') : t('Create project', '作成')}
+          </button>}
+        </div>
+      </form>
+    </dialog>
+  </>
 }
 
 function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
@@ -149,13 +192,10 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
       <p className={'my-2 whitespace-pre-wrap text-sm ' + wrap}>{issue.body?.replace(/\s*<!-- arun:issue-operation=[A-Za-z0-9][A-Za-z0-9._-]{0,127} -->\s*$/, '') || t('No description', '本文なし')}</p>
-      <a className={'text-xs text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{issue.url.replace('https://github.com/', '').replace('/issues/' + issue.number, '#' + issue.number)}</a>
-      <details className={'mt-2 text-xs text-soft ' + wrap}><summary className="cursor-pointer">{t('Snapshot details', '取得記録')}</summary>
-        <dl className="rdad-facts mt-2">
-          <div><dt>{t('Issue last updated', 'Issue 更新日時')}</dt><dd><time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></dd></div>
-          <div><dt>SHA-256</dt><dd className="font-mono">{issue.snapshotSHA256}</dd></div>
-        </dl>
-      </details>
+      <div className="rdad-meta justify-between text-xs text-soft">
+        <a className={'text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{issue.url.replace('https://github.com/', '').replace('/issues/' + issue.number, '#' + issue.number)}</a>
+        <p>{t('Issue updated', 'Issue 更新')} <time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></p>
+      </div>
     </details>) : <p className="text-sm text-soft">{t('No saved issues', '記録なし')}</p>}
     {canRead && project.state === 'active' && !!project.goals?.length && <p className="text-sm text-soft">{t('Starting work requires approval.', '作業開始には承認が必要です。')}</p>}
   </section>
@@ -332,7 +372,9 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
-      <header className={wrap}><h1 className="text-2xl font-semibold">{p.fullName}</h1><p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{(!p.pending || p.state === 'unlinked') && <span>{statusOf(p,!!repo,t)}</span>}</p></header>
+      <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
+        {p.name !== p.fullName && <p className="mt-1 text-sm text-soft">{p.fullName}</p>}
+        <p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{(!p.pending || p.state === 'unlinked') && <span>{statusOf(p,!!repo,t)}</span>}</p></header>
       {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Work and decisions', '作業と判断履歴')}{linkedProject && ' (' + linkedProject.name + ')'}</a>}
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
@@ -349,5 +391,5 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       <h2 id="project-registration-history" className="text-xl font-semibold">{t('Registration history', '登録履歴')}</h2>
       <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
     </section>}
-  </>, index.repositories.length > 0 && <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
+  </>, index.repositories.length > 0 && <NewProject index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
 }
