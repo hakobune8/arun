@@ -65,14 +65,14 @@ export default function LegacyRuns({ language, back }: { language: Language; bac
         const outcome = review(summary)
         return <article key={run.id} data-legacy-run-id={run.id} className="grid min-w-0 gap-3 rounded-os border border-line bg-panel p-4">
           <header className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all font-semibold">{run.id}</h2>
-            <span className="text-sm text-soft">{t('Legacy run · v1', '旧形式の実行 · v1')}</span></header>
+            <span className="text-sm text-soft">{t('Legacy run (v1)', '旧形式の実行 (v1)')}</span></header>
           <dl className="grid gap-2 text-sm sm:grid-cols-2">
             <div><dt className="text-soft">{t('Run status', '実行状態')}</dt><dd>{run.state?.status || t('Unrecorded', '記録なし')}</dd></div>
             {run.state?.profile_name && <div><dt className="text-soft">{t('Profile', 'プロファイル')}</dt><dd className="break-all">{run.state.profile_name}</dd></div>}
             {outcome !== undefined && <div><dt className="text-soft">{t('v1 reviewer', 'v1 のレビュー結果')}</dt>
               <dd>{outcome ? t('Approved by the reviewer', 'レビュー可決') : t('Review rejected', 'レビュー否決')}</dd></div>}
           </dl>
-          {run.state?.status === 'completed' && <p className="text-sm text-soft">{t('The v1 runtime finished. This record has no RDAD verification or human decision.', 'v1 の実行が終了しました。この旧記録には RDAD の契約検証・受入判断はありません。')}</p>}
+          {run.state?.status === 'completed' && <p className="text-sm text-soft">{t('The v1 runtime finished. This record has no RDAD verification or human decision.', 'v1 の実行が終了しました。この旧記録には RDAD の契約検証や受入判断はありません。')}</p>}
           {unavailable ? <p className="text-sm text-amber-os">{t('Run details unavailable.', '詳細を取得できません。')}</p>
             : summary ? <details><summary className="cursor-pointer text-sm text-cyan-os">{t('Original summary', '元のサマリー')}</summary>
               <pre className="mt-2 max-h-80 overflow-y-auto whitespace-pre-wrap break-words text-sm text-soft">{summary}</pre></details>

@@ -1,3 +1,4 @@
+import { Plus } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, explain, read } from './rdadApi'
@@ -55,8 +56,8 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
   const pending = canRead && project.pending
   const unlinked = project.state === 'unlinked'
   return <>
-    {(unlinked || project.generation > 1) && <p className="text-xs text-soft">{t('Generation', '世代')} {project.generation}{unlinked && ' · ' + t('Unlinked', '解除済み')}</p>}
-    {pending && <p className={'text-sm ' + wrap}>{t('Creation unconfirmed', '起票結果未確認')} · {pending.title}</p>}
+    {(unlinked || project.generation > 1) && <p className="rdad-meta text-xs text-soft"><span>{t('Generation', '世代')} {project.generation}</span>{unlinked && <span>{t('Unlinked', '解除済み')}</span>}</p>}
+    {pending && <div className={'grid gap-1 text-sm ' + wrap}><p className="text-amber-os">{t('Creation unconfirmed', '起票結果未確認')}</p><p>{pending.title}</p></div>}
     {lastIssue && !pending && <p className={'text-sm ' + wrap}>
       #{lastIssue.number} {lastIssue.title}
     </p>}
@@ -100,11 +101,12 @@ function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy:
   const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo?.repositoryId).map(p => p.generation))
   const identity = repo && JSON.stringify([repo.repositoryId, generation, legacyTarget?.id || ''])
   const [reviewed, setReviewed] = useState('')
-  if (!repo) return null
   const confirmed = review && identity === reviewed
-  return <details className={panel} open={!index.projects.length || undefined}>
-    <summary className="cursor-pointer font-semibold">{t('Link a GitHub repository', 'GitHub リポジトリを紐付ける')}</summary>
-    <form className="mt-3 grid gap-3" onSubmit={async event => {
+  return <details className="justify-self-start open:w-full">
+    <summary data-testid="new-project-menu" className={primary + ' cursor-pointer list-none gap-2'}>
+      <Plus aria-hidden="true" className="size-4" />{t('New project', '新規プロジェクト')}
+    </summary>
+    {repo ? <form className={panel + ' mt-3 grid gap-3'} onSubmit={async event => {
     event.preventDefault()
     if (busy) return
     if (!confirmed) {
@@ -122,7 +124,7 @@ function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy:
         {choices.map(r => <option key={r.repositoryId} value={r.repositoryId}>{r.fullName}</option>)}
       </select>
     </label>
-    <p className="text-sm text-soft">{repo.canCreate ? t('Can read and create issues', 'Issue は読取・起票可') : t('Issues: read only', 'Issue は読取のみ')}</p>
+    <p className="text-sm text-soft">{repo.canCreate ? t('Can read and create issues', 'Issue は読取と起票が可能') : t('Issues: read only', 'Issue は読取のみ')}</p>
     {legacyChoices.length > 0 && <label className="text-sm">{t('ARUN project', 'ARUN のプロジェクト')}
       <select className={input} value={legacyTarget?.id ?? ''} disabled={busy || confirmed} onChange={e => setLegacyId(e.target.value)}>
         <option value="">{t('New project', '新しいプロジェクト')}</option>
@@ -135,7 +137,8 @@ function LinkRepository({ index, legacy, changed, t }: { index: Remotes; legacy:
     <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy}>{confirmed ? t('Link repository', '紐付ける') : t('Review link', '紐付け先を確認')}</button>
       {confirmed && <button className={button} type="button" disabled={busy} onClick={() => setReview(false)}>{t('Edit', '選び直す')}</button>}</div>
     {error && <p role="alert" className={wrap}>{error}</p>}
-  </form></details>
+  </form> : <p className={panel + ' mt-3 text-sm'}>{t('No repositories available to link.', '紐付けられるリポジトリがありません。')}</p>}
+  </details>
 }
 
 function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
@@ -148,9 +151,9 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
       <p className={'my-2 whitespace-pre-wrap text-sm ' + wrap}>{issue.body?.replace(/\s*<!-- arun:issue-operation=[A-Za-z0-9][A-Za-z0-9._-]{0,127} -->\s*$/, '') || t('No description', '本文なし')}</p>
       <a className={'text-xs text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{issue.url.replace('https://github.com/', '').replace('/issues/' + issue.number, '#' + issue.number)}</a>
       <details className={'mt-2 text-xs text-soft ' + wrap}><summary className="cursor-pointer">{t('Snapshot details', '取得記録')}</summary>
-        <dl className="mt-1 grid gap-1">
-          <div><dt className="inline">{t('Issue last updated', 'Issue 更新日時')} · </dt><dd className="inline"><time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></dd></div>
-          <div><dt className="inline">SHA-256 · </dt><dd className="inline font-mono">{issue.snapshotSHA256}</dd></div>
+        <dl className="rdad-facts mt-2">
+          <div><dt>{t('Issue last updated', 'Issue 更新日時')}</dt><dd><time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></dd></div>
+          <div><dt>SHA-256</dt><dd className="font-mono">{issue.snapshotSHA256}</dd></div>
         </dl>
       </details>
     </details>) : <p className="text-sm text-soft">{t('No saved issues', '記録なし')}</p>}
@@ -236,7 +239,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       {activeMode === 'read' ? <label className="text-sm">{t('Issue number or URL', 'Issue 番号または URL')}
         <input className={input} required value={issue} disabled={busy} onChange={e => setIssue(e.target.value)} /></label>
         : confirming ? <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}>
-          <p className="text-sm text-soft">{t('Repository', '起票先')} · {p.fullName}</p><h3 className="font-semibold">{title.trim()}</h3><p className="whitespace-pre-wrap text-sm">{body || t('No description', '本文なし')}</p>
+          <dl className="rdad-facts text-sm"><div><dt>{t('Repository', '起票先')}</dt><dd>{p.fullName}</dd></div></dl><h3 className="font-semibold">{title.trim()}</h3><p className="whitespace-pre-wrap text-sm">{body || t('No description', '本文なし')}</p>
         </div> : <><label className="text-sm">{t('Title', 'タイトル')}<input className={input} required value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
           <label className="text-sm">{t('Description', '本文')}<textarea className={input} rows={4} value={body} disabled={busy} onChange={e => setBody(e.target.value)} /></label></>}
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !issue.trim() : !title.trim())}>
@@ -256,7 +259,7 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
   const operation = useRef('')
   const blocked = p.holdReason || (p.pending && t('Check the issue creation result first.', '先に起票結果を照合してください。'))
   return <section className={panel} aria-label={t('Repository link', 'リポジトリとの紐付け')}>
-    {blocked ? <p className={wrap}>{t('Unlink on hold', '解除を保留')} · {blocked}</p> : review
+    {blocked ? <div className={'grid gap-1 ' + wrap}><p>{t('Unlink on hold', '解除を保留')}</p><p className="text-sm text-soft">{blocked}</p></div> : review
       ? <><p className={wrap}>{t('Unlink ' + p.fullName + ' (generation ' + p.generation + ')? GitHub issues and ARUN history are kept.', p.fullName + '（世代 ' + p.generation + '）の紐付けを解除しますか。GitHub の Issue と ARUN の履歴は残ります。')}</p>
         <div className="flex flex-wrap gap-2"><button className={button} disabled={busy} onClick={async () => {
           setBusy(true); setError('')
@@ -305,8 +308,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     <RepositoryCard key={remoteLink(p)} project={p} canRead={readableRepos.has(p.repositoryId)} t={t} />
   const workList = renderWorkCards && (legacyProjects.length > 0 || standalone.length > 0) &&
     <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{renderWorkCards(sources)}{standalone.map(repoCard)}</div>
-  const overview = (content?: ReactNode) => workList || content
-    ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>{workList}{content}</div>
+  const overview = (content?: ReactNode, actions?: ReactNode) => workList || content || actions
+    ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>{actions}{workList}{content}</div>
     : null
   if (error) {
     if (!detail && error instanceof ApiError && error.status === 404) return overview()
@@ -318,7 +321,10 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   if (legacyId) {
     const linked = index.projects.filter(p => p.legacyProjectId === legacyId)
     return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Linked repositories', '紐付け先')}</h2>
-      {linked.map(p => <a className={'text-cyan-os underline ' + wrap} key={remoteLink(p)} href={remoteLink(p)}>{p.fullName} · {t('Generation', '世代')} {p.generation} · {statusOf(p,readableRepos.has(p.repositoryId),t)}</a>)}</div> : null
+      {linked.map(p => <div className="mt-2 grid gap-1" key={remoteLink(p)}>
+        <RepositoryLink project={p} />
+        <p className="rdad-meta text-sm text-soft"><span>{t('Generation', '世代')} {p.generation}</span><span>{statusOf(p,readableRepos.has(p.repositoryId),t)}</span></p>
+      </div>)}</div> : null
   }
   if (detail) {
     const p = index.projects.find(project => remoteLink(project) === hash)
@@ -326,8 +332,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
-      <header className={wrap}><h1 className="text-2xl font-semibold">{p.fullName}</h1><p className="mt-1 text-sm text-soft">{t('Generation', '紐付け世代')} {p.generation}{(!p.pending || p.state === 'unlinked') && ' · ' + statusOf(p,!!repo,t)}</p></header>
-      {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{(linkedProject ? linkedProject.name + ' · ' : '') + t('Work and decisions', '作業と判断履歴')}</a>}
+      <header className={wrap}><h1 className="text-2xl font-semibold">{p.fullName}</h1><p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{(!p.pending || p.state === 'unlinked') && <span>{statusOf(p,!!repo,t)}</span>}</p></header>
+      {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Work and decisions', '作業と判断履歴')}{linkedProject && ' (' + linkedProject.name + ')'}</a>}
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
       {p.state === 'active' && <Unlink p={p} changed={reload} t={t} />}
@@ -335,7 +341,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     </section>
   }
   if (!index.projects.length && !index.repositories.length) return overview(emptyLocal
-    ? <p className={panel}>{t('No projects or repositories available. Ask your operator to check project permissions and GitHub App access.', '利用できるプロジェクト・リポジトリがありません。権限と GitHub App の設定を運用担当者に確認してください。')}</p>
+    ? <p className={panel}>{t('No projects or repositories available. Ask your operator to check project permissions and GitHub App access.', '利用できるプロジェクトやリポジトリがありません。運用担当者に権限と GitHub App の設定を確認してください。')}</p>
     : null)
   const history = index.projects.filter(p => p.state === 'unlinked').sort((a, b) => b.generation - a.generation)
   return overview(<>
@@ -343,6 +349,5 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       <h2 id="project-registration-history" className="text-xl font-semibold">{t('Registration history', '登録履歴')}</h2>
       <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
     </section>}
-    <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />
-  </>)
+  </>, index.repositories.length > 0 && <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
 }

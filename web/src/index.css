@@ -85,3 +85,28 @@ code {
     grid-row: 3;
   }
 }
+
+.rdad-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .875rem;
+  row-gap: .25rem;
+  overflow-wrap: anywhere;
+}
+
+.rdad-facts {
+  display: grid;
+  row-gap: .5rem;
+}
+
+.rdad-facts dt {
+  color: var(--color-soft);
+  font-size: .75rem;
+}
+
+.rdad-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

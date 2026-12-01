@@ -68,12 +68,12 @@ export default function PlanPreparation({ request, owner, login, current, compac
   return <section className="grid min-w-0 gap-2 rounded-os border border-line bg-void p-3 text-sm" aria-label={t('Revised plan draft', '改訂計画の下書き')}>
     <strong role="status" data-testid="plan-draft-status" data-status={status}>{heading}</strong>
     <p>{next}</p>
-    {preparation?.receivedAt && <p className="break-words text-xs text-soft">{t('Signed receipt', '署名付き受領記録')} · {agent} · <time dateTime={preparation.receivedAt}>{new Date(preparation.receivedAt).toLocaleString()}</time></p>}
+    {preparation?.receivedAt && <dl className="rdad-facts text-xs"><div><dt>{t('Signed receipt', '署名付き受領記録')}</dt><dd className="rdad-meta"><span>{agent}</span><time dateTime={preparation.receivedAt}>{new Date(preparation.receivedAt).toLocaleString()}</time></dd></div></dl>}
     {detail && (!ready || !compact) && <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-soft">{detail}</p>}
     {compact && !ready && <a data-testid="project-plan-preparation" href={proposalLink(request.projectId, request.wp, request, true)} className="justify-self-start text-cyan-os underline">
-      {t('View draft request', '改訂依頼の記録')} · {request.wp}</a>}
+      {t('View draft request', '改訂依頼の記録')} ({request.wp})</a>}
     {!compact && ready && draft && <div className="grid min-w-0 gap-3 border-t border-line pt-3">
-        <p className="break-words text-xs text-soft">{t('Draft scope', '下書きの対象')} · {request.projectId} · {request.wp} · {agent}</p>
+        <dl className="rdad-facts text-xs"><div><dt>{t('Draft scope', '下書きの対象')}</dt><dd className="rdad-meta"><span>{request.projectId}</span><span>{request.wp}</span><span>{agent}</span></dd></div></dl>
         <dl className="grid min-w-0 gap-3">{[
           ['before', t('Current plan', '変更前の計画'), draft.before],
           ['after', t('Proposed revision', '変更後の案'), draft.after],

@@ -118,7 +118,7 @@ export function recoveryReason(reason: string, t: T) {
     case signedEvidenceUnavailable:
       return t('The artifact could not be matched to its signed verification record.', '成果物と署名付きの検証記録を照合できません。')
     case 'No authorized registered Native environment matches this draft':
-      return t(reason, 'このプロジェクト・WP・下書きに許可された登録済み Native 環境を特定できません。')
+      return t(reason, 'この下書きの実行に使える登録済み Native 環境を特定できません。')
     case 'registered worker registration unavailable':
       return t('The execution environment registration could not be read.', '実行環境の登録情報を読み取れません。')
     case 'The authorized Native worker is unavailable':

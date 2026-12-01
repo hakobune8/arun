@@ -197,14 +197,17 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
       {!decision && (!path || request.state !== 'pending') && <span className="text-sm text-amber-os">{stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span>}</div>
     {stopped && <p className="text-sm">{t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
-      <p className="break-words font-semibold">{projectName} · {request.wp}</p>
-      <p>{t('Candidate', '候補')} <code>{request.target.candidateSHA.slice(0, 12)}</code> · {request.target.contractVersion}</p>
+      <div className="rdad-meta font-semibold"><span>{projectName}</span><span className="text-soft">{request.wp}</span></div>
+      <p className="text-soft">{t('Candidate', '候補')} <code className="text-ink">{request.target.candidateSHA.slice(0, 12)}</code></p>
       {request.target.artifacts.map(a => request.state === 'pending' && current?.result.status === 'Pass'
         ? <ArtifactPreview key={a.path + a.sha256} api={path} request={request.id} manifest={request.target.manifestSHA256} artifact={a} t={t} />
         : <p key={a.path} className="break-words">{a.path}</p>)}
       <p>{current?.result.status === 'Pass' ? t('Independently verified', '独立検証に合格')
         : t('Matching independent verification is unavailable.', 'この候補の独立検証結果を確認できません。')}</p>
-      {!decision && <p className="text-soft">{decisionExpires ? t('Your deadline', '回答期限') : t('Decision deadline', '判断期限')} · {when(decisionExpires ?? request.expires)}</p>}
+      {!decision && <dl className="rdad-facts mt-2"><div>
+        <dt>{decisionExpires ? t('Your deadline', '回答期限') : t('Decision deadline', '判断期限')}</dt>
+        <dd><time dateTime={decisionExpires ?? request.expires}>{when(decisionExpires ?? request.expires)}</time></dd>
+      </div></dl>}
     </div>}
     <details open={path ? undefined : true}>
       <summary className="cursor-pointer text-sm text-cyan-os">{t('Verification details', '検証の詳細')}</summary>
@@ -213,9 +216,10 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
         <Item name={t('Decision owner', '判断責任者')}>{request.owner}</Item>
         <Item name={t('Decision deadline', '判断期限')}>{when(request.expires)}</Item>
       </dl>
-      {granted && !decision && <p data-testid="rdad-wp-permissions" className="mb-2 text-sm text-soft">
-        {t('Allowed decisions', '判断権限')} · {allowed.map(action => actionName(action, t)).join(', ')}
-      </p>}
+      {granted && !decision && <dl data-testid="rdad-wp-permissions" className="rdad-facts mb-2 text-sm"><div>
+        <dt>{t('Allowed decisions', '判断権限')}</dt>
+        <dd className="rdad-meta">{allowed.map(action => <span key={action}>{actionName(action, t)}</span>)}</dd>
+      </div></dl>}
       <TargetView target={request.target} t={t} />
       <div data-testid="rdad-current-verification" data-manifest-sha256={current?.result.manifest_sha256} className="mt-3 grid gap-2">
         <h4 className="text-sm font-semibold">{t('Verification result', '検証結果')}</h4>
@@ -224,14 +228,15 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
       </div>
     </details>
     {decision ? <div role="status" className="break-words rounded-os border border-line p-3 text-sm">
-      <strong>{actionName(decision.action, t)}</strong> · {decision.actor} · {when(decision.at)}
+      <strong>{actionName(decision.action, t)}</strong>
+      <div className="rdad-meta text-soft"><span>{decision.actor}</span><time dateTime={decision.at}>{when(decision.at)}</time></div>
       {decision.reason && <p className="mt-1 whitespace-pre-wrap">{decision.reason}</p>}
       {saved && !path && <p className="mt-2 text-soft">{t('Refresh to view the updated phase.', '更新すると判断後の Phase を確認できます。')}</p>}
     </div> : request.state === 'pending' && <>
       {expired && <p role="status" className="text-sm text-amber-os">{t('Decision deadline passed.', '判断期限を過ぎています。')}</p>}
       {!granted && <p data-testid="rdad-wp-permissions" className="text-sm text-soft">{t('Read-only access', '閲覧のみ')}</p>}
       <label className="grid gap-1.5 text-sm">{path
-        ? t('Reason (required for return or rejection)', '理由（差戻し・却下は必須）')
+        ? t('Reason (required for return or rejection)', '理由（差戻しまたは却下の場合は必須）')
         : t('Decision reason', '判断理由')}
         <textarea data-testid="rdad-reason" rows={2} maxLength={2048} value={reason} disabled={!canDecide || sending || !!retry}
           onChange={e => setReason(e.target.value)} className="w-full resize-y rounded-os border border-line bg-void p-2 text-ink focus:border-cyan-os" /></label>
@@ -257,9 +262,10 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
   const { attempt, recheck, result } = check
   const manifest = result.manifest
   return <div className="grid gap-2 rounded-os border border-line p-3">
-    <p className="break-all text-sm font-medium">
-      {t('Attempt', '試行')} #{attempt.number} · {recheck ? t('Reverification', '再検証') + ' #' + recheck : t('Initial verification', '初回検証')} · {result.status}
-    </p>
+    <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+      <p className="font-medium">{recheck ? t('Reverification', '再検証') + ' #' + recheck : t('Initial verification', '初回検証')} <span className="text-soft">({t('Attempt', '試行')} #{attempt.number})</span></p>
+      <strong>{result.status}</strong>
+    </div>
     <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
       <Item name={t('Attempt ID', '試行 ID')}>{attempt.id}</Item>
       <Item name={t('Candidate commit', '候補 commit')}><code>{manifest.commit}</code></Item>
@@ -276,7 +282,10 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
         <span>{output.path}</span><code>{output.sha256}</code></dd>)}
     </dl>}
     {(manifest.conditions ?? []).map(c => <div key={c.id} className="grid min-w-0 gap-2 rounded-os bg-void p-2">
-      <p className="break-all text-sm">{c.id} · {c.path} · {c.status}</p>
+      <div className="grid min-w-0 gap-1 text-sm">
+        <p className="rdad-meta justify-between"><span>{c.id}</span><strong>{c.status}</strong></p>
+        <code className="[overflow-wrap:anywhere] text-soft">{c.path}</code>
+      </div>
       <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
         <Item name={t('Expected SHA-256', '期待 SHA-256')}><code>{c.expected_sha256}</code></Item>
         <Item name={t('Observed SHA-256', '実測 SHA-256')}><code>{c.artifact_sha256 ?? '—'}</code></Item>
@@ -344,7 +353,7 @@ function ExecutionEvidence({ work, plan, phase, overview, projectName, path, rev
     <strong role="status" data-testid="execution-plan-status" data-status="resumed">{label}</strong>
     {next && <p className="text-sm">{next}</p>}
     {decision && <div data-testid="execution-result-decision" className="grid gap-1 text-sm">
-      <p>{decision.actor} · {when(decision.at)}</p>{decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.reason}</p>}</div>}
+      <p className="rdad-meta text-soft"><span>{decision.actor}</span><time dateTime={decision.at}>{when(decision.at)}</time></p>{decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.reason}</p>}</div>}
     {changed && target && myGrant ? <button data-testid="execution-review-current" type="button" className={button + ' justify-self-start'}
       onClick={() => onReviewTarget(target)}>{t('Review the current candidate', '最新の候補を確認')}</button>
       : gate && myGrant && target === reviewedTarget ? <DecisionForm key={target} request={gate} overview={overview}
@@ -392,7 +401,7 @@ function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[
   return <details data-testid="rdad-verification-history" className="min-w-0 rounded-os border border-line p-3">
     <summary className="cursor-pointer text-sm font-medium">{t('Verification history', '検証履歴')} ({checks.length})</summary>
     {attempts.filter(a => !a.verification && !a.rechecks?.length).map(a => <p key={a.id} className="mt-2 break-all text-sm">
-      {t('Attempt', '試行')} #{a.number} · {a.id} · {a.state}</p>)}
+      <span>{t('Attempt', '試行')} #{a.number}</span> <span className="text-soft">({a.state})</span><code className="block text-xs">{a.id}</code></p>)}
     {checks.map(check => <div key={check.attempt.id + '/' + check.recheck} className="mt-2" data-testid="rdad-verification-record"
       data-manifest-sha256={check.result.manifest_sha256} data-kind={check.recheck ? 'recheck' : 'initial'}>
       <CheckDetails check={check} t={t} />
@@ -477,10 +486,10 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   return <section className={panel}>
     <h2 className="mb-3 font-semibold">{t('Grant and upcoming gates', '委譲権限と判断予定')}</h2>
     <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Item name={t('Signed in as', 'ログイン中')}>{overview.actor} · {overview.role}</Item>
+      <Item name={t('Signed in as', 'ログイン中')}><span className="rdad-meta"><span>{overview.actor}</span><span className="text-soft">{overview.role}</span></span></Item>
       <Item name={t('Grant owner', '委譲元')}>{overview.owner}</Item>
       <Item name={t('Plan version', '計画版')}>{overview.planVersion}</Item>
-      <Item name={t('Grant expires', '委譲期限')}>{when(overview.expires)}{overview.revoked && ' · ' + t('Revoked', '取消済み')}</Item>
+      <Item name={t('Grant expires', '委譲期限')}>{when(overview.expires)}{overview.revoked && <span className="block text-amber-os">{t('Revoked', '取消済み')}</span>}</Item>
       <Item name={t('Permitted operations across WPs', 'WP 全体の許可操作')}>{overview.operations?.join(', ') || '—'}</Item>
     </dl>
     <div className="my-4 grid grid-cols-2 gap-2 rounded-os bg-void p-3 text-sm sm:grid-cols-4">
@@ -490,8 +499,8 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
     <h3 className="text-sm font-medium">{t('Scheduled decisions', '判断予定')}</h3>
     {overview.gates?.length ? <ul className="mt-2 grid gap-2">{overview.gates.map(g =>
       <li key={g.wp} className="flex flex-wrap gap-x-3 gap-y-1 break-all text-sm"><ScheduledDecision gate={g} snapshot={snapshot} onReview={onReview} />
-        <span>{triggers[g.trigger] ?? g.trigger}</span><span>{t('Judge', '判断者')} · {g.judge}</span>
-        {g.expires && <span>{t('Due', '期限')} · {when(g.expires)}</span>}</li>)}</ul> :
+        <span>{triggers[g.trigger] ?? g.trigger}</span><span>{t('Judge', '判断者')} {g.judge}</span>
+        {g.expires && <span>{t('Due', '期限')} <time dateTime={g.expires}>{when(g.expires)}</time></span>}</li>)}</ul> :
       <p className="mt-1 text-sm text-soft">{t('None scheduled.', '予定なし')}</p>}
     {overview.notice && <p className="mt-2 break-words text-sm text-amber-os">{overview.notice}</p>}
   </section>
@@ -646,7 +655,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       owner={overview.owner} login={overview.actor} revision={selectedRevision} source={source} authorized={authorized} grantExpiry={overview.expires}
       onRefresh={onProjectRefresh} t={t}>
       {plan.status === 'resumed' && <><ExecutionEvidence work={work} plan={plan} phase={phase} overview={overview} projectName={projectName || projectId}
-        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在のプロジェクトの予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p></>}
+        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><div className="grid gap-2 rounded-os border border-line p-3 text-sm">
+          <h2 className="font-semibold">{t('Project budget', 'プロジェクトの予算')}</h2>
+          <dl className="rdad-facts grid-cols-3 gap-x-3">
+            <Item name={t('Spent', '消費')}>{overview.budget.spent}</Item>
+            <Item name={t('Reserved', '予約中')}>{overview.budget.reserved}</Item>
+            <Item name={t('Remaining', '残額')}>{overview.budget.remaining}</Item>
+          </dl>
+        </div></>}
     </ExecutionPlan>
   }
   if (projectId && executionWP && snapshot) {
@@ -687,7 +703,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   return <div className="grid min-w-0 gap-4">
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
       <div className="min-w-0"><Title className="break-all text-xl font-semibold">{phase?.phase ?? t('RDAD phase', 'RDAD Phase')}</Title>
-        {phase && <p className="break-all text-sm text-soft">{phase.goal} · {phase.planVersion}</p>}</div>
+        {phase && <p className="rdad-meta text-sm text-soft"><span>{phase.goal}</span><span>{phase.planVersion}</span></p>}</div>
       <button type="button" data-testid="rdad-refresh" className={button} onClick={() => projectId ? onProjectRefresh?.('') : refresh()}>
         <RefreshCw className="size-4" />{t('Refresh', '更新')}</button>
     </header>
@@ -742,8 +758,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <ul className="mt-2 grid gap-2 text-sm">{earlierProposals.map(record =>
               <li key={record.id}><a className="text-cyan-os underline" href={proposalLink(projectId, work.id, record)}>
                 {record.review ? proposalOutcome(record.review.action, t) : t('View previous proposal', '過去の変更案を表示')}
-                {record.requestedAt && <> · {when(record.requestedAt)}</>}
-              </a></li>)}</ul></details>}
+              </a>{record.requestedAt && <time className="ml-2 text-soft" dateTime={record.requestedAt}>{when(record.requestedAt)}</time>}</li>)}</ul></details>}
           {projectId && work.planRevision && !work.planRevision.approvedAt && <a className={button + ' justify-self-start'} href={executionLink(projectId, work.id, work.planRevision.revisionDigest)}>
             {t('Restart plan', '再開計画')}</a>}
           {projectId && revisionLink && revisionLink.status !== 'result' && <a className={button + ' justify-self-start'}
@@ -769,22 +784,27 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier gate requests', '過去の判断要求')} ({prior.length})</summary>
             {prior.map(r => <div key={r.id} className="mt-3 grid min-w-0 gap-2">
-              <p className="break-all text-sm">{r.id} · {r.state}</p><TargetView target={r.target} t={t} />
-              {r.decision && <p className="whitespace-pre-wrap break-words text-sm">{actionName(r.decision.action, t)} · {r.decision.actor} · {when(r.decision.at)}{r.decision.reason && <> · {r.decision.reason}</>}</p>}
+              <p className="rdad-meta text-sm"><code>{r.id}</code><span className="text-soft">{r.state}</span></p><TargetView target={r.target} t={t} />
+              {r.decision && <div className="grid gap-1 text-sm">
+                <p className="rdad-meta"><strong>{actionName(r.decision.action, t)}</strong><span>{r.decision.actor}</span><time dateTime={r.decision.at}>{when(r.decision.at)}</time></p>
+                {r.decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{r.decision.reason}</p>}
+              </div>}
             </div>)}</details>}
         </article>
       })}
       {!!phase?.events?.length && <details className={panel}>
         <summary className="cursor-pointer font-medium">{t('Phase history', 'Phase 履歴')} ({phase.events.length})</summary>
         <ol className="mt-3 grid gap-2">{phase.events.map(e => <li key={e.sequence} className="grid gap-1 border-t border-line pt-2 text-sm">
-          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action === 'plan_revision_approved' ? t('Revised execution plan approved', '改訂した実行計画を承認') : e.action}</p>
+          <p className="font-medium">{e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action === 'plan_revision_approved' ? t('Revised execution plan approved', '改訂した実行計画を承認') : e.action}</p>
+          <p className="rdad-meta text-soft"><time dateTime={e.at}>{when(e.at)}</time><span>{e.actor}</span>{e.wp && <span>{e.wp}</span>}</p>
           {projectId && e.action === 'plan_revision_approved' && e.wp && e.targetSHA256 && phase.work[e.wp]?.planRevision?.revisionDigest === e.targetSHA256 &&
             <a data-testid="execution-plan-record" className="justify-self-start text-cyan-os underline" href={executionLink(projectId, e.wp, e.targetSHA256)}>{t('View the approved plan and result', '承認済みの計画と実行記録を見る')}</a>}
-          {e.requestId && <p className="break-all text-xs text-soft">{t('Request ID', '要求 ID')} · {e.requestId}
-            {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
-              ? <> · {proposalOutcome(e.decision, t)}</> : <>{e.decision && e.decision !== 'decline' && <> · {actionName(e.decision, t)}</>}{e.outcome && <> · {e.outcome}</>}</>}
-          </p>}
-          {e.targetSHA256 && <p className="break-all text-xs text-soft">Target SHA-256 · <code>{e.targetSHA256}</code></p>}
+          {e.requestId && <dl className="rdad-facts text-xs"><div><dt>{t('Request ID', '要求 ID')}</dt>
+            <dd className="rdad-meta"><code>{e.requestId}</code>
+              {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
+                ? <span>{proposalOutcome(e.decision, t)}</span> : <>{e.decision && e.decision !== 'decline' && <span>{actionName(e.decision, t)}</span>}{e.outcome && <span>{e.outcome}</span>}</>}
+            </dd></div></dl>}
+          {e.targetSHA256 && <dl className="rdad-facts text-xs"><div><dt>Target SHA-256</dt><dd><code>{e.targetSHA256}</code></dd></div></dl>}
           {e.reason && <p className="whitespace-pre-wrap break-words text-soft">{e.reason}</p>}
         </li>)}</ol></details>}
     </>}

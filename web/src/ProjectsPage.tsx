@@ -166,9 +166,9 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     </header>
     <div className="grid min-w-0 content-start gap-2">
       {source && <RepositoryStatus project={source} canRead t={t} />}
-      {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
+      {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="rdad-meta text-sm text-soft">
         <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
-        {project.currentWP && <> · {project.currentWP}</>}
+        {project.currentWP && <span>{project.currentWP}</span>}
       </p>}
       {next && <p className="text-sm">{next}</p>}
       {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
@@ -179,7 +179,7 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
       {source && <RepositoryAction project={source} canRead t={t} />}
       {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
         <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
-          {t('Review restart plan', '再開計画を確認')} · {plan.wp}
+          {t('Review restart plan', '再開計画を確認')} ({plan.wp})
         </a></li>)}</ul>}
       {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
         wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', 'プロジェクトオーナー')}
@@ -187,20 +187,20 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
       {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
         <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
           className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
-          {revisionLinkLabel(link.status, t)} · {link.wp}
+          {revisionLinkLabel(link.status, t)} ({link.wp})
         </a></li>)}</ul>}
       {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
         <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
-          {t('Read draft', '改訂案を読む')} · {wp}
+          {t('Read draft', '改訂案を読む')} ({wp})
         </a></li>)}</ul>}
       {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
         <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
-          {t('Review proposal', '変更案を確認')} · {wp}
+          {t('Review proposal', '変更案を確認')} ({wp})
         </a>
       </li>)}</ul>}
       {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
         <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-          {t('Review artifact', '成果物を確認')} · {decision.wp}
+          {t('Review artifact', '成果物を確認')} ({decision.wp})
         </a>
       </li>)}</ul>}
     </div>
@@ -271,11 +271,14 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
       </nav>
       {!focused && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
-        {!reviewingDecision && <p className="mt-1 text-sm text-soft">{stage(project, t)}{project.status !== 'not_started' && next && <> · {next}</>}</p>}
+        {!reviewingDecision && <div className="mt-1 grid gap-1 text-sm">
+          <p className="text-soft">{stage(project, t)}</p>
+          {project.status !== 'not_started' && next && <p>{next}</p>}
+        </div>}
       </div>}
       {!focused && !!project.planApprovals?.length && <div className="flex flex-wrap gap-2">{project.planApprovals.map(item =>
         <a key={item.wp} data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'}
-          href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review restart plan', '再開計画を確認')} · {item.wp}</a>
+          href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review restart plan', '再開計画を確認')} ({item.wp})</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
       {!focused && !route.request && <RemoteProjects {...remotes} legacyId={project.id} />}

@@ -26,7 +26,7 @@ export function explain(err: unknown, t: T): string {
       409: t('Request changed or already decided. Refresh to check.', '判断対象が変わったか、判断済みです。更新してください。'),
       410: t('This request has expired.', 'この判断要求は期限切れです。'),
     }
-    return [String(err.status), hints[err.status], err.message].filter(Boolean).join(' · ')
+    return [String(err.status), hints[err.status], err.message].filter(Boolean).join(' ')
   }
   return t('The server response could not be confirmed.', 'サーバーの応答を確認できませんでした。')
 }

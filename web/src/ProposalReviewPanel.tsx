@@ -11,8 +11,11 @@ const block = 'max-w-full whitespace-pre-wrap [overflow-wrap:anywhere] rounded-o
 export function ReviewRecord({ review, t }: { review: ProposalReview; t: T }) {
   return <div data-testid="proposal-review-record" data-action={review.action} className="grid gap-1 break-words text-sm">
     <strong>{proposalOutcome(review.action, t)}</strong>
-    <p>{t('Recorded by', '判断者')} · {review.actor} · <time dateTime={review.at}>{new Date(review.at).toLocaleString()}</time></p>
-    {review.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{t('Decision reason', '判断理由')} · {review.reason}</p>}
+    <dl className="rdad-facts grid-cols-2 gap-x-4">
+      <div><dt>{t('Recorded by', '判断者')}</dt><dd>{review.actor}</dd></div>
+      <div><dt>{t('Recorded at', '判断日時')}</dt><dd><time dateTime={review.at}>{new Date(review.at).toLocaleString()}</time></dd></div>
+    </dl>
+    {review.reason && <dl className="rdad-facts"><div><dt>{t('Decision reason', '判断理由')}</dt><dd className="whitespace-pre-wrap">{review.reason}</dd></div></dl>}
   </div>
 }
 
@@ -72,7 +75,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
       if (controller.signal.aborted) return
       if (err instanceof ApiError && [401, 403, 404, 409, 410].includes(err.status)) {
         onRefresh(t('The proposal, permissions or decision changed. Check the latest record.',
-          '変更案・権限・判断のいずれかが変わりました。最新の記録を確認してください。'))
+          '表示している変更案または判断の条件が更新されました。最新の記録を確認してください。'))
       } else {
         setLocked(true)
         setError(t('Decision unconfirmed. Refresh the record.', '判断結果が未確認です。記録を更新してください。'))
@@ -85,7 +88,7 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
 
   return <section ref={panel} id={'work-recovery-' + request.wp} tabIndex={-1} data-testid="proposal-decision" className="grid min-w-0 gap-4 rounded-os border border-amber-os/50 bg-panel p-4">
     <div><h2 className="text-xl font-semibold">{review ? t('Plan proposal record', '変更案の判断記録') : t('Review the plan change', '変更案の判断')}</h2>
-      <p className="mt-1 break-words text-sm">{projectName} · {request.wp}</p></div>
+      <p className="rdad-meta mt-1 text-sm text-soft"><span>{projectName}</span><span>{request.wp}</span></p></div>
     {review && <><ReviewRecord review={review} t={t} />
       {review.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={currentStop} hasExecutionPlan={hasExecutionPlan} t={t} />}</>
     }
@@ -99,14 +102,14 @@ export default function ProposalReviewPanel({ projectId, projectName, request, p
       <p data-testid="recovery-proposal" className={block}>{text || t('Proposal text unavailable.', '変更案の本文を取得できません。')}</p>
     </div>
     {!agentProposal && signed?.detail && <div className="grid gap-1">
-      <h3 className="font-semibold">{t('Signed response', '署名済みの回答')} · {signed.agent || request.agent}</h3>
+      <h3 className="rdad-meta font-semibold">{t('Signed response', '署名済みの回答')} <span className="text-sm font-normal text-soft">{signed.agent || request.agent}</span></h3>
       <p className={block}>{signed.detail}</p>
     </div>}
     <details className="min-w-0 text-sm text-soft">
       <summary className="cursor-pointer">{t('Proposal identifiers', '判断対象の識別子')}</summary>
-      <dl className="mt-2 grid gap-1 break-all">
+      <dl className="rdad-facts mt-2 grid gap-x-4 sm:grid-cols-2">
         {[[t('Phase', 'Phase'), phase], [t('Recovery request', '再開依頼 ID'), request.id], [t('Stop ID', '停止 ID'), request.stopId], ['SHA-256', request.proposalDigest]].map(([label,value]) =>
-          <div key={label}><dt className="inline">{label} · </dt><dd className="inline"><code>{value}</code></dd></div>)}
+          <div key={label}><dt>{label}</dt><dd><code>{value}</code></dd></div>)}
       </dl>
     </details>
     {!review && (eligible ? <div className="grid gap-3 border-t border-line pt-3">
