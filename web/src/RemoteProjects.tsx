@@ -43,8 +43,8 @@ function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
   if (!canRead) return t('Read access unavailable', '読取不可')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
-  if (p.goals?.length) return t('Issue registered', 'Issue 登録済み')
-  return t('No source issue yet', '着手元は未設定')
+  if (p.goals?.length) return t('Issue registered', '起点 Issue 登録済み')
+  return t('No source issue yet', '起点 Issue 未設定')
 }
 
 export function RepositoryLink({ project, label = project.fullName }: { project: RemoteProject; label?: string }) {
@@ -69,7 +69,7 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
 export function RepositoryAction({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
   if (!canRead || project.state === 'unlinked' || (!project.pending && project.goals?.length)) return null
   return <a className={button} href={remoteLink(project)}>
-    {project.pending ? t('Check creation result', '起票結果を照合') : t('Choose a source issue', '着手元の Issue を指定')}
+    {project.pending ? t('Check creation result', '起票結果を照合') : t('Add a source issue', '起点 Issue を登録')}
   </a>
 }
 
@@ -81,7 +81,7 @@ function RepositoryCard({ project, canRead, t }: { project: RemoteProject; canRe
       <div className="project-card-heading">
         <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} label={project.name} /></Heading>
         {active && canRead && !project.pending && !!project.goals?.length &&
-          <span className="text-sm text-soft">{t('Issue registered', 'Issue 登録済み')}</span>}
+          <span className="text-sm text-soft">{t('Issue registered', '起点 Issue 登録済み')}</span>}
       </div>
       {project.name !== project.fullName && <p className={'text-sm text-soft ' + wrap}>{project.fullName}</p>}
     </header>
@@ -187,7 +187,7 @@ function NewProject({ index, legacy, changed, t }: { index: Remotes; legacy: Leg
 function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
   if (canRead && project.state === 'active' && !project.goals?.length) return null
   return <section className={panel}>
-    <h2 className="font-semibold">{t('Saved source issues', '着手元の Issue')}</h2>
+    <h2 className="font-semibold">{t('Registered source issues', '登録済みの起点 Issue')}</h2>
     {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
@@ -247,7 +247,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       if (action === 'create' || (action === 'reconcile' && localId === id && result.status !== 'pending')) {
         setReview(false); setTitle(''); setBody('')
       }
-      if (result.status !== 'pending') setMessage(t('Source issue saved.', '着手元を記録しました。'))
+      if (result.status !== 'pending') setMessage(t('Source issue saved.', '起点 Issue を登録しました。'))
     } catch (err) {
       if (action === 'create' && err instanceof ApiError && [400,401,403,404,422,507].includes(err.status)) remember('')
       setError(errorText(err, t))
@@ -257,7 +257,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
   const confirming = activeMode === 'create' && review
   if (!repo && !pendingId) return null
   return <section className={panel}>
-    <h2 className="font-semibold">{pendingId ? t('Pending issue', '起票結果未確認') : confirming ? t('Review issue', '起票内容の確認') : t('Add a source issue', '着手元の Issue を追加')}</h2>
+    <h2 className="font-semibold">{pendingId ? t('Pending issue', '起票結果未確認') : confirming ? t('Review issue', '起票内容の確認') : t('Source issue', '起点 Issue')}</h2>
     {pendingId ? <div className="grid gap-2">
       {p.pending?.title && <p className={wrap}>{p.pending.title}</p>}
       <details className="text-xs text-soft"><summary className="cursor-pointer">{t('Operation ID', '操作 ID')}</summary>
@@ -270,11 +270,22 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       if (activeMode === 'create' && !review) { setReview(true); setError(''); setMessage(''); return }
       void submit(activeMode)
     }}>
-      {!confirming && <fieldset className="flex flex-wrap gap-x-4 gap-y-2 text-sm" disabled={busy}>
-        <legend className="sr-only">{t('Issue source', 'Issue の指定方法')}</legend>
-        <label><input name="issue-mode" type="radio" checked={activeMode === 'read'} onChange={() => { setMode('read'); setError('') }} /> {t('Existing issue', '既存の Issue')}</label>
-        <label><input name="issue-mode" type="radio" disabled={!repo.canCreate} checked={activeMode === 'create'} onChange={() => { setMode('create'); setError('') }} /> {t('New issue', '新規起票')}</label>
-      </fieldset>}
+      {!confirming && <>
+        <p className="text-sm text-soft">{t(
+          'The source issue defines the work. The Phase Tracking Issue is the agent’s record of phase progress.',
+          '起点 Issue は開発依頼の入力です。Phase Tracking Issue はエージェントが進捗を管理する記録です。')}</p>
+        <fieldset className="flex flex-wrap gap-2 text-sm" disabled={busy}>
+          <legend className="sr-only">{t('Source issue options', '起点 Issue の登録方法')}</legend>
+          <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2">
+            <input name="issue-mode" type="radio" className="accent-cyan-os" checked={activeMode === 'read'} onChange={() => { setMode('read'); setError('') }} />
+            {t('Choose an existing issue', '既存 Issue を指定')}
+          </label>
+          <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-os border border-line px-3 has-checked:border-cyan-os/70 has-checked:bg-panel-2 has-disabled:cursor-default has-disabled:text-soft">
+            <input name="issue-mode" type="radio" className="accent-cyan-os" disabled={!repo.canCreate} checked={activeMode === 'create'} onChange={() => { setMode('create'); setError('') }} />
+            {t('Create a new issue', '新規作成')}
+          </label>
+        </fieldset>
+      </>}
       {!repo.canCreate && <p className="text-sm text-soft">{t('Read-only access', '読取専用')}</p>}
       {activeMode === 'read' ? <label className="text-sm">{t('Issue number or URL', 'Issue 番号または URL')}
         <input className={input} required value={issue} disabled={busy} onChange={e => setIssue(e.target.value)} /></label>
@@ -283,7 +294,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
         </div> : <><label className="text-sm">{t('Title', 'タイトル')}<input className={input} required value={title} disabled={busy} onChange={e => setTitle(e.target.value)} /></label>
           <label className="text-sm">{t('Description', '本文')}<textarea className={input} rows={4} value={body} disabled={busy} onChange={e => setBody(e.target.value)} /></label></>}
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !issue.trim() : !title.trim())}>
-          {activeMode === 'read' ? t('Save source issue', '着手元に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
+          {activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
         {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
       </div>
     </form>}

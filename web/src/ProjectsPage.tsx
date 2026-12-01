@@ -69,7 +69,7 @@ function currentPlan(project: Project) {
 }
 
 function nextStep(project: Project, login: string, t: T) {
-  if (project.remoteHistoryOnly) return t('See source issues in the repository.', '着手元の Issue はリポジトリで確認できます。')
+  if (project.remoteHistoryOnly) return t('See source issues in the repository.', '起点 Issue はリポジトリで確認できます。')
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }

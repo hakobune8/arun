@@ -713,7 +713,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         {t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。')}
       </p>}
       {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{remoteHistoryOnly
-        ? t('Previous registration. Open the linked repository to view the source issues.', '以前の登録履歴です。着手元の Issue は紐付け先のリポジトリで確認できます。')
+        ? t('Previous registration. Open the linked repository to view the source issues.', '以前の登録履歴です。起点 Issue は紐付け先のリポジトリで確認できます。')
         : t('Phase not started.', 'Phase 開始前')}</p>
         {!remoteHistoryOnly && projectId && (canStart
           ? <button data-testid="project-start" type="button" className={button} onClick={() => void start()} disabled={starting}>{t('Start phase', 'Phase を開始')}</button>

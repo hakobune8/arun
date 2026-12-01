@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Boxes, LogOut } from 'lucide-react'
+import { BookOpen, Boxes, LogOut } from 'lucide-react'
 import ProjectsPage from './ProjectsPage'
 import RdadPage from './RdadPage'
 import type { Language } from './rdadApi'
@@ -29,25 +29,35 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
   const pilot = !!session?.rdadEnabled && !session.rdadProjectsEnabled
   return <div className="min-h-dvh">
     <header className="border-b border-line bg-void/90">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-3 px-4 py-3 sm:px-6">
-        <a href="#projects" aria-label={t('ARUN home', 'ARUN ホーム')} className="mr-auto inline-flex items-center gap-2 font-semibold text-ink">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 sm:gap-x-5 sm:px-6">
+        <a href="#projects" aria-label={t('ARUN home', 'ARUN ホーム')} className="inline-flex min-h-10 items-center gap-1.5 font-semibold text-ink">
           <Boxes aria-hidden="true" className="size-6 text-cyan-os" /> ARUN
         </a>
-        <select aria-label={t('UI language', '表示言語')} className="min-h-9 rounded-os border border-line bg-panel px-2 text-sm" value={language}
-          onChange={event => {
-            const next = event.target.value === 'ja' ? 'ja' : 'en'
-            localStorage.setItem(scopedKey, next)
-            localStorage.setItem(languageKey, next)
-            setLanguage(next)
-          }}>
-          <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
-        </select>
-        {session?.user && <>
-          <span className="max-w-full break-all text-sm text-soft"><span className="sr-only">{t('Signed in as', 'ログイン中のユーザー')} </span>@{session.user.login}</span>
-          <a className="inline-flex min-h-9 items-center gap-1 text-sm hover:text-cyan-os" href="/auth/logout">
-            <LogOut aria-hidden="true" className="size-4" />{t('Sign out', 'サインアウト')}
+        <nav aria-label={t('Main navigation', 'メインナビゲーション')} className="flex min-w-0 flex-wrap items-center gap-x-3 text-sm sm:gap-x-4">
+          <a className="inline-flex min-h-10 items-center whitespace-nowrap hover:text-cyan-os" href="#projects">{t('Projects', 'プロジェクト')}</a>
+          <a className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap hover:text-cyan-os" href="/rdad-v0.4-draft.html"
+            target="_blank" rel="noopener">
+            <BookOpen aria-hidden="true" className="size-4 text-cyan-os" />
+            {t('RDAD specification', 'RDAD 仕様')}<span className="sr-only"> {t('(opens in a new tab)', '（新しいタブで開く）')}</span>
           </a>
-        </>}
+        </nav>
+        <div className="flex w-full min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1 text-sm sm:ml-auto sm:w-auto">
+          <select aria-label={t('UI language', '表示言語')} className="min-h-9 rounded-os border border-line bg-panel px-2" value={language}
+            onChange={event => {
+              const next = event.target.value === 'ja' ? 'ja' : 'en'
+              localStorage.setItem(scopedKey, next)
+              localStorage.setItem(languageKey, next)
+              setLanguage(next)
+            }}>
+            <option value="en" lang="en">English</option><option value="ja" lang="ja">日本語</option>
+          </select>
+          {session?.user && <>
+            <span className="max-w-full break-all text-soft"><span className="sr-only">{t('Signed in as', 'ログイン中のユーザー')} </span>@{session.user.login}</span>
+            <a className="inline-flex min-h-9 items-center gap-1 hover:text-cyan-os" href="/auth/logout">
+              <LogOut aria-hidden="true" className="size-4" />{t('Sign out', 'サインアウト')}
+            </a>
+          </>}
+        </div>
       </div>
     </header>
     <main className="mx-auto grid max-w-6xl min-w-0 gap-4 px-4 py-6 sm:px-6">

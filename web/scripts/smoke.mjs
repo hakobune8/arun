@@ -50,6 +50,25 @@ async function checkViewport(browser, name, width, height) {
   }
   await page.screenshot({ path: `../tmp/webui-${name}.png`, fullPage: true })
   await page.getByRole('combobox', { name: 'UI language' }).selectOption('ja')
+  const navigation = page.getByRole('navigation', { name: 'メインナビゲーション' })
+  assert.equal(await navigation.getByRole('link', { name: 'プロジェクト', exact: true }).getAttribute('href'), '#projects')
+  const [reference] = await Promise.all([
+    page.context().waitForEvent('page'),
+    navigation.getByRole('link', { name: /RDAD 仕様/ }).click(),
+  ])
+  try {
+    await reference.getByRole('heading', { level: 1, name: /RDAD v0\.4/ }).waitFor()
+    assert.equal(new URL(reference.url()).pathname, '/rdad-v0.4-draft.html')
+    assert.equal(await reference.locator('main article h2').count(), 13)
+    await reference.screenshot({ path: `../tmp/wp03-rdad-reference-index-${width}.png` })
+    const toc = reference.getByRole('navigation', { name: '目次' })
+    await toc.getByRole('link', { name: /Autonomous Workflow & Lifecycle/ }).click()
+    assert.ok(await reference.getByRole('heading', { name: /Phase Tracking Policy/ }).isVisible())
+    assert.equal(await reference.evaluate(() => document.documentElement.scrollWidth), width)
+    await reference.screenshot({ path: `../tmp/wp03-rdad-reference-${width}.png` })
+  } finally {
+    await reference.close()
+  }
   const sampleCard = page.locator('article[data-project-id="sample"]')
   await sampleCard.getByText('ARUN が Codex の実行結果を待っています。', { exact: true }).waitFor()
   assert.equal(await sampleCard.getByText('ARUN が作業中です。', { exact: true }).count(), 0)

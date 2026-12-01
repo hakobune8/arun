@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="rdad-source-sha256" content="$source-sha256$">
+  <title>$title$ | ARUN</title>
+  <style>
+    * { box-sizing: border-box }
+    :root { --text: #e6edf7; --muted: #a9b7c8; --border: #2c3d50; --link: #70d3fc }
+    html { scroll-padding-top: 1rem }
+    body { margin: 0; background: #0a1018; color: var(--text); font: 1rem/1.75 system-ui, sans-serif }
+    a { color: var(--link); text-underline-offset: .2em }
+    a:focus-visible { outline: 2px solid var(--link); outline-offset: 3px }
+    .wrap { width: min(100% - 2rem, 70rem); margin-inline: auto }
+    .masthead { border-bottom: 1px solid var(--border) }
+    .masthead .wrap { padding-block: .75rem; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; font-size: .875rem }
+    .intro { margin-block: 2rem 1.5rem }
+    .intro p { margin-block: .5rem 0; color: var(--muted) }
+    h1, h2, h3, h4 { line-height: 1.4; text-wrap: balance }
+    h1 { font-size: clamp(1.65rem, 4vw, 2.6rem); margin: 0 }
+    h2 { font-size: 1.4rem; margin-block: 2.5rem .75rem; padding-top: .75rem; border-top: 1px solid var(--border) }
+    h3 { font-size: 1.2rem; margin-block: 1.75rem .6rem }
+    h4 { font-size: 1.05rem; margin-block: 1.5rem .5rem }
+    p { margin-block: .75rem }
+    .layout { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 49rem); align-items: start; gap: clamp(1.25rem, 4vw, 3rem); padding-bottom: 3rem }
+    .toc { position: sticky; top: 1rem; max-height: calc(100dvh - 2rem); overflow-y: auto; border: 1px solid var(--border); border-radius: .5rem; background: #101923; padding: .75rem; font-size: .9rem }
+    .toc h2 { font-size: 1rem; margin: 0 .4rem .25rem; border: 0; padding: 0 }
+    .toc ul { margin: 0; padding: 0; list-style: none }
+    .toc a { display: block; padding: .2rem .4rem; text-decoration: none; overflow-wrap: anywhere }
+    .toc a:hover { text-decoration: underline }
+    article { min-width: 0; overflow-wrap: anywhere }
+    article ul, article ol { padding-inline-start: 1.45rem }
+    li + li { margin-top: .25rem }
+    pre, table { display: block; max-width: 100%; overflow-x: auto }
+    pre, blockquote { margin: 1rem 0; padding: .65rem 1rem; background: #101923; border-radius: .35rem }
+    blockquote { border-inline-start: 3px solid var(--border); color: var(--muted) }
+    th, td { border: 1px solid var(--border); padding: .4rem .65rem; text-align: start; vertical-align: top }
+    th:first-child, td:first-child { min-width: 6rem }
+    table { border-collapse: collapse }
+    @media (max-width: 46rem) {
+      .layout { grid-template-columns: minmax(0, 1fr) }
+      .toc { position: static; max-height: none }
+      .toc ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)) }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead"><div class="wrap">
+    <a href="/#projects">ARUN に戻る</a>
+    <a href="$source-url$">固定版の原文を開く</a>
+  </div></header>
+  <main class="wrap">
+    <header class="intro">
+      <h1>$title$</h1>
+      <p>ARUN 2.0 が準拠するドラフト</p>
+    </header>
+    <div class="layout">
+      <nav class="toc" aria-labelledby="reference-toc">
+        <h2 id="reference-toc">目次</h2>
+        $toc$
+      </nav>
+      <article aria-label="RDAD 本文">
+        $body$
+      </article>
+    </div>
+  </main>
+</body>
+</html>
