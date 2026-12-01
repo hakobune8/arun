@@ -8,6 +8,7 @@ export type RFC = {
   sourceCanceled?: boolean
   reason?: string
   version?: string
+  decisionDeadline?: string
   canDecide?: boolean
   canStop?: boolean
   canRestart?: boolean

@@ -73,18 +73,19 @@ type rfcDecision struct {
 }
 
 type remoteRFCView struct {
-	State           string       `json:"state"`
-	SourceOperation string       `json:"sourceOperation"`
-	SourceCanceled  bool         `json:"sourceCanceled,omitempty"`
-	Reason          string       `json:"reason,omitempty"`
-	Version         string       `json:"version,omitempty"`
-	Draft           *rfcDraft    `json:"draft,omitempty"`
-	Decision        *rfcDecision `json:"decision,omitempty"`
-	CanDecide       bool         `json:"canDecide,omitempty"`
-	CanStop         bool         `json:"canStop,omitempty"`
-	CanRestart      bool         `json:"canRestart,omitempty"`
-	ExecutionTarget string       `json:"executionTarget,omitempty"`
-	Cancellation    *rfcDecision `json:"cancellation,omitempty"`
+	State            string       `json:"state"`
+	SourceOperation  string       `json:"sourceOperation"`
+	SourceCanceled   bool         `json:"sourceCanceled,omitempty"`
+	Reason           string       `json:"reason,omitempty"`
+	Version          string       `json:"version,omitempty"`
+	Draft            *rfcDraft    `json:"draft,omitempty"`
+	Decision         *rfcDecision `json:"decision,omitempty"`
+	DecisionDeadline *time.Time   `json:"decisionDeadline,omitempty"`
+	CanDecide        bool         `json:"canDecide,omitempty"`
+	CanStop          bool         `json:"canStop,omitempty"`
+	CanRestart       bool         `json:"canRestart,omitempty"`
+	ExecutionTarget  string       `json:"executionTarget,omitempty"`
+	Cancellation     *rfcDecision `json:"cancellation,omitempty"`
 }
 
 // A trusted adapter binds its response to the exact request. Authorization

@@ -596,9 +596,20 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     const rfc = p.rfc
     const current = p.state === 'active' && (rfc?.canDecide && rfc.version && requested === 'rfc-' + rfc.version ||
       rfc?.state === 'stopped' && rfc.canRestart && rfc.executionTarget && requested === 'rfc-stop-' + rfc.executionTarget)
-    if (requested && !current) return <>{back}<p role="status">
-      {t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
-      {repo && <a href={remoteLink(p)} className={primary}>{t('Open project', 'プロジェクトを開く')}</a>}</>
+    if (requested && !current) {
+      let message = t('This request is no longer available.', 'この依頼は現在操作できません。')
+      if (rfc && p.state === 'active') {
+        const currentVersion = rfc.version && requested === 'rfc-' + rfc.version
+        const currentStop = rfc.executionTarget && requested === 'rfc-stop-' + rfc.executionTarget
+        if (currentVersion && rfc.decision) message = rfcLabel(rfc.state, t)
+        else if ((currentVersion || currentStop) && rfc.decisionDeadline && Date.parse(rfc.decisionDeadline) <= Date.now())
+          message = t('The request has expired.', 'この依頼は期限切れです。')
+        else if ((rfc.version || rfc.executionTarget) && !currentVersion && !currentStop)
+          message = t('This request has been replaced.', 'この依頼は新しい版に更新されました。')
+      }
+      return <>{back}<p role="status">{message}</p>
+        {repo && <a href={remoteLink(p)} className={primary}>{t('Open project', 'プロジェクトを開く')}</a>}</>
+    }
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     const showGeneration = p.generation > 1 || p.state === 'unlinked'
     const statusInPanel = p.state === 'active' && (p.pending || repo && p.rfc?.state)

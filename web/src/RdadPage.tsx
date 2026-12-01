@@ -1,3 +1,4 @@
+import { projectSignInURL } from './authNavigation'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
@@ -246,7 +247,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
       {retry && <button type="button" disabled={sending || !canDecide} className={button} onClick={() => void submit(retry)}>{t('Resend the same decision', '同じ判断を再送')}</button>}
     </>}
     {error && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{error}</p>}
-    {needsLogin && <a className="text-sm text-cyan-os underline" href="/auth/login">{t('Sign in', 'サインイン')}</a>}
+    {needsLogin && <a className="text-sm text-cyan-os underline" href={projectSignInURL()}>{t('Sign in', 'サインイン')}</a>}
   </section>
 }
 
@@ -695,6 +696,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         {t('Review the current proposal', '最新の変更案を確認して判断')}</a>}
     </div>
   }
+  const linkedRequest = initialRequestId ? phase?.requests?.[initialRequestId] : undefined
+  const linkedRequestStatus = linkedRequest?.decision
+    ? t('This request already has a decision.', 'この依頼は判断済みです。')
+    : linkedRequest && (linkedRequest.state === 'expired' || Date.parse(linkedRequest.expires) <= Date.now())
+      ? t('The request has expired.', 'この依頼は期限切れです。')
+      : linkedRequest?.state === 'superseded' ? t('This request has been replaced.', 'この依頼は新しい版に更新されました。') : ''
+  const status = linkedRequestStatus || (selectionChanged
+    ? t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。') : '')
   const Title = projectId ? 'h2' : 'h1'
   return <div className="grid min-w-0 gap-4">
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
@@ -704,16 +713,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         <RefreshCw className="size-4" />{t('Refresh', '更新')}</button>
     </header>
     {failure && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{explain(failure.error, t)}</p>}
-    {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href="/auth/login">{t('Sign in', 'サインイン')}</a>}
+    {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href={projectSignInURL()}>{t('Sign in', 'サインイン')}</a>}
     {!snapshot && !failure && <p role="status" className="text-sm text-soft">{t('Loading phase…', 'Phase を読み込み中…')}</p>}
     {snapshot && <>
       {projectId ? <details className={panel}>
         <summary className="cursor-pointer text-sm">{t('Permissions and scheduled decisions', '権限と判断予定')}</summary>
         <Grant snapshot={snapshot} onReview={refresh} t={t} />
       </details> : <Grant snapshot={snapshot} onReview={refresh} t={t} />}
-      {selectionChanged && <p role="status" className="text-sm text-amber-os">
-        {t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。')}
-      </p>}
+      {status && <p role="status" className="text-sm text-amber-os">{status}</p>}
       {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{remoteHistoryOnly
         ? t('Previous registration. Open the linked repository to view the source issues.', '以前の登録履歴です。起点 Issue は紐付け先のリポジトリで確認できます。')
         : t('Phase not started.', 'Phase 開始前')}</p>

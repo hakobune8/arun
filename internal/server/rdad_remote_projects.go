@@ -312,6 +312,11 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 				}
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
+					deadline := p.RFC.Expires
+					if g.RFCPreparation != nil {
+						deadline = minTime(deadline, g.RFCPreparation.Expires)
+					}
+					view.RFC.DecisionDeadline = &deadline
 					_, decisionHold := s.rfcGrant(p)
 					view.RFC.CanDecide = owner && view.RFC.State == "ready" && decisionHold == ""
 					view.RFC.CanStop = owner && (view.RFC.State == "queued" || view.RFC.State == "running")
