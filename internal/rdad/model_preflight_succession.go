@@ -27,6 +27,7 @@ type probeSuccession struct {
 	Protocol             string `json:"protocol,omitempty"`
 	MaxReservationMicros *int64 `json:"maxReservationMicros,omitempty"`
 	BudgetApprovalSHA256 string `json:"budgetApprovalSHA256,omitempty"`
+	FailedRetrySHA256    string `json:"failedRetrySHA256,omitempty"`
 }
 
 type rejectionEvidence struct {
@@ -155,6 +156,9 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 	var empty probeApproval
 	parent := h.latest()
 	prior, g := parent.grant, &s.Grant
+	if s.FailedRetrySHA256 != "" && (slot != maxProbeApprovals || g.Builder == nil || s.BudgetApprovalSHA256 == "") {
+		return empty, errors.New("a signed failed candidate can authorize only the final validation retry")
+	}
 	if len(prior.Executions) != 1 || prior.Executions[0] != s.PreviousExecutionID || len(g.Executions) != 1 || h.forExecution(g.Executions[0]) != nil ||
 		s.PreviousPolicySHA256 != parent.digest || !sha256Text.MatchString(s.PreviousLedgerSHA256) || !sha256Text.MatchString(s.AuditSHA256) || strings.TrimSpace(s.ApprovalRef) == "" {
 		return empty, errors.New("approval must name its parent, independent evidence and exactly one new execution")
@@ -230,10 +234,16 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 		parentResult, err := gatewayResult(prior, parent.digest, old.Execution, left, &old, parent.reserve)
 		admittedRetry := slot == maxProbeApprovals && parentResult.Status == "no_completion" && old.Observation != nil &&
 			old.Observation.Determinate && !old.Observation.Usable && old.Observation.ProposalSHA256 == ""
-		if (!admittedRetry && (err != nil || parentResult.Status != "settled")) ||
-			(slot == maxProbeApprovals && !admittedRetry) || left.overrunExecution != "" || left.routeViolation != "" ||
+		if (!admittedRetry && (err != nil || parentResult.Status != "settled")) || left.overrunExecution != "" || left.routeViolation != "" ||
 			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
 			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
+		}
+		if s.FailedRetrySHA256 != "" {
+			if err := s.validateFailedCandidateRetry(directory, parent, &old); err != nil {
+				return empty, err
+			}
+		} else if slot == maxProbeApprovals && !admittedRetry {
+			return empty, errors.New("the final call requires an authorized retry")
 		}
 		if slot == 4 && s.BudgetApprovalSHA256 != "" &&
 			(old.Billing.Attribution != "single_key_day" || old.Billing.BudgetApprovalSHA256 != s.BudgetApprovalSHA256) {

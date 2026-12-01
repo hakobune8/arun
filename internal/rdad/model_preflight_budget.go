@@ -91,15 +91,16 @@ func (s *probeSuccession) validateBudget(directory string, history probeHistory,
 	if err != nil {
 		return err
 	}
-	if s.ApprovalRef != a.ApprovalRef || g.ContractSHA256 != a.ContractSHA256 ||
-		*g.Pricing.MaxCostMicros != a.MaxCostMicrosUSD || g.Expires.After(a.Expires) ||
+	if (s.FailedRetrySHA256 == "" && (s.ApprovalRef != a.ApprovalRef || g.Expires.After(a.Expires))) ||
+		g.ContractSHA256 != a.ContractSHA256 || *g.Pricing.MaxCostMicros != a.MaxCostMicrosUSD ||
 		g.InputTokenCap > 12000 || g.OutputTokenCap > 15000 || g.TimeoutSeconds > 300 ||
 		*g.Pricing.InputMicrosPerMillion != 4600000 || *g.Pricing.OutputMicrosPerMillion != 10000000 ||
 		s.MaxReservationMicros == nil || *s.MaxReservationMicros > 205200 {
 		return errors.New("model proposal exceeds the approved validation budget or changes its contract")
 	}
 	if slot == maxProbeApprovals && (parent.budgetApproval != s.BudgetApprovalSHA256 ||
-		*parent.grant.Builder != *g.Builder || parent.grant.Endpoint != g.Endpoint || parent.grant.Model != g.Model) {
+		parent.grant.Builder == nil || (s.FailedRetrySHA256 == "" && *parent.grant.Builder != *g.Builder) ||
+		parent.grant.Endpoint != g.Endpoint || parent.grant.Model != g.Model) {
 		return errors.New("the final call must retry the same authorized model proposal")
 	}
 	return verifyBudgetRoute(directory, fmt.Sprintf("model-preflight-revision-%d-controls.evidence", slot), g, a.ResolvedModel)
