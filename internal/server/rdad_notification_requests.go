@@ -135,12 +135,25 @@ func phaseNotificationRequests(p *remoteProject, cfg *rdadConfig, state *rdad.St
 	return requests
 }
 
-func (s *Server) notificationRequests(ctx context.Context, p *remoteProject, recipient github.ProjectNotificationRecipient, now time.Time) ([]notificationRequest, error) {
+func (s *Server) notificationRequests(ctx context.Context, p *remoteProject, grant *remoteRepositoryGrant, recipient github.ProjectNotificationRecipient, now time.Time) ([]notificationRequest, error) {
 	var requests []notificationRequest
 	if request, ok := s.rfcNotification(p, recipient.Login, now); ok {
 		requests = append(requests, request)
 	}
-	if p.LegacyProjectID == "" {
+	if p.Planning != nil {
+		actor := &authUser{Login: recipient.Login, GitHubID: recipient.UserID}
+		view := s.planningView(p, grant, actor, now)
+		if view != nil {
+			for _, gate := range []*initialGateView{view.Contract, view.Plan} {
+				if gate != nil && gate.CanDecide {
+					requests = append(requests, notificationRequest{ID: gate.Request, Version: gate.Version, Kind: "initial_" + string(gate.Kind),
+						At: gate.Created, Expires: minTime(gate.Expires, grant.Planning.decisionDeadline(gate.Kind, gate.Version, recipient.UserID, recipient.Login)),
+						Fragment: requestFragment("repositories/"+p.ID+"/"+strconv.FormatInt(p.Generation, 10), url.Values{"request": {gate.Request}})})
+				}
+			}
+		}
+	}
+	if p.LegacyProjectID == "" || p.Planning != nil && p.Planning.Start != nil && p.Planning.Start.StartedAt == nil {
 		return requests, nil
 	}
 	phase, cfg, err := s.legacyPhase(p.LegacyProjectID, p.LinkedBy)

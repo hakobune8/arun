@@ -53,18 +53,20 @@ type remotePendingView struct {
 }
 
 type remoteProjectView struct {
-	ID              string              `json:"id"`
-	Generation      int64               `json:"generation"`
-	State           string              `json:"state"`
-	Name            string              `json:"name"`
-	FullName        string              `json:"fullName"`
-	RepositoryID    int64               `json:"repositoryId"`
-	LegacyProjectID string              `json:"legacyProjectId,omitempty"`
-	Goals           []remoteGoalView    `json:"goals"`
-	Pending         *remotePendingView  `json:"pending,omitempty"`
-	HoldReason      string              `json:"holdReason,omitempty"`
-	RFC             *remoteRFCView      `json:"rfc,omitempty"`
-	Notification    *notificationStatus `json:"notification,omitempty"`
+	ID               string               `json:"id"`
+	Generation       int64                `json:"generation"`
+	State            string               `json:"state"`
+	Name             string               `json:"name"`
+	FullName         string               `json:"fullName"`
+	RepositoryID     int64                `json:"repositoryId"`
+	LegacyProjectID  string               `json:"legacyProjectId,omitempty"`
+	Goals            []remoteGoalView     `json:"goals"`
+	Pending          *remotePendingView   `json:"pending,omitempty"`
+	HoldReason       string               `json:"holdReason,omitempty"`
+	RFC              *remoteRFCView       `json:"rfc,omitempty"`
+	Notification     *notificationStatus  `json:"notification,omitempty"`
+	Planning         *initialPlanningView `json:"planning,omitempty"`
+	PlanningReviewer bool                 `json:"planningReviewer,omitempty"`
 }
 
 func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
@@ -76,6 +78,9 @@ func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
 			v.Pending = &remotePendingView{OperationID: p.Pending.OperationID}
 		}
 		return v
+	}
+	if p.Planning != nil && p.Planning.Start != nil && p.Planning.Start.StartedAt == nil {
+		v.LegacyProjectID = ""
 	}
 	v.RFC = p.rfcView()
 	for i := range p.Goals {
@@ -113,6 +118,9 @@ func (s *Server) legacyPhase(id, actor string) (*Server, *rdadConfig, error) {
 }
 
 func (s *Server) remoteHoldReason(p *remoteProject, actor string) string {
+	if p.Planning != nil && p.Planning.Start != nil && p.Planning.Start.StartedAt == nil {
+		return "実装開始の結果を照合しています。"
+	}
 	if p.Pending != nil {
 		return "Issue 作成の結果を確認中です。所管者が起票結果を照合してください。"
 	}
@@ -232,6 +240,14 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 		s.handleRemoteRFCRestart(w, r, user, id)
 		return
 	}
+	if id, op, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/planning/"); ok {
+		if op == "contract" || op == "plan" || op == "start" {
+			s.handleInitialPlanning(w, r, user, id, op)
+			return
+		}
+		remoteFailure(w, os.ErrNotExist)
+		return
+	}
 	if id, op, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/issues/"); ok {
 		s.handleRemoteIssue(w, r, user, id, op)
 		return
@@ -290,10 +306,12 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 	}
 	for i := range cat.RemoteRepositories {
 		g := &cat.RemoteRepositories[i]
-		if _, err := cat.remoteGrant(user.Login, g.RepositoryID); err != nil {
+		_, grantErr := cat.remoteGrant(user.Login, g.RepositoryID)
+		canOperate := grantErr == nil
+		if !canOperate && (g.Planning == nil || !g.Planning.viewer(user, time.Now().UTC())) {
 			continue
 		}
-		repo, getErr := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, g.AllowCreate)
+		repo, getErr := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, canOperate && g.AllowCreate)
 		live := getErr == nil && repo.ID == g.RepositoryID && githubRepoPathPattern.MatchString(repo.FullName)
 		rec, err := s.readRemoteRecord(g.RepositoryID)
 		registered := err == nil
@@ -306,10 +324,15 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			for i := range rec.Generations {
 				p := &rec.Generations[i]
 				identityOK := s.notificationIdentityAllowed(p, g, user)
-				view := remoteView(p, live && identityOK)
+				view := remoteView(p, live && identityOK && canOperate)
 				if live && identityOK && p.State == "active" {
 					view.Notification = s.visibleProjectNotification(p, user.Login)
+					view.Planning = s.planningView(p, g, user, time.Now().UTC())
 				}
+				if !canOperate && view.Planning == nil {
+					continue
+				}
+				view.PlanningReviewer = !canOperate
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
 					deadline := p.RFC.Expires
@@ -338,13 +361,15 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 							view.Name = repo.FullName
 						}
 					}
-					view.HoldReason = s.remoteHoldReason(p, user.Login)
+					if canOperate {
+						view.HoldReason = s.remoteHoldReason(p, user.Login)
+					}
 				}
 				list.Projects = append(list.Projects, view)
 			}
 		}
 		if live {
-			list.Repositories = append(list.Repositories, remoteCandidate{g.RepositoryID, repo.FullName, g.AllowCreate && repo.CanCreate, !active})
+			list.Repositories = append(list.Repositories, remoteCandidate{g.RepositoryID, repo.FullName, canOperate && g.AllowCreate && repo.CanCreate, canOperate && !active})
 		}
 	}
 	// Permissions can change while GitHub responds to a multi-repository list.
@@ -440,6 +465,9 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 		return nil, rdad.ErrConflict
 	}
 	if in.LegacyProjectID != "" {
+		if spec := cat.phaseSpec(in.LegacyProjectID); spec == nil || spec.PlanningOnly || current.Planning != nil {
+			return nil, rdad.ErrForbidden
+		}
 		if _, _, err := s.legacyPhase(in.LegacyProjectID, user.Login); err != nil {
 			return nil, err
 		}

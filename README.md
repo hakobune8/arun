@@ -12,13 +12,15 @@ ARUN は RDAD v0.4 draft に沿ってソフトウェア開発を進める自律�
 
 1. 一覧の「新規プロジェクト」でプロジェクト名と GitHub リポジトリを指定します。
 2. 起点 Issue に既存 Issue の番号・URL を指定するか、タイトルと本文を確認して GitHub に新規作成します。登録後、エージェントが RFC 案を作成します。
-3. 一覧で工程と次の担当を確認します。判断が必要なときは、計画や成果物、検証結果を開いて回答します。停止時は理由を確認し、利用できる場合は「再開を依頼」を選びます。
+3. 初回 Gate が設定されたプロジェクトでは、RFC の採択後に設計案、実装計画の順に判断します。実行許可が揃ったら「実装を開始」を選びます。
+4. 一覧で工程と次の担当を確認します。判断が必要なときは、計画や成果物、検証結果を開いて回答します。停止時は理由を確認し、利用できる場合は「再開を依頼」を選びます。
 
 起点 Issue は開発依頼です。Phase Tracking Issue は RDAD の工程・判断・証拠の記録です。適用する RDAD 本文は Web の「RDAD 仕様」から読めます。
 
 ## 運用と引継ぎ
 
 - [Helm chart の設定と GitHub App の権限](charts/arun-2.0/README.md)
+- [初回 Gate の準備と開始認可](docs/arun-2.0-initial-planning.md)
 - [LiteLLM の事前確認と費用台帳](docs/arun-2.0-model-preflight.md)
 - [RDAD 八項目の Markdown／JSON 引継ぎ](docs/arun-2.0-handoff.md)
 - [Final の受入条件と実施計画](docs/arun-2.0-final-ip.md)

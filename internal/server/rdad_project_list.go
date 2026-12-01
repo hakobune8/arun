@@ -75,6 +75,9 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 	list := projectList{Projects: []projectProgress{}, Candidates: []projectName{}}
 	for i := range s.projects.Projects {
 		p := &s.projects.Projects[i]
+		if p.PlanningOnly && !s.initialPhaseVisible(p.ID) {
+			continue
+		}
 		binding, err := s.projects.registered(p)
 		if errors.Is(err, os.ErrNotExist) && s.projects.canRegister(user.Login) {
 			list.Candidates = append(list.Candidates, p.projectName)

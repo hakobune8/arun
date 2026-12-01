@@ -9,6 +9,9 @@ import { ProjectVisibilityAction } from './ProjectVisibility'
 import { workVisibilityKey } from './useProjectVisibility'
 import type { ProjectVisibility } from './useProjectVisibility'
 import { RemoteRFC } from './RemoteRFC'
+import { RemotePlanning } from './RemotePlanning'
+import { planningLabel, planningPending } from './remotePlanningState'
+import type { Planning } from './remotePlanningState'
 import { rfcLabel, rfcNext } from './remoteRFCState'
 import type { RFC } from './remoteRFCState'
 
@@ -17,7 +20,7 @@ type Issue = { id: number; repositoryId: number; number: number; url: string; ti
 export type RemoteProject = {
   id: string; name: string; repositoryId: number; fullName: string; generation: number; state: 'active' | 'unlinked'
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
-  holdReason?: string; legacyProjectId?: string; rfc?: RFC; notification?: NotificationStatus
+  holdReason?: string; legacyProjectId?: string; rfc?: RFC; planning?: Planning; planningReviewer?: boolean; notification?: NotificationStatus
 }
 type Remotes = { repositories: Repository[]; projects: RemoteProject[] }
 type Legacy = { id: string; name: string; owner?: string }
@@ -114,6 +117,7 @@ function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
   if (!canRead) return t('Read access unavailable', '読取不可')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
+  if (p.planning) return planningLabel(p.planning.state, t)
   if (p.rfc?.state) return rfcLabel(p.rfc.state, t)
   if (!p.legacyProjectId) return t('Not started', '未着手')
   return p.goals?.length ? '' : t('No source issue yet', '起点 Issue 未設定')
@@ -140,10 +144,17 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
 
 export function RepositoryAction({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
   if (!canRead || project.state === 'unlinked') return null
+  if (project.planning) {
+    const gate = [project.planning.contract, project.planning.plan].find(gate => gate?.canDecide)
+    if (gate) return <a className={primary} href={remoteLink(project) + '?request=' + encodeURIComponent(gate.requestId)}>
+      {gate.kind === 'contract' ? t('Review design', '設計案を確認') : t('Review implementation plan', '実装計画を確認')}
+    </a>
+    if (project.planning.start?.canStart) return <a className={primary} href={remoteLink(project)}>{t('Check start permissions', '実行許可を確認')}</a>
+  }
   if (project.rfc?.state === 'ready' && !project.pending) {
     return <a className={primary} href={remoteLink(project)}>{t('Review RFC', 'RFC を確認')}</a>
   }
-  if (!project.pending && project.goals?.length) return null
+  if (project.planningReviewer || !project.pending && project.goals?.length) return null
   return <a className={button} href={remoteLink(project)}>
     {project.pending ? t('Check creation result', '起票結果を照合') : t('Add a source issue', '起点 Issue を登録')}
   </a>
@@ -151,7 +162,7 @@ export function RepositoryAction({ project, canRead, t }: { project: RemoteProje
 
 function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProject; canRead: boolean; restore?: ReactNode; t: T }) {
   const active = project.state === 'active'
-  const next = active && canRead && !project.pending && project.rfc?.state ? rfcNext(project.rfc, t) : ''
+  const next = active && canRead && !project.pending && !project.planning && project.rfc?.state ? rfcNext(project.rfc, t) : ''
   const Heading = active ? 'h2' : 'h3'
   return <article className={panel + ' project-card'}>
     <header className="grid min-w-0 content-start gap-1">
@@ -518,12 +529,15 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     return () => controller.abort()
   }, [revision, refreshVersion])
   useEffect(() => {
-    if (!index?.projects.some(p => p.state === 'active' && (p.rfc?.state === 'queued' || p.rfc?.state === 'running' || p.rfc?.state === 'stopping'))) return
+    if (!index?.projects.some(p => p.state === 'active' && (
+      ['queued', 'running', 'stopping'].includes(p.rfc?.state ?? '') ||
+      !!p.planning && !['started', 'start_expired'].includes(p.planning.state)
+    ))) return
     const timer = window.setTimeout(() => setRevision(value => value + 1), 2000)
     return () => window.clearTimeout(timer)
   }, [index])
   useEffect(() => {
-    onRFCDecisions?.(error ? 0 : index?.projects.filter(p => p.state === 'active' && p.rfc?.canDecide).length ?? 0)
+    onRFCDecisions?.(error ? 0 : index?.projects.filter(p => p.state === 'active' && (p.rfc?.canDecide || planningPending(p.planning))).length ?? 0)
   }, [index, error, onRFCDecisions])
   const back = <a className="justify-self-start text-sm text-cyan-os underline" href="#projects">{t('Back to all projects', 'プロジェクト一覧に戻る')}</a>
   const sources = new Map<string, RemoteProject>()
@@ -553,7 +567,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   }
   const activeCards = cards(false)
   const hiddenCards = cards(true)
-  const hiddenTotal = hiddenDecisions + standalone.filter(p => p.rfc?.canDecide && visibility.hidden.has(remoteVisibilityKey(p, legacyProjects))).length
+  const hiddenTotal = hiddenDecisions + standalone.filter(p => (p.rfc?.canDecide || planningPending(p.planning)) && visibility.hidden.has(remoteVisibilityKey(p, legacyProjects))).length
   const projectGrid = 'project-grid grid min-w-0 gap-3 md:grid-cols-2'
   const overview = (content?: ReactNode, actions?: ReactNode) => activeCards.length || hiddenCards.length || content || actions
     ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>
@@ -594,11 +608,18 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     if (!p) return <>{back}<p role="alert">{t('This generation is unavailable.', 'この世代は閲覧できません。')}</p></>
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
     const rfc = p.rfc
-    const current = p.state === 'active' && (rfc?.canDecide && rfc.version && requested === 'rfc-' + rfc.version ||
+    const planningRequest = requested && (requested.startsWith('contract-') || requested.startsWith('plan-'))
+    const currentGate = [p.planning?.contract, p.planning?.plan].find(gate => gate?.requestId === requested)
+    const current = p.state === 'active' && (currentGate?.canDecide || rfc?.canDecide && rfc.version && requested === 'rfc-' + rfc.version ||
       rfc?.state === 'stopped' && rfc.canRestart && rfc.executionTarget && requested === 'rfc-stop-' + rfc.executionTarget)
     if (requested && !current) {
       let message = t('This request is no longer available.', 'この依頼は現在操作できません。')
-      if (rfc && p.state === 'active') {
+      if (planningRequest && p.planning && p.state === 'active') {
+        if (currentGate?.decision) message = t('A decision has been recorded.', '判断済みです。')
+        else if (currentGate && Date.parse(currentGate.expires) <= Date.now()) message = t('The request has expired.', 'この依頼は期限切れです。')
+        else if (p.planning.history?.some(gate => gate.requestId === requested))
+          message = t('This request has been replaced.', 'この依頼は新しい版に更新されました。')
+      } else if (!planningRequest && rfc && p.state === 'active') {
         const currentVersion = rfc.version && requested === 'rfc-' + rfc.version
         const currentStop = rfc.executionTarget && requested === 'rfc-stop-' + rfc.executionTarget
         if (currentVersion && rfc.decision) message = rfcLabel(rfc.state, t)
@@ -612,7 +633,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     }
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
     const showGeneration = p.generation > 1 || p.state === 'unlinked'
-    const statusInPanel = p.state === 'active' && (p.pending || repo && p.rfc?.state)
+    const statusInPanel = p.state === 'active' && (p.pending || repo && (p.planning || p.rfc?.state))
     const status = statusInPanel ? '' : statusOf(p, !!repo, t)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
@@ -625,7 +646,14 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
         </p>}
       </header>
       {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Work and decisions', '作業と判断履歴')}{linkedProject && ' (' + linkedProject.name + ')'}</a>}
-      {p.rfc?.state && <RemoteRFC key={p.rfc.version || p.rfc.executionTarget} rfc={p.rfc} source={p.goals.find(goal => goal.operationId === p.rfc?.sourceOperation)?.issue}
+      {p.planning && (!requested || !!planningRequest) && <RemotePlanning planning={p.planning} only={requested}
+        save={async (operation, action) => {
+          try {
+            await post(encodeURIComponent(p.id) + '/planning/' + operation, {generation: p.generation, ...action})
+            if (requested) window.location.hash = remoteLink(p)
+          } finally { reload() }
+        }} t={t} />}
+      {p.rfc?.state && !planningRequest && <RemoteRFC compact={!!p.planning} key={p.rfc.version || p.rfc.executionTarget} rfc={p.rfc} source={p.goals.find(goal => goal.operationId === p.rfc?.sourceOperation)?.issue}
         save={async (action, reason) => {
           await post(encodeURIComponent(p.id) + '/rfc/decide', {generation: p.generation, version: p.rfc?.version, action, reason})
           reload()
@@ -637,13 +665,13 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
           reload()
         }} t={t} />}
       <GitHubNotification notification={p.notification} t={t} />
-      {p.state === 'active' && !requested && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
-      <IssueInputs project={p} canRead={!!repo} t={t} />
+      {p.state === 'active' && !p.planningReviewer && !requested && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
+      {!p.planningReviewer && <IssueInputs project={p} canRead={!!repo} t={t} />}
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>
         <p className="text-sm text-soft">{t('This setting applies to this browser.', 'このブラウザにのみ適用されます。')}</p>
         <ProjectVisibilityAction project={remoteVisibilityKey(p, legacyProjects)} visibility={visibility} returnToList t={t} />
       </section>}
-      {p.state === 'active' && <Unlink p={p} changed={reload} t={t} />}
+      {p.state === 'active' && !p.planningReviewer && <Unlink p={p} changed={reload} t={t} />}
       {p.state === 'unlinked' && repo?.canLink && <a className={primary} href="#projects">{t('Relink from the project list', '一覧から新しい世代で登録')}</a>}
     </section>
   }
@@ -653,5 +681,5 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   return overview(history.length > 0 && <details className={panel} data-testid="project-registration-history">
     <summary className="cursor-pointer font-semibold">{t('Registration history', '登録履歴')} <span className="text-sm font-normal text-soft">({history.length})</span></summary>
     <div className={projectGrid + ' mt-3'}>{history.map(p => repoCard(p))}</div>
-  </details>, index.repositories.length > 0 && <NewProject index={index} login={login} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
+  </details>, index.repositories.some(repo => repo.canLink) && <NewProject index={index} login={login} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />)
 }

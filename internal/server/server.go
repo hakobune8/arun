@@ -70,36 +70,37 @@ var scenarioVariableNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,62
 
 // Server serves the ARUN web UI and API endpoints.
 type Server struct {
-	rdadPath         string
-	rdadProjectsPath string
-	projects         *projectCatalog
-	projectSetupErr  error
-	projectBinding   *projectRegistration
-	remoteMu         sync.Mutex
-	legacyFences     sync.Map // project ID -> *sync.Mutex
-	projectRegistry  *Server  // on phase servers only
-	projectGitHub    projectGitHubClient
-	decisionGitHub   projectNotificationClient
-	rfcRunner        rfcRunner
-	rfcInspect       func(context.Context, rfcRequest) (rfcResult, error)
-	rfcCancels       sync.Map // RFC execution ID -> context.CancelFunc
-	projectsMu       sync.Mutex
-	projectDrivers   map[string]bool
-	rdadCancel       context.CancelFunc
-	rdadContext      context.Context
-	recoveryWorkers  *sync.WaitGroup
-	port             int
-	server           *http.Server
-	search           *search.Service
-	agentReg         *agent.Registry
-	llmClient        llm.LLMClient
-	sandbox          sandbox.Sandbox
-	runtimeCfg       *runtime.Config
-	auth             authConfig
-	llmSettings      llmSettings
-	activeMu         sync.Mutex
-	activeRuns       map[string]context.CancelFunc
-	canceledRun      map[string]bool
+	rdadPath              string
+	rdadProjectsPath      string
+	projects              *projectCatalog
+	projectSetupErr       error
+	projectBinding        *projectRegistration
+	initialExecutionCheck func(string) error
+	remoteMu              sync.Mutex
+	legacyFences          sync.Map // project ID -> *sync.Mutex
+	projectRegistry       *Server  // on phase servers only
+	projectGitHub         projectGitHubClient
+	decisionGitHub        projectNotificationClient
+	rfcRunner             rfcRunner
+	rfcInspect            func(context.Context, rfcRequest) (rfcResult, error)
+	rfcCancels            sync.Map // RFC execution ID -> context.CancelFunc
+	projectsMu            sync.Mutex
+	projectDrivers        map[string]bool
+	rdadCancel            context.CancelFunc
+	rdadContext           context.Context
+	recoveryWorkers       *sync.WaitGroup
+	port                  int
+	server                *http.Server
+	search                *search.Service
+	agentReg              *agent.Registry
+	llmClient             llm.LLMClient
+	sandbox               sandbox.Sandbox
+	runtimeCfg            *runtime.Config
+	auth                  authConfig
+	llmSettings           llmSettings
+	activeMu              sync.Mutex
+	activeRuns            map[string]context.CancelFunc
+	canceledRun           map[string]bool
 }
 
 // NewServer creates a new Server listening on the given port.
@@ -187,6 +188,12 @@ func (s *Server) Start() error {
 			defer s.recoveryWorkers.Done()
 			s.runProjectNotifications(s.rdadContext)
 		}()
+		s.recoveryWorkers.Add(1)
+		go func() {
+			defer s.recoveryWorkers.Done()
+			s.runInitialPlanning(s.rdadContext)
+		}()
+
 	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {
 			return fmt.Errorf("open RDAD phase: %w", err)

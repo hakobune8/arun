@@ -66,10 +66,11 @@ type rfcAttempt struct {
 type rfcDraft = rdad.RFCDraft
 
 type rfcDecision struct {
-	Action string    `json:"action"`
-	Actor  string    `json:"actor"`
-	Reason string    `json:"reason,omitempty"`
-	At     time.Time `json:"at"`
+	Action   string    `json:"action"`
+	Actor    string    `json:"actor"`
+	GitHubID int64     `json:"githubId,omitempty"`
+	Reason   string    `json:"reason,omitempty"`
+	At       time.Time `json:"at"`
 }
 
 type remoteRFCView struct {
@@ -514,7 +515,7 @@ func (s *Server) handleRemoteRFCDecision(w http.ResponseWriter, r *http.Request,
 			return rdad.ErrConflict
 		}
 		k.State = map[string]string{"adopt": "adopted", "return": "returned", "decline": "declined"}[input.Action]
-		k.Decision = &rfcDecision{input.Action, user.Login, input.Reason, time.Now().UTC()}
+		k.Decision = &rfcDecision{Action: input.Action, Actor: user.Login, GitHubID: user.GitHubID, Reason: input.Reason, At: time.Now().UTC()}
 		return nil
 	})
 	if err != nil {
@@ -552,7 +553,7 @@ func (s *Server) handleRemoteRFCStop(w http.ResponseWriter, r *http.Request, use
 		if k.State != "queued" && k.State != "running" {
 			return rdad.ErrConflict
 		}
-		k.Cancellation = &rfcDecision{"stop", user.Login, input.Reason, time.Now().UTC()}
+		k.Cancellation = &rfcDecision{Action: "stop", Actor: user.Login, GitHubID: user.GitHubID, Reason: input.Reason, At: time.Now().UTC()}
 		k.State = "canceled"
 		if k.ExecutionID != "" {
 			k.State = "stopping"
@@ -625,6 +626,7 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 		return "", err
 	}
 	if currentGrant.InstallationID != grant.InstallationID || !strings.EqualFold(current.LinkedBy, user.Login) ||
+		currentGrant.Planning != nil && !initialSameIdentity(currentGrant.Planning.Owner, user.GitHubID, user.Login) ||
 		!s.notificationIdentityAllowed(current, currentGrant, user) {
 		return "", rdad.ErrForbidden
 	}

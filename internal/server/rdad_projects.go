@@ -29,7 +29,8 @@ type projectName struct {
 }
 type projectSpec struct {
 	projectName
-	Config string `json:"config"`
+	Config       string `json:"config"`
+	PlanningOnly bool   `json:"planningOnly,omitempty"`
 }
 type projectCatalog struct {
 	Directory          string                  `json:"directory"`
@@ -42,19 +43,20 @@ type projectCatalog struct {
 // Pin all resource bindings durably at registration. Operators can update a
 // grant's delegations without redirecting an existing project's data or workers.
 type projectRegistration struct {
-	ID         string `json:"id"`
-	Config     string `json:"config"`
-	Repository string `json:"repository"`
-	State      string `json:"state"`
-	Native     string `json:"native,omitempty"`
-	Codex      string `json:"codex,omitempty"`
-	Outputs    string `json:"outputs,omitempty"`
-	Proposals  string `json:"proposals,omitempty"`
+	ID           string `json:"id"`
+	Config       string `json:"config"`
+	Repository   string `json:"repository"`
+	State        string `json:"state"`
+	Native       string `json:"native,omitempty"`
+	Codex        string `json:"codex,omitempty"`
+	Outputs      string `json:"outputs,omitempty"`
+	Proposals    string `json:"proposals,omitempty"`
+	PlanningOnly bool   `json:"planningOnly,omitempty"`
 }
 
 func bindingFor(p *projectSpec, cfg *rdadConfig) projectRegistration {
 	return projectRegistration{
-		ID: p.ID, Config: p.Config, Repository: cfg.Repository, State: cfg.Directory,
+		ID: p.ID, Config: p.Config, Repository: cfg.Repository, State: cfg.Directory, PlanningOnly: p.PlanningOnly,
 		Native: cfg.NativeDirectory, Codex: cfg.CodexDirectory,
 		Outputs: cfg.OutputsDirectory, Proposals: cfg.ProposalDirectory,
 	}
@@ -84,6 +86,10 @@ func decodeProtectedRecord(path string, limit int64, v any) error {
 	if err != nil {
 		return err
 	}
+	return decodeProtectedBytes(data, v)
+}
+
+func decodeProtectedBytes(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
@@ -132,7 +138,13 @@ func readProjectCatalog(path string) (*projectCatalog, error) {
 		}
 		ids[p.ID], grants[p.Config] = true, true
 	}
-	return cat, validateRemoteGrants(cat.RemoteRepositories)
+	if err := validateRemoteGrants(cat.RemoteRepositories); err != nil {
+		return nil, err
+	}
+	if err := cat.validateInitialPlanning(); err != nil {
+		return nil, err
+	}
+	return cat, nil
 }
 
 func (cat *projectCatalog) registered(p *projectSpec) (*projectRegistration, error) {
@@ -141,19 +153,22 @@ func (cat *projectCatalog) registered(p *projectSpec) (*projectRegistration, err
 	if err != nil {
 		return nil, err
 	}
-	if binding.ID != p.ID || binding.Config != p.Config {
+	if binding.ID != p.ID || binding.Config != p.Config || binding.PlanningOnly != p.PlanningOnly {
 		return nil, errors.New("registered project binding changed")
 	}
 	return &binding, nil
 }
 
 func (s *Server) readPhaseConfig() (rdadConfig, error) {
-	cfg, err := readRDADConfig(s.rdadPath)
+	cfg, digest, err := readRDADConfigSnapshot(s.rdadPath)
+	if err == nil && s.initialExecutionCheck != nil {
+		err = s.initialExecutionCheck(digest)
+	}
 	if err != nil || s.projectBinding == nil {
 		return cfg, err
 	}
 	b := s.projectBinding
-	spec := projectSpec{projectName: projectName{ID: b.ID}, Config: s.rdadPath}
+	spec := projectSpec{projectName: projectName{ID: b.ID}, Config: s.rdadPath, PlanningOnly: b.PlanningOnly}
 	current, err := rdadRealPath(s.rdadPath)
 	if err != nil || current != b.Config || *b != bindingFor(&spec, &cfg) {
 		return rdadConfig{}, errors.New("registered project paths changed")
@@ -195,6 +210,13 @@ func (s *Server) recoverRegisteredProjects() {
 }
 
 func (s *Server) registerProject(ctx context.Context, p *projectSpec, expires time.Time) error {
+	return s.registerProjectWithPlanning(ctx, p, expires, nil)
+}
+
+func (s *Server) registerProjectWithPlanning(ctx context.Context, p *projectSpec, expires time.Time, planning *initialStartRecord) error {
+	if p.PlanningOnly != (planning != nil) {
+		return rdad.ErrForbidden
+	}
 	s.projectsMu.Lock()
 	defer s.projectsMu.Unlock()
 	cat := s.projects
@@ -211,9 +233,12 @@ func (s *Server) registerProject(ctx context.Context, p *projectSpec, expires ti
 	if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	cfg, err := readRDADConfig(p.Config)
+	cfg, rawDigest, err := readRDADConfigSnapshot(p.Config)
 	if err != nil {
 		return err
+	}
+	if planning != nil && (rawDigest != planning.PhaseGrant || cfg.StartKey != "") {
+		return rdad.ErrConflict
 	}
 	configPath, err := rdadRealPath(p.Config)
 	if err != nil || p.Config != configPath {
@@ -279,7 +304,7 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	if path == "projects/remotes" || path == "projects/remotes/link" || path == "projects/remotes/unlink" ||
-		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.HasSuffix(path, "/rfc/decide") || strings.HasSuffix(path, "/rfc/stop") || strings.HasSuffix(path, "/rfc/restart")) {
+		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.HasSuffix(path, "/rfc/decide") || strings.HasSuffix(path, "/rfc/stop") || strings.HasSuffix(path, "/rfc/restart") || strings.Contains(path, "/planning/")) {
 		s.handleRemoteProjects(w, r, user, strings.TrimPrefix(path, "projects/remotes"))
 		return
 	}
@@ -305,6 +330,10 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 				return
 			}
 			p := &s.projects.Projects[i]
+			if p.PlanningOnly {
+				rdadFailure(w, 403, "the initial planning gates control this phase")
+				return
+			}
 			if err := s.registerProject(r.Context(), p, user.ExpiresAt); err != nil {
 				status := http.StatusServiceUnavailable
 				switch {
@@ -331,6 +360,10 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	p := &s.projects.Projects[i]
+	if p.PlanningOnly && !s.initialPhaseVisible(id) {
+		rdadFailure(w, 404, "project unavailable")
+		return
+	}
 	if _, allowed := s.legacyProjectNotification(id, user); !allowed {
 		rdadFailure(w, 404, "project unavailable")
 		return

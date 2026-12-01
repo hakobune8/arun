@@ -6,8 +6,8 @@ import ExecutionStop from './ExecutionStop'
 import { rfcLabel, rfcNext } from './remoteRFCState'
 import type { RFC, RFCDecisionAction } from './remoteRFCState'
 
-export function RemoteRFC({ rfc, source, save, stop, restart, t }: {
-  rfc: RFC; source?: {number: number; title: string; url: string}; save: (action: RFCDecisionAction, reason: string) => Promise<void>; stop: (reason: string) => Promise<void>; restart: () => Promise<void>; t: T
+export function RemoteRFC({ rfc, source, save, stop, restart, t, compact }: {
+  rfc: RFC; compact?: boolean; source?: {number: number; title: string; url: string}; save: (action: RFCDecisionAction, reason: string) => Promise<void>; stop: (reason: string) => Promise<void>; restart: () => Promise<void>; t: T
 }) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
@@ -33,6 +33,10 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t }: {
     catch (err) { setError(explain(err, t)) }
     finally { setBusy(false) }
   }
+  if (compact && rfc.state === 'adopted') return <details className="rounded-os border border-line bg-panel p-4 text-sm">
+    <summary className="cursor-pointer">{rfcLabel(rfc.state, t)}{rfc.version && <> <code>{rfc.version.slice(0, 8)}</code></>}</summary>
+    {rfc.draft && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{rfc.draft.goal}</p>}
+  </details>
   const text = rfc.state === 'canceled' && rfc.canRestart ? '' : rfcNext(rfc, t)
   return <section className="grid min-w-0 gap-3 rounded-os border border-line bg-panel p-4" data-testid="project-rfc">
     <h2 className="font-semibold">{rfcLabel(rfc.state, t)}</h2>

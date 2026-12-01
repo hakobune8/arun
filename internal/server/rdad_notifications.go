@@ -202,7 +202,7 @@ func (s *Server) notificationCurrent(ctx context.Context, notice *notificationDe
 		return project, false, nil
 	}
 	now := time.Now().UTC()
-	requests, err := s.notificationRequests(ctx, project, notice.Recipient, now)
+	requests, err := s.notificationRequests(ctx, project, grant, notice.Recipient, now)
 	if err != nil {
 		return nil, false, err
 	}
@@ -229,6 +229,10 @@ func (s *Server) notificationBody(project *remoteProject, notice *notificationDe
 	switch notice.Request.Kind {
 	case "rfc":
 		action = "RFC 案を確認してください。"
+	case "initial_contract":
+		action = "予備設計を確認してください。"
+	case "initial_plan":
+		action = "実装計画を確認してください。"
 	case "artifact":
 		action = "成果物を確認してください。"
 	case "recovery_proposal":
@@ -362,7 +366,7 @@ func (s *Server) syncProjectNotifications(ctx context.Context, repoID int64) err
 	}
 	if grantErr == nil && grant.Notifications != nil {
 		for _, recipient := range grant.Notifications.Recipients {
-			requests, err := s.notificationRequests(ctx, project, recipient, now)
+			requests, err := s.notificationRequests(ctx, project, grant, recipient, now)
 			if err != nil {
 				return err
 			}
@@ -512,6 +516,10 @@ func (s *Server) legacyProjectNotification(id string, user *authUser) (*notifica
 		return nil, false
 	}
 	grant, _ := catalog.remoteGrant(project.LinkedBy, project.RepositoryID)
+	if project.Planning != nil && project.Planning.Start != nil &&
+		strings.EqualFold(project.LinkedBy, user.Login) && project.Planning.Start.GitHubID != user.GitHubID {
+		return nil, false
+	}
 	if !s.notificationIdentityAllowed(project, grant, user) {
 		return nil, false
 	}

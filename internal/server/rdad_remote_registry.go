@@ -41,6 +41,7 @@ type remoteRepositoryGrant struct {
 	AllowCreate    bool                      `json:"allowCreate"`
 	RFCPreparation *rfcPreparationGrant      `json:"rfcPreparation,omitempty"`
 	Notifications  *projectNotificationGrant `json:"notifications,omitempty"`
+	Planning       *initialPlanningGrant     `json:"initialPlanning,omitempty"`
 }
 
 func validateRemoteGrants(grants []remoteRepositoryGrant) error {
@@ -57,6 +58,9 @@ func validateRemoteGrants(grants []remoteRepositoryGrant) error {
 		if prep := g.RFCPreparation; prep != nil && prep.ModelBudgetDirectory != "" &&
 			(!filepath.IsAbs(prep.ModelBudgetDirectory) || filepath.Clean(prep.ModelBudgetDirectory) != prep.ModelBudgetDirectory) {
 			return errors.New("RFC model budget directory must be an absolute canonical path")
+		}
+		if err := g.Planning.validate(); err != nil {
+			return err
 		}
 		if err := g.Notifications.validate(g.AllowCreate); err != nil {
 			return err
@@ -92,23 +96,24 @@ func (cat *projectCatalog) remoteGrant(actor string, repoID int64) (*remoteRepos
 }
 
 type remoteProject struct {
-	CanceledIssueOperations []string       `json:"canceledIssueOperations,omitempty"`
-	ID                      string         `json:"id"`
-	Host                    string         `json:"host"`
-	Name                    string         `json:"name"`
-	CustomName              bool           `json:"customName,omitempty"`
-	FullName                string         `json:"fullName"`
-	RepositoryID            int64          `json:"repositoryId"`
-	Generation              int64          `json:"generation"`
-	State                   string         `json:"state"`
-	LegacyProjectID         string         `json:"legacyProjectId,omitempty"`
-	Goals                   []remoteGoal   `json:"goals"`
-	Pending                 *remotePending `json:"pending,omitempty"`
-	RFC                     *remoteRFC     `json:"rfc,omitempty"`
-	LinkedBy                string         `json:"linkedBy"`
-	LinkOperation           string         `json:"linkOperation"`
-	UnlinkedBy              string         `json:"unlinkedBy,omitempty"`
-	UnlinkOperation         string         `json:"unlinkOperation,omitempty"`
+	CanceledIssueOperations []string              `json:"canceledIssueOperations,omitempty"`
+	ID                      string                `json:"id"`
+	Host                    string                `json:"host"`
+	Name                    string                `json:"name"`
+	CustomName              bool                  `json:"customName,omitempty"`
+	FullName                string                `json:"fullName"`
+	RepositoryID            int64                 `json:"repositoryId"`
+	Generation              int64                 `json:"generation"`
+	State                   string                `json:"state"`
+	LegacyProjectID         string                `json:"legacyProjectId,omitempty"`
+	Goals                   []remoteGoal          `json:"goals"`
+	Pending                 *remotePending        `json:"pending,omitempty"`
+	RFC                     *remoteRFC            `json:"rfc,omitempty"`
+	Planning                *initialPlanningState `json:"planning,omitempty"`
+	LinkedBy                string                `json:"linkedBy"`
+	LinkOperation           string                `json:"linkOperation"`
+	UnlinkedBy              string                `json:"unlinkedBy,omitempty"`
+	UnlinkOperation         string                `json:"unlinkOperation,omitempty"`
 }
 
 type remoteRecord struct {
