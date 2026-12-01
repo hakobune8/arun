@@ -49,11 +49,11 @@ func (p *preflightPolicy) validate() error {
 	if p.Environment != "local-fixture" || !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Model) || p.Expires.IsZero() {
 		return errors.New("expected an identified local fixture, goal, model and expiry")
 	}
-	return p.validateCeilings(4)
+	return p.validateCeilings(4, 64000)
 }
 
-func (p *preflightPolicy) validateCeilings(maxCalls int) error {
-	if p.MaxCalls < 1 || p.MaxCalls > maxCalls || p.MaxTokens < 1 || p.MaxTokens > 64000 || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
+func (p *preflightPolicy) validateCeilings(maxCalls, maxTokens int) error {
+	if p.MaxCalls < 1 || p.MaxCalls > maxCalls || p.MaxTokens < 1 || p.MaxTokens > maxTokens || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
 		p.InputTokenCap < 1 || p.InputTokenCap > p.MaxTokens || p.OutputTokenCap < 1 || p.OutputTokenCap > p.MaxTokens-p.InputTokenCap ||
 		p.TimeoutSeconds < 1 || p.TimeoutSeconds > p.MaxSeconds {
 		return errors.New("invalid probe budget or per-call reservation")

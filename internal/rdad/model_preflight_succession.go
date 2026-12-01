@@ -28,6 +28,7 @@ type probeSuccession struct {
 	MaxReservationMicros *int64 `json:"maxReservationMicros,omitempty"`
 	BudgetApprovalSHA256 string `json:"budgetApprovalSHA256,omitempty"`
 	FailedRetrySHA256    string `json:"failedRetrySHA256,omitempty"`
+	BuildRetrySHA256     string `json:"buildRetrySHA256,omitempty"`
 }
 
 type rejectionEvidence struct {
@@ -63,7 +64,11 @@ func (h probeHistory) forExecution(id string) *probeApproval {
 	return nil
 }
 
-const maxProbeApprovals = 5 // Slot five requires the WP-03 budget amendment.
+const (
+	signedFailureSlot = 5
+	buildFailureSlot  = 6
+	maxProbeApprovals = buildFailureSlot
+)
 
 func (l *probeLedger) approvalDigest(slot int) string {
 	switch {
@@ -156,8 +161,11 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 	var empty probeApproval
 	parent := h.latest()
 	prior, g := parent.grant, &s.Grant
-	if s.FailedRetrySHA256 != "" && (slot != maxProbeApprovals || g.Builder == nil || s.BudgetApprovalSHA256 == "") {
-		return empty, errors.New("a signed failed candidate can authorize only the final validation retry")
+	if s.FailedRetrySHA256 != "" && (slot != signedFailureSlot || g.Builder == nil || s.BudgetApprovalSHA256 == "") {
+		return empty, errors.New("a signed failed candidate can authorize only the fifth validation call")
+	}
+	if (s.BuildRetrySHA256 != "") != (slot == buildFailureSlot) || slot == buildFailureSlot && g.Builder == nil {
+		return empty, errors.New("a separately approved build failure is required for the sixth validation call")
 	}
 	if len(prior.Executions) != 1 || prior.Executions[0] != s.PreviousExecutionID || len(g.Executions) != 1 || h.forExecution(g.Executions[0]) != nil ||
 		s.PreviousPolicySHA256 != parent.digest || !sha256Text.MatchString(s.PreviousLedgerSHA256) || !sha256Text.MatchString(s.AuditSHA256) || strings.TrimSpace(s.ApprovalRef) == "" {
@@ -232,10 +240,17 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 			return empty, err
 		}
 		parentResult, err := gatewayResult(prior, parent.digest, old.Execution, left, &old, parent.reserve)
-		admittedRetry := slot == maxProbeApprovals && parentResult.Status == "no_completion" && old.Observation != nil &&
+		admittedRetry := slot == signedFailureSlot && parentResult.Status == "no_completion" && old.Observation != nil &&
 			old.Observation.Determinate && !old.Observation.Usable && old.Observation.ProposalSHA256 == ""
 		if left.overrunExecution != "" || left.routeViolation != "" {
 			return empty, errors.New("model proposal cannot extend an overrun or a changed model route")
+		}
+		if slot == buildFailureSlot {
+			if err := s.validateBuildRetry(directory, parent, &old); err != nil {
+				return empty, err
+			}
+			digest, err := fingerprint(s)
+			return probeApproval{grant: g, digest: digest, reserve: reserve, budgetApproval: s.BudgetApprovalSHA256}, err
 		}
 		if s.FailedRetrySHA256 != "" {
 			if err := s.validateFailedCandidateRetry(directory, parent, &old); err != nil {
@@ -252,7 +267,7 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
 			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
 		}
-		if s.FailedRetrySHA256 == "" && slot == maxProbeApprovals && !admittedRetry {
+		if s.FailedRetrySHA256 == "" && slot == signedFailureSlot && !admittedRetry {
 			return empty, errors.New("the final call requires an authorized retry")
 		}
 		if slot == 4 && s.BudgetApprovalSHA256 != "" &&

@@ -45,7 +45,7 @@ func loadProbeBudget(directory, digest string, prior *probeApproval) (probeBudge
 		g.WorkPackage != "WP-01" || g.Pricing.Currency != "USD" || g.Pricing.GPUMode != "not_applicable" ||
 		len(g.Executions) != 1 || a.PriorExecution != g.Executions[0] || a.PriorPolicySHA256 != prior.digest ||
 		a.ResolvedModel != "openai/gpt-6.2-sol" || !sha256Text.MatchString(a.ContractSHA256) ||
-		a.MaxCalls != maxProbeApprovals || a.MaxCostMicrosUSD != 500000 || strings.TrimSpace(a.ApprovalRef) == "" || a.Expires.IsZero() {
+		a.MaxCalls != signedFailureSlot || a.MaxCostMicrosUSD != 500000 || strings.TrimSpace(a.ApprovalRef) == "" || a.Expires.IsZero() {
 		return a, errors.New("budget amendment does not match the approved Final validation goal")
 	}
 	if err := verifyBudgetRoute(directory, prior.controlsFile, g, a.ResolvedModel); err != nil {
@@ -78,7 +78,7 @@ func (s *probeSuccession) validateBudget(directory string, history probeHistory,
 		if g.Builder != nil && g.Builder.PlanOwner != "" {
 			return errors.New("a mapped phase owner requires the approved validation amendment")
 		}
-		if slot == maxProbeApprovals || *g.Pricing.MaxCostMicros > *parent.grant.Pricing.MaxCostMicros {
+		if slot >= signedFailureSlot || *g.Pricing.MaxCostMicros > *parent.grant.Pricing.MaxCostMicros {
 			return errors.New("budget increase or fifth call requires the approved validation amendment")
 		}
 		return nil
@@ -91,15 +91,19 @@ func (s *probeSuccession) validateBudget(directory string, history probeHistory,
 	if err != nil {
 		return err
 	}
-	if (s.FailedRetrySHA256 == "" && (s.ApprovalRef != a.ApprovalRef || g.Expires.After(a.Expires))) ||
-		g.ContractSHA256 != a.ContractSHA256 || *g.Pricing.MaxCostMicros != a.MaxCostMicrosUSD ||
+	costLimit := a.MaxCostMicrosUSD
+	if slot == buildFailureSlot {
+		costLimit = 700000
+	}
+	if (s.FailedRetrySHA256 == "" && s.BuildRetrySHA256 == "" && (s.ApprovalRef != a.ApprovalRef || g.Expires.After(a.Expires))) ||
+		g.ContractSHA256 != a.ContractSHA256 || *g.Pricing.MaxCostMicros != costLimit ||
 		g.InputTokenCap > 12000 || g.OutputTokenCap > 15000 || g.TimeoutSeconds > 300 ||
 		*g.Pricing.InputMicrosPerMillion != 4600000 || *g.Pricing.OutputMicrosPerMillion != 10000000 ||
 		s.MaxReservationMicros == nil || *s.MaxReservationMicros > 205200 {
 		return errors.New("model proposal exceeds the approved validation budget or changes its contract")
 	}
-	if slot == maxProbeApprovals && (parent.budgetApproval != s.BudgetApprovalSHA256 ||
-		parent.grant.Builder == nil || (s.FailedRetrySHA256 == "" && *parent.grant.Builder != *g.Builder) ||
+	if slot >= signedFailureSlot && (parent.budgetApproval != s.BudgetApprovalSHA256 ||
+		parent.grant.Builder == nil || (s.FailedRetrySHA256 == "" && s.BuildRetrySHA256 == "" && *parent.grant.Builder != *g.Builder) ||
 		parent.grant.Endpoint != g.Endpoint || parent.grant.Model != g.Model) {
 		return errors.New("the final call must retry the same authorized model proposal")
 	}

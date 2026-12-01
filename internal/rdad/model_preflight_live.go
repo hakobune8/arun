@@ -69,11 +69,14 @@ func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) err
 		}
 		seen[id] = true
 	}
-	maxCalls := 4
+	maxCalls, maxTokens := 4, 64000
 	if g.Builder != nil {
-		maxCalls = maxProbeApprovals // The protected succession must separately authorize slot five.
+		maxCalls = maxProbeApprovals
+		if g.MaxCalls == buildFailureSlot {
+			maxTokens = 92000 // The sixth-call succession must separately authorize this envelope.
+		}
 	}
-	if err := g.validateCeilings(maxCalls); err != nil {
+	if err := g.validateCeilings(maxCalls, maxTokens); err != nil {
 		return err
 	}
 	if err := gateway.validate(); err != nil {
