@@ -702,6 +702,13 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     : linkedRequest && (linkedRequest.state === 'expired' || Date.parse(linkedRequest.expires) <= Date.now())
       ? t('The request has expired.', 'この依頼は期限切れです。')
       : linkedRequest?.state === 'superseded' ? t('This request has been replaced.', 'この依頼は新しい版に更新されました。') : ''
+  if (projectId && initialRequestId && snapshot && (linkedRequestStatus || linkedRequest?.state !== 'pending' ||
+    phase?.work[linkedRequest.wp]?.requestId !== initialRequestId)) {
+    return <section className={panel + ' grid justify-items-start gap-3'}>
+      <p role="status">{linkedRequestStatus || t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
+      <a className={button} href={'#projects/' + encodeURIComponent(projectId)}>{t('Open project', 'プロジェクトを開く')}</a>
+    </section>
+  }
   const status = linkedRequestStatus || (selectionChanged
     ? t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。') : '')
   const Title = projectId ? 'h2' : 'h1'
@@ -729,7 +736,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', 'プロジェクトオーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
         {startError != null && <p role="alert">{explain(startError, t)}</p>}
       </div>}
-      {phase && Object.values(phase.work).map(work => {
+      {phase && Object.values(phase.work).filter(work => !initialRequestId || work.requestId === initialRequestId).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
         const evidenceHeld = work.blockedKind === 'signed_evidence'
         const stoppedGate = work.state === 'awaiting_acceptance' && request && acceptanceStopped(request, snapshot.overview, Date.now())

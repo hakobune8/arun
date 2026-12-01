@@ -355,7 +355,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
         <RemoteProjects {...remotes} legacyId={project.id} />
         {!project.remoteHistoryOnly && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={visibility} returnToList t={t} />}
       </>}
-      {!usagePending && <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
+      {!usagePending && <RdadPage key={JSON.stringify([project.id, route.request])} language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
         remoteHistoryOnly={project.remoteHistoryOnly}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />}
     </section>
