@@ -855,6 +855,9 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 			return result, err
 		}
 		if err := current.deliver(call.Observation.ProposalSHA256); err != nil {
+			if errors.Is(err, ErrProposalPending) {
+				result.Status = "awaiting_web_assets"
+			}
 			return result, err
 		}
 		return result, statusErr

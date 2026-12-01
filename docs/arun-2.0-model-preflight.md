@@ -111,3 +111,18 @@ Rancher Desktop 用の `arun model-proposal --directory <台帳ディレクト�
 | `model-builder-<実行ID>-issue.json` と `model-builder-<実行ID>-context.txt` | 取得時点の起点 Issue と、外部送信を承認した作業用の文脈です。両方を保護ディレクトリに置き、承認済みの SHA-256 と照合します。 |
 
 対象 WP が現行の Phase で変更案を待っている間だけ送信します。返った編集は、承認済みのパス・ファイル数・作業版・検証契約に照らしてから Controller に渡します。応答の完了 ID と変更案の digest は台帳に、許可範囲内の編集本文は保護された変更案ファイルに記録します。結果が利用できても請求が未照合なら予約を保持します。`--billing-record` で独立した請求記録を取り込みます。同じ実行 ID を指定し直すと記録を再確認でき、送信は繰り返しません。
+
+### Web を変更する代表課題
+
+`builder.webAssets` を有効にする場合、承認済みの変更範囲に Web ソースと生成先の `internal/server/static/` を含めます。モデルに渡す変更範囲はソースです。ソース案の保存直後は `awaiting_web_assets` を返し、Native への受け渡しは生成結果がそろってから行います。請求の予約は同じ実行 ID で維持します。
+
+macOS の運用者は、信頼済みの Node と承認時の lock に一致する依存関係を使い、台帳ディレクトリ内の保護済みソース案をビルドします。コンパイラは一時領域で動作し、外部通信を拒否します。
+
+```sh
+python3 scripts/build-model-web-assets.py \
+  --repo "$candidate_source_repo" --toolchain "$trusted_web_toolchain" --node "$trusted_node" \
+  --proposal "$goal_ledger/model-builder-$execution-proposal.json" \
+  --receipt "$goal_ledger/model-builder-$execution-web-assets.json"
+```
+
+生成結果はソース案の SHA-256 と承認済みの base に結び付けます。同じ `arun model-proposal` の実行 ID で再確認すると、生成ファイルとソースを同じ変更案にまとめます。Native がその変更案から作成した一つの候補を、固定済みの独立検証に渡します。

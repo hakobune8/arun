@@ -36,7 +36,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestModelGatewayProposalFeedsNative(t *testing.T) {
-	for _, scenario := range []string{"valid", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project"} {
+	for _, scenario := range []string{"valid", "web assets", "model edits generated assets", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project"} {
 		t.Run(scenario, func(t *testing.T) {
 			webGrant := os.Getenv("ARUN_WP03_WEB_FIXTURE_GRANT")
 			if webGrant != "" && scenario != "valid" {
@@ -45,6 +45,9 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			var calls atomic.Int32
 			var dir string
 			const content = "content supplied by the fixture model\n"
+			const asset = "internal/server/static/assets/main.js"
+			const built = "export const built = true\n"
+			webAssets := scenario == "web assets" || scenario == "model edits generated assets"
 			const issue = `{"repository":"example/arun","number":7,"title":"Show next action"}`
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -71,6 +74,9 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				path, input := "out.txt", 3
 				if scenario == "wrong path" {
 					path = "unapproved.txt"
+				}
+				if scenario == "model edits generated assets" {
+					path = asset
 				}
 				if scenario == "over budget" {
 					input = 5
@@ -116,6 +122,11 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			wp.Attempts = []Revision{{Meter: "files", Units: 1, ProposalPaths: []string{"out.txt"}}}
 			wp.Contract.TargetOS = runtime.GOOS
 			wp.Contract.Conditions = []verify.Condition{{ID: "output", Path: "out.txt", SHA256: historyDigest([]byte(content))}}
+			if webAssets {
+				wp.Attempts[0].Units = 2
+				wp.Attempts[0].ProposalPaths = append(wp.Attempts[0].ProposalPaths, asset)
+				wp.Contract.Conditions = append(wp.Contract.Conditions, verify.Condition{ID: "built", Path: asset, SHA256: historyDigest([]byte(built))})
+			}
 			repo := ""
 			var verifier *verifylink.Config
 			if scenario == "valid" && webGrant == "" {
@@ -125,7 +136,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 					wp.Capabilities = append(wp.Capabilities, "build-os:"+runtime.GOOS, "verifier:"+verifier.PublicKey)
 				}
 			}
-			if scenario == "valid" && webGrant == "" && native.Supported() {
+			if (scenario == "valid" || scenario == "web assets") && webGrant == "" && native.Supported() {
 				repo = rdadtest.PrivateTempDir(t)
 				wp.BaseSHA = modelFixtureBase(t, repo)
 			}
@@ -173,6 +184,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			grant.Builder = &modelProposalBinding{PhaseGrant: phaseGrant, ProjectID: projectID,
 				PlanSHA256: planID, IssueSHA256: historyDigest([]byte(issue)),
 				ContextSHA256: historyDigest([]byte(details)), Inbox: inbox, WP: wp.ID, Revision: 1, BaseSHA: wp.BaseSHA}
+			grant.Builder.WebAssets = webAssets
 			if scenario == "wrong project" {
 				grant.Builder.ProjectID = "unrelated-project"
 			}
@@ -220,18 +232,46 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			}
 			name := wp.ID + "-r1.json"
 			destination := filepath.Join(inbox, name)
-			if scenario != "valid" {
+			if scenario != "valid" && scenario != "web assets" {
 				if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("ineligible result reached the inbox: %v", err)
 				}
 				return
 			}
-			if !errors.Is(err, errAwaitingBilling) || first.Observation.ProposalSHA256 == "" {
+			sourceID := first.Observation.ProposalSHA256
+			if sourceID == "" || scenario == "valid" && !errors.Is(err, errAwaitingBilling) {
 				t.Fatal("missing eligible proposal while independent billing is pending")
 			}
+			if scenario == "web assets" {
+				if !errors.Is(err, ErrProposalPending) || first.Status != "awaiting_web_assets" {
+					t.Fatalf("expected a held source proposal: %+v %v", first, err)
+				}
+				if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("source proposal reached Native without Web assets")
+				}
+				receipt := map[string]any{"sourceProposalSHA256": strings.Repeat("e", 64), "baseSHA": wp.BaseSHA,
+					"edits": []native.Edit{{Path: asset, Content: built}}}
+				writeProbeJSON(t, dir, "model-builder-builder-web-assets.json", receipt)
+				if _, err := run(false); err == nil || calls.Load() != 2 {
+					t.Fatal("mismatched Web build receipt was accepted or resent")
+				}
+				receipt["sourceProposalSHA256"] = sourceID
+				writeProbeJSON(t, dir, "model-builder-builder-web-assets.json", receipt)
+				if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != 2 {
+					t.Fatalf("could not deliver the completed proposal: %v", err)
+				}
+			}
 			proposal := readHistoryFile(t, inbox, name)
-			if historyDigest(proposal) != first.Observation.ProposalSHA256 || !bytes.Contains(proposal, []byte("completion-builder")) {
+			proposalID := historyDigest(proposal)
+			if !bytes.Contains(proposal, []byte("completion-builder")) || scenario == "valid" && proposalID != sourceID {
 				t.Fatal("inbox proposal differs from the observed response")
+			}
+			if scenario == "web assets" {
+				var completed Proposal
+				if err := decodeProbeJSON(proposal, &completed); err != nil || completed.Model == nil ||
+					completed.Model.SourceProposalSHA256 != sourceID || len(completed.Edits) != 2 || completed.Edits[1].Content != built {
+					t.Fatal("completed proposal does not bind the source proposal and generated assets")
+				}
 			}
 			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != 2 {
 				t.Fatal("retry sent the model request again")
@@ -244,7 +284,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				t.Log("proposal import verified; Native isolation is unavailable on this host")
 				return
 			}
-			checkModelProposalNative(t, controller, independent, first.Observation.ProposalSHA256)
+			checkModelProposalNative(t, controller, independent, proposalID)
 		})
 	}
 }

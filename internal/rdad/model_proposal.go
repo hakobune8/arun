@@ -20,6 +20,7 @@ import (
 )
 
 const builderWP = "WP-03"
+const webStaticDir = "internal/server/static/"
 
 // A Builder authorization binds the frozen input and destination to one
 // execution. The budget goal and the RDAD plan can have different identifiers.
@@ -34,23 +35,26 @@ type modelProposalBinding struct {
 	Revision      int    `json:"revision"`
 	BaseSHA       string `json:"baseSHA"`
 	ContractIndex int    `json:"contractIndex,omitempty"`
+	WebAssets     bool   `json:"webAssets,omitempty"`
 }
 
 type proposalModelRecord struct {
-	ProjectID      string `json:"projectId"`
-	ExecutionID    string `json:"executionId"`
-	PolicySHA256   string `json:"policySHA256"`
-	PlanSHA256     string `json:"planSHA256"`
-	ContractSHA256 string `json:"contractSHA256"`
-	IssueSHA256    string `json:"issueSHA256"`
-	PromptSHA256   string `json:"promptSHA256"`
-	CompletionID   string `json:"completionId"`
+	ProjectID            string `json:"projectId"`
+	ExecutionID          string `json:"executionId"`
+	PolicySHA256         string `json:"policySHA256"`
+	PlanSHA256           string `json:"planSHA256"`
+	ContractSHA256       string `json:"contractSHA256"`
+	IssueSHA256          string `json:"issueSHA256"`
+	PromptSHA256         string `json:"promptSHA256"`
+	CompletionID         string `json:"completionId"`
+	SourceProposalSHA256 string `json:"sourceProposalSHA256,omitempty"`
 }
 
 func (r *proposalModelRecord) matches(project, plan, contract string) bool {
 	return r.ProjectID != "" && r.ProjectID == project && r.PlanSHA256 == plan && r.ContractSHA256 == contract &&
 		identifier.MatchString(r.ExecutionID) && sha256Text.MatchString(r.PolicySHA256) &&
 		sha256Text.MatchString(r.IssueSHA256) && sha256Text.MatchString(r.PromptSHA256) &&
+		(r.SourceProposalSHA256 == "" || sha256Text.MatchString(r.SourceProposalSHA256)) &&
 		(identifier.MatchString(r.CompletionID) || (len(r.CompletionID) <= 1024 && wrappedResponseID.MatchString(r.CompletionID)))
 }
 
@@ -65,12 +69,13 @@ func (b *modelProposalBinding) validate() error {
 }
 
 type modelProposalJob struct {
-	proposal Proposal
-	revision Revision
-	prompt   string
-	inbox    string
-	staged   string
-	phase    *Controller
+	proposal  Proposal
+	revision  Revision
+	prompt    string
+	inbox     string
+	staged    string
+	webAssets string
+	phase     *Controller
 }
 
 func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposalJob, error) {
@@ -128,7 +133,16 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 	if err != nil || !utf8.Valid(details) {
 		return nil, errors.New("approved source context is unavailable")
 	}
-	paths, err := json.Marshal(revision.ProposalPaths)
+	editPaths := revision.ProposalPaths
+	var webAssets string
+	if b.WebAssets {
+		editPaths = slices.DeleteFunc(slices.Clone(editPaths), isGeneratedWebAsset)
+		if len(editPaths) == 0 || len(editPaths) == len(revision.ProposalPaths) {
+			return nil, errors.New("Web build needs separate approved source and generated paths")
+		}
+		webAssets = filepath.Join(g.Directory, stem+"-web-assets.json")
+	}
+	paths, err := json.Marshal(editPaths)
 	if err != nil {
 		return nil, err
 	}
@@ -141,7 +155,11 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 			IssueSHA256: b.IssueSHA256, PromptSHA256: hex.EncodeToString(promptHash[:])}}
 	phase := &Controller{dir: filepath.Join(installed.Directory, "controller"), plan: plan, planSHA: b.PlanSHA256, ProjectID: b.ProjectID}
 	return &modelProposalJob{proposal: p, revision: revision, prompt: prompt, inbox: inbox,
-		staged: filepath.Join(g.Directory, stem+"-proposal.json"), phase: phase}, nil
+		staged: filepath.Join(g.Directory, stem+"-proposal.json"), webAssets: webAssets, phase: phase}, nil
+}
+
+func isGeneratedWebAsset(path string) bool {
+	return strings.HasPrefix(strings.ToLower(path), webStaticDir)
 }
 
 func (job *modelProposalJob) awaiting() error {
@@ -177,6 +195,9 @@ func (job *modelProposalJob) stage(text, completion string) (string, error) {
 	record := *p.Model
 	record.CompletionID = completion
 	p.Edits, p.Model = answer.Edits, &record
+	if job.webAssets != "" && slices.ContainsFunc(p.Edits, func(edit native.Edit) bool { return isGeneratedWebAsset(edit.Path) }) {
+		return "", errors.New("the model may not replace generated Web assets")
+	}
 	if err := validateProposalEdits(p.BaseSHA, job.revision, p.Edits); err != nil {
 		return "", err
 	}
@@ -200,6 +221,12 @@ func (job *modelProposalJob) deliver(digest string) error {
 	if hex.EncodeToString(sum[:]) != digest {
 		return errors.New("sealed model proposal has changed")
 	}
+	if job.webAssets != "" {
+		data, err = job.withWebAssets(data, digest)
+		if err != nil {
+			return err
+		}
+	}
 	dest := filepath.Join(job.inbox, fmt.Sprintf("%s-r%d.json", job.proposal.WP, job.proposal.Revision))
 	if _, err := os.Lstat(dest); errors.Is(err, os.ErrNotExist) {
 		if err := job.awaiting(); err != nil {
@@ -207,4 +234,33 @@ func (job *modelProposalJob) deliver(digest string) error {
 		}
 	}
 	return publishProposal(dest, data)
+}
+
+// The trusted build runs outside the paid model process. Its private receipt
+// must name the exact sealed source proposal and the original checkout.
+func (job *modelProposalJob) withWebAssets(source []byte, digest string) ([]byte, error) {
+	var receipt struct {
+		SourceProposalSHA256 string        `json:"sourceProposalSHA256"`
+		BaseSHA              string        `json:"baseSHA"`
+		Edits                []native.Edit `json:"edits"`
+	}
+	err := readProbeFile(job.webAssets, 7<<20, &receipt)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, ErrProposalPending
+	}
+	if err != nil {
+		return nil, err
+	}
+	var proposal Proposal
+	if decodeProbeJSON(source, &proposal) != nil || proposal.Model == nil || receipt.SourceProposalSHA256 != digest ||
+		receipt.BaseSHA != proposal.BaseSHA || len(receipt.Edits) == 0 ||
+		slices.ContainsFunc(receipt.Edits, func(edit native.Edit) bool { return !isGeneratedWebAsset(edit.Path) }) {
+		return nil, errors.New("Web build output does not belong to the sealed source proposal")
+	}
+	proposal.Edits = append(proposal.Edits, receipt.Edits...)
+	if err := validateProposalEdits(proposal.BaseSHA, job.revision, proposal.Edits); err != nil {
+		return nil, err
+	}
+	proposal.Model.SourceProposalSHA256 = digest
+	return json.Marshal(proposal)
 }
