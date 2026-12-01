@@ -68,7 +68,7 @@ try {
     assert.match(await detail.getByRole('status').innerText(), /承認.*owner/)
     assert.equal(await detail.getByTestId('rdad-approve').count(), 0)
     assert.equal(await detail.getByTestId('rdad-current-verification').getAttribute('data-manifest-sha256'), gate.target.manifestSHA256)
-    assert.ok((await detail.innerText()).includes(gate.target.candidateSHA.slice(0, 12)))
+    assert.ok((await detail.innerText()).includes(gate.target.candidateSHA.slice(0, 7)))
     console.log('WP02_READBACK', gate.id, gate.decision.actor, gate.decision.at, gate.target.candidateSHA, gate.target.manifestSHA256)
   } else {
     const s = await state(main)

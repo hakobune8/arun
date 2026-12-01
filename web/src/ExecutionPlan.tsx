@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ApiError, read } from './rdadApi'
+import { ApiError, read, shortCommit } from './rdadApi'
 import type { T } from './rdadApi'
 import { evidenceRecoveryStep, executionLink, recoveryReason, signedEvidenceUnavailable } from './recoveryState'
 import type { PlanRevision, RecoveryRequest } from './recoveryState'
@@ -169,7 +169,7 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
       <summary data-testid="execution-plan-identifiers" className="cursor-pointer text-sm font-semibold">{t('Execution record', '実行記録')}</summary>
       <dl className="mt-3 grid min-w-0 gap-2 text-sm">
         <Field label={t('Execution ID', '実行 ID')} testId="execution-plan-id">{plan.executionId}</Field>
-        {plan.candidateSHA && <Field label={t('Candidate SHA', '候補 SHA')} testId="execution-plan-candidate">{plan.candidateSHA}</Field>}
+        {plan.candidateSHA && <Field label={t('Candidate commit', '候補コミット')} testId="execution-plan-candidate">{shortCommit(plan.candidateSHA)}</Field>}
       </dl>
     </details>}
     {(plan.status === 'blocked' || (plan.status === 'ready' && now >= expires)) && <button type="button"

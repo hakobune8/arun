@@ -9,7 +9,7 @@ import ProposalReviewPanel from './ProposalReviewPanel'
 import WorkRecovery from './WorkRecovery'
 import { evidenceRecoveryStep, executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionLinkLabel, revisionPending, waitingForAgent } from './recoveryState'
 import type { PlanRevision, ProposalAction, RecoveryFields, RevisionLink } from './recoveryState'
-import { ApiError, explain, read } from './rdadApi'
+import { ApiError, explain, read, shortCommit } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
 type Target = {
@@ -88,7 +88,7 @@ function Item({ name, children }: { name: string; children: ReactNode }) {
 
 function PublicationConflict({ operation, record, t }: { operation: string; record: Publication; t: T }) {
   const absent = '0000000000000000000000000000000000000000'
-  const commit = (value?: string) => value === absent ? t('Ref absent', 'ref なし') : value || t('Unavailable', '記録なし')
+  const commit = (value?: string) => value === absent ? t('Ref absent', 'ref なし') : value ? shortCommit(value) : t('Unavailable', '記録なし')
   const condition = record.recovery?.resumeCondition
   const standardCondition = 'Review the remote ref and reconcile the competing change. Authorize a new publication grant with the reviewed ref and expected old commit before publishing again.'
   return <section data-testid="rdad-publication-conflict" className="min-w-0 rounded-os border border-amber-os p-3">
@@ -98,7 +98,7 @@ function PublicationConflict({ operation, record, t }: { operation: string; reco
       <Item name={t('Target ref', '対象 ref')}><code>{record.ref}</code></Item>
       <Item name={t('Expected old commit', '公開前の想定コミット')}><code>{commit(record.expectedOld)}</code></Item>
       <Item name={t('Observed remote commit', '競合時に観測したコミット')}><code>{commit(record.observedSHA)}</code></Item>
-      <Item name={t('Candidate commit', '候補コミット')}><code>{record.candidateSHA}</code></Item>
+      <Item name={t('Candidate commit', '候補コミット')}><code>{shortCommit(record.candidateSHA)}</code></Item>
       <Item name={t('Publication operation', '公開操作')}><code>{operation}</code></Item>
       <Item name={t('Recovery owner', '再開担当者')}>{record.recovery?.owner || t('Unavailable', '記録なし')}</Item>
       <Item name={t('Resume condition', '再開条件')}>{condition === standardCondition
@@ -108,13 +108,13 @@ function PublicationConflict({ operation, record, t }: { operation: string; reco
   </section>
 }
 
-function TargetView({ target, t }: { target: Target; t: T }) {
+function TargetView({ target, t, showArtifacts = true }: { target: Target; t: T; showArtifacts?: boolean }) {
   return <dl data-testid="rdad-target" className="grid min-w-0 gap-3 rounded-os border border-line bg-void p-3 sm:grid-cols-2">
     <Item name={t('Contract version', '契約版')}>{target.contractVersion}</Item>
-    <Item name={t('Candidate commit', '候補 commit')}><code>{target.candidateSHA}</code></Item>
-    <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-soft">{t('Artifacts', '成果物')}</dt>
-      {(target.artifacts ?? []).map(a => <dd key={a.path + a.sha256} className="mt-2 [overflow-wrap:anywhere] text-sm">{a.path}</dd>)}
-    </div>
+    <Item name={t('Candidate commit', '候補 commit')}><code>{shortCommit(target.candidateSHA)}</code></Item>
+    {showArtifacts && !!target.artifacts?.length && <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-soft">{t('Artifacts', '成果物')}</dt>
+      {target.artifacts.map(a => <dd key={a.path + a.sha256} className="mt-2 [overflow-wrap:anywhere] text-sm">{a.path}</dd>)}
+    </div>}
   </dl>
 }
 
@@ -196,7 +196,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
     {stopped && <p className="text-sm">{t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
       <div className="rdad-meta font-semibold"><span>{projectName}</span><span className="text-soft">{request.wp}</span></div>
-      <p className="text-soft">{t('Candidate', '候補')} <code className="text-ink">{request.target.candidateSHA.slice(0, 12)}</code></p>
+      <p className="text-soft">{t('Candidate', '候補')} <code className="text-ink">{shortCommit(request.target.candidateSHA)}</code></p>
       {request.target.artifacts.map(a => request.state === 'pending' && current?.result.status === 'Pass'
         ? <ArtifactPreview key={a.path + a.sha256} api={path} request={request.id} manifest={request.target.manifestSHA256} artifact={a} t={t} />
         : <p key={a.path} className="break-words">{a.path}</p>)}
@@ -218,7 +218,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
         <dt>{t('Allowed decisions', '判断権限')}</dt>
         <dd className="rdad-meta">{allowed.map(action => <span key={action}>{actionName(action, t)}</span>)}</dd>
       </div></dl>}
-      <TargetView target={request.target} t={t} />
+      {(!path || !current) && <TargetView target={request.target} showArtifacts={!path} t={t} />}
       <div data-testid="rdad-current-verification" data-manifest-sha256={current?.result.manifest_sha256} className="mt-3 grid gap-2">
         <h4 className="text-sm font-semibold">{t('Verification result', '検証結果')}</h4>
         {current ? <CheckDetails check={current} t={t} /> : <p role="alert" className="text-sm text-amber-os">
@@ -259,6 +259,12 @@ function checksFor(attempts: Attempt[]): Check[] {
 function CheckDetails({ check, t }: { check: Check; t: T }) {
   const { attempt, recheck, result } = check
   const manifest = result.manifest
+  const files = new Map<string, Condition[]>((manifest.outputs ?? []).map(output => [output.path, []]))
+  for (const condition of manifest.conditions ?? []) {
+    const checks = files.get(condition.path) ?? []
+    checks.push(condition)
+    files.set(condition.path, checks)
+  }
   return <div className="grid gap-2 rounded-os border border-line p-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
       <p className="font-medium">{recheck ? t('Reverification', '再検証') + ' #' + recheck : t('Initial verification', '初回検証')} <span className="text-soft">({t('Attempt', '試行')} #{attempt.number})</span></p>
@@ -266,24 +272,23 @@ function CheckDetails({ check, t }: { check: Check; t: T }) {
     </div>
     <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
       <Item name={t('Attempt ID', '試行 ID')}>{attempt.id}</Item>
-      <Item name={t('Candidate commit', '候補 commit')}><code>{manifest.commit}</code></Item>
+      <Item name={t('Candidate commit', '候補 commit')}><code>{shortCommit(manifest.commit)}</code></Item>
       <Item name={t('Contract version', '契約版')}>{manifest.contract_version}</Item>
       <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{manifest.actual_os} / {manifest.arch}</Item>
       <Item name={t('Target OS', '対象 OS')}>{manifest.target_os}</Item>
       <Item name={t('Verified at', '検証日時')}>{when(manifest.observed_at)}</Item>
     </dl>
     {result.reason && <p className="break-words text-sm">{result.reason}</p>}
-    {!!manifest.outputs?.length && <dl data-testid="rdad-verified-outputs" className="grid min-w-0 gap-2 rounded-os bg-void p-2">
-      <dt className="text-xs text-soft">{t('Verified build outputs', '検証済みビルド成果物')}</dt>
-      {manifest.outputs.map(output => <dd key={output.path} className="[overflow-wrap:anywhere] text-sm">{output.path}</dd>)}
-    </dl>}
-    {(manifest.conditions ?? []).map(c => <div key={c.id} className="grid min-w-0 gap-2 rounded-os bg-void p-2">
-      <div className="grid min-w-0 gap-1 text-sm">
-        <p className="rdad-meta justify-between"><span>{c.id}</span><strong>{c.status}</strong></p>
-        <code className="[overflow-wrap:anywhere] text-soft">{c.path}</code>
-      </div>
-      {c.reason && <p className="break-words text-xs text-soft">{c.reason}</p>}
-    </div>)}
+    {files.size > 0 && <section data-testid="rdad-verified-outputs" className="grid min-w-0 gap-2">
+      <h5 className="text-xs text-soft">{t('Verification by file', '成果物別の検証')}</h5>
+      <ul className="grid min-w-0 gap-2">{[...files].map(([file, checks]) => <li key={file} className="grid min-w-0 gap-1 rounded-os bg-void p-2">
+        <code className="[overflow-wrap:anywhere] text-sm">{file}</code>
+        {checks.length > 0 && <dl className="grid gap-1">{checks.map(c => <div key={c.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 text-sm">
+          <dt className="[overflow-wrap:anywhere]">{c.id}</dt><dd className="font-semibold">{c.status}</dd>
+          {c.reason && <dd className="col-span-2 break-words text-xs text-soft">{c.reason}</dd>}
+        </div>)}</dl>}
+      </li>)}</ul>
+    </section>}
   </div>
 }
 
@@ -370,7 +375,7 @@ function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) 
           {observation ? <>
             <dl className="grid min-w-0 gap-2">
               <Item name={t('Result', '検証結果')}>{observation.status}</Item>
-              <Item name="Commit"><code>{observation.commit}</code></Item>
+              <Item name="Commit"><code>{shortCommit(observation.commit)}</code></Item>
               <Item name={t('Browser', 'ブラウザ')}>{observation.browser} {observation.browserVersion}</Item>
               <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{observation.os} / {observation.arch}</Item>
               <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image.split('@sha256:')[0]}</code></Item>

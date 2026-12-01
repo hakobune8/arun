@@ -24,8 +24,11 @@ export async function checkRemoteProjects(browser, origin, width) {
   const expires = '2099-01-01T00:00:00Z'
   const target = {candidateSHA:'a'.repeat(40), contractVersion:'v1', contractSHA256:'b'.repeat(64), manifestSHA256:'c'.repeat(64), artifacts:[]}
   const gate = {id:'review', wp:'WP-01', owner:'owner', state:'pending', allowedDecisions:['approve'], expires, target}
+  const verifiedFile = 'review/notification-settings.txt'
   const verification = {status:'Pass', manifest_sha256:target.manifestSHA256, manifest:{commit:target.candidateSHA,
-    contract_sha256:target.contractSHA256, contract_version:target.contractVersion, observed_at:'2026-11-30T10:00:00Z', conditions:[]}}
+    contract_sha256:target.contractSHA256, contract_version:target.contractVersion, observed_at:'2026-11-30T10:00:00Z',
+      outputs:[{path:verifiedFile,sha256:'d'.repeat(64)}],
+      conditions:[{id:'notifications',path:verifiedFile,status:'Pass'}, {id:'settings',path:verifiedFile,status:'Pass'}]}}
   function ticket(p, number, title, body) {
     return {id: p.repositoryId * 10 + number, repositoryId:p.repositoryId, number, url:'https://github.com/' + p.fullName + '/issues/' + number,
       title, body, updatedAt:'2026-11-30T10:00:00Z', snapshotSHA256:'a'.repeat(64)}
@@ -36,7 +39,8 @@ export async function checkRemoteProjects(browser, origin, width) {
     const method = route.request().method()
     if (path === '/api/auth/session') return route.fulfill({json:{authenticated:true,rdadProjectsEnabled:true,user:{login:'owner'}}})
     if (path === '/api/rdad/projects') return route.fulfill({json:{candidates:[],projects:[{id:'legacy',name:projectName,owner:'owner',phase:'Beta',
-      status:'decision_required',decisions:[{wp:gate.wp,requestId:gate.id,expires}],completed:0,total:1,canStart:false}]}})
+      status:'decision_required',decisions:[{wp:gate.wp,requestId:gate.id,expires}],completed:1,total:3,currentWP:'WP-01',canStart:false,
+      work:[{id:'WP-00',status:'complete'},{id:'WP-01',status:'decision_required'},{id:'WP-02',status:'pending'}]}]}})
     if (method === 'GET' && path === '/api/rdad/projects/legacy/overview') return route.fulfill({json:{
       actor:'owner', owner:'owner', role:'owner', planVersion:'v1', expires, operations:['view','decide'], budget:{},
       gates:[{wp:gate.wp, judge:gate.owner, trigger:'awaiting_decision', requestId:gate.id, expires}]}})
@@ -142,6 +146,10 @@ export async function checkRemoteProjects(browser, origin, width) {
     await page.goto(origin)
     await page.getByRole('heading',{level:1,name:'プロジェクト一覧',exact:true}).waitFor()
     await localCard.getByRole('link',{name:projectName,exact:true}).waitFor()
+    const steps = localCard.getByRole('region',{name:'工程の進捗'})
+    assert.deepEqual(await steps.getByRole('listitem').allTextContents(), ['WP-00完了','WP-01判断待ち','WP-02着手待ち'])
+    assert.equal(await steps.locator('[aria-current="step"]').textContent(),'WP-01判断待ち')
+    assert.equal(await steps.getByText('完了 1 / 3',{exact:true}).isVisible(),true)
     const firstDecision = localCard.getByTestId('project-decision')
     await firstDecision.focus()
     showRepositories()
@@ -250,6 +258,12 @@ export async function checkRemoteProjects(browser, origin, width) {
     await page.getByTestId('rdad-request').getByText(projectName,{exact:true}).waitFor()
     await page.getByTestId('rdad-request').getByText('WP-01',{exact:true}).waitFor()
     await page.getByTestId('rdad-request').getByText('検証の詳細',{exact:true}).click()
+    const verificationPanel = page.getByTestId('rdad-current-verification')
+    const verifiedFiles = verificationPanel.getByTestId('rdad-verified-outputs')
+    assert.equal(await verifiedFiles.getByText(verifiedFile,{exact:true}).count(),1)
+    assert.equal(await verifiedFiles.getByText('Pass',{exact:true}).count(),2)
+    assert.equal(await verificationPanel.getByText(target.candidateSHA.slice(0,7),{exact:true}).count(),1)
+    assert.equal(await verificationPanel.getByText(target.candidateSHA,{exact:true}).count(),0)
     assert.doesNotMatch(await page.getByTestId('rdad-request').innerText(),/SHA-256|[a-f0-9]{64}/i)
     assert.ok(await page.getByTestId('rdad-request').getByRole('button',{name:'承認',exact:true}).isEnabled())
     assert.equal(new URL(page.url()).hash,'#projects/legacy?request=review')

@@ -33,6 +33,11 @@ type projectRevisionLink struct {
 	RequestID      string `json:"requestId,omitempty"`
 }
 
+type projectWork struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
 type projectProgress struct {
 	PlanRevision  *rdad.PlanRevision    `json:"planRevision,omitempty"`
 	PlanApprovals []projectPlanApproval `json:"planApprovals,omitempty"`
@@ -47,6 +52,7 @@ type projectProgress struct {
 	NextActor          string                `json:"nextActor"`
 	Total              int                   `json:"total"`
 	Completed          int                   `json:"completed"`
+	Work               []projectWork         `json:"work,omitempty"`
 	Decisions          []projectDecision     `json:"decisions"`
 	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
 	PreparedPlans      []string              `json:"preparedPlans,omitempty"`
@@ -108,6 +114,11 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			case errors.Is(err, rdad.ErrNotStarted):
 				row.Status = "not_started"
 				row.NextActor = cfg.Plan.Owner
+				for _, wp := range cfg.Plan.Packages {
+					if cfg.Plan.CanViewWP(user.Login, wp.ID) {
+						row.Work = append(row.Work, projectWork{ID: wp.ID, Status: "not_started"})
+					}
+				}
 				_, mapped, mapErr := s.legacyMapping(p.ID)
 				row.RemoteHistoryOnly = mapped
 				row.CanStart = mapErr == nil && !mapped && strings.EqualFold(user.Login, cfg.Plan.Owner) && !cfg.Plan.Revoked && time.Now().Before(cfg.Plan.Expires)
@@ -161,6 +172,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		case "accepted", "verified":
 			if w.State == "accepted" || !rdad.HumanGateRequired(p, wp.ID) {
 				row.Completed++
+				row.Work = append(row.Work, projectWork{ID: wp.ID, Status: "complete"})
 				continue
 			}
 		case "awaiting_acceptance":
@@ -241,6 +253,11 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
+		workStatus := status
+		if w.State == "pending" && status == "in_progress" {
+			workStatus = "pending"
+		}
+		row.Work = append(row.Work, projectWork{ID: wp.ID, Status: workStatus})
 		if rank > priority {
 			row.PlanRevision = rev
 			priority = rank

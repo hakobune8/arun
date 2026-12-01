@@ -379,7 +379,8 @@ async function reviewReturnedProposal(owner, reviewer, proposed) {
   assert.match(await form.innerText(), /uninstalled/)
   assert.match(await form.innerText(), /recovery-worker/)
   await form.locator('summary').click()
-  await form.getByText(data.proposalDigest, { exact: true }).waitFor()
+  await form.getByText(request.id, { exact: true }).waitFor()
+  assert.ok(!(await form.innerText()).includes(data.proposalDigest))
   assert.equal(await detail.getAttribute('data-project-id'), 'c')
   assert.equal(await detail.getByTestId('rdad-approve').count(), 0)
   await checkLayout(page)
@@ -561,15 +562,18 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   }
   await panel.getByTestId('execution-plan-details').click()
   const conditions = await panel.innerText()
-  const budget = [plan.reserve, plan.remaining, plan.budget].join(' / ')
-  for (const value of [plan.environmentId, plan.worker, plan.fromEngine, plan.toEngine, plan.contract.target_os,
-    budget, plan.oldPlanSHA256, plan.newPlanSHA256, plan.revisionDigest, ...plan.files]) {
+  for (const [label, amount] of [['必要な予約額', plan.reserve], ['残予算', plan.remaining], ['総予算', plan.budget]]) {
+    assert.equal(await panel.getByText(label, { exact: true }).locator('..').locator('dd').innerText(), String(amount))
+  }
+  for (const value of [plan.environmentId, plan.worker, plan.fromEngine, plan.toEngine, plan.contract.target_os, ...plan.files]) {
     assert.ok(conditions.includes(value), 'Missing execution condition: ' + value)
   }
   for (const condition of plan.contract.conditions) {
-    for (const value of [condition.id, condition.path, condition.sha256]) {
-      assert.ok(conditions.includes(value), 'Missing signed verification condition: ' + value)
-    }
+    assert.ok(conditions.includes(condition.id) && conditions.includes(condition.path))
+    assert.ok(!conditions.includes(condition.sha256))
+  }
+  for (const digest of [plan.oldPlanSHA256, plan.newPlanSHA256, plan.revisionDigest]) {
+    assert.ok(!conditions.includes(digest))
   }
   assert.ok(await panel.locator('time').evaluateAll((times, expires) => times.some(t => t.dateTime === expires), plan.expires))
   await checkLayout(page)
@@ -706,7 +710,7 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   await owner.page.getByTestId('execution-plan-record').click()
   const history = owner.page.getByTestId('execution-plan')
   await history.getByTestId('execution-plan-identifiers').click()
-  assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA)
+  assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA.slice(0, 7))
   assert.ok(!(await history.innerText()).includes(gate.target.manifestSHA256))
   assert.equal(await history.getByTestId('execution-plan-status').innerText(), '成果物は受入済み')
   assert.match(await history.getByTestId('execution-result-decision').innerText(), new RegExp(decided.requests[gate.id].decision.actor))

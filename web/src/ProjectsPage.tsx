@@ -10,6 +10,7 @@ import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
+type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'decision_required' | 'stopped' | 'complete'
 type ProjectChoice = { id: string; name: string }
 type DecisionLink = { wp: string; requestId: string; expires: string }
 type Project = ProjectChoice & RecoveryFields & {
@@ -23,6 +24,7 @@ type Project = ProjectChoice & RecoveryFields & {
   status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
   completed: number
   total: number
+  work?: { id: string; status: WorkStatus }[]
   currentWP?: string
   reason?: string
   nextActor?: string
@@ -135,6 +137,36 @@ function Registration({ candidates, onRegistered, t }: { candidates: ProjectChoi
   </form>
 }
 
+function ProjectProgress({ project, t }: { project: Project; t: T }) {
+  const progress = t('Completed', '完了') + ' ' + project.completed + ' / ' + project.total
+  if (project.remoteHistoryOnly || project.status === 'unavailable') return null
+  if (!project.work?.length) return project.status !== 'not_started' && <p className="rdad-meta text-sm text-soft">
+    <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{progress}</span>
+    {project.currentWP && <span>{project.currentWP}</span>}
+  </p>
+  const labels: Record<WorkStatus, string> = {
+    not_started: t('Not started', '未着手'),
+    pending: t('Queued', '着手待ち'),
+    in_progress: t('In progress', '進行中'),
+    decision_required: t('Awaiting a decision', '判断待ち'),
+    stopped: t('Stopped', '停止'),
+    complete: t('Complete', '完了'),
+  }
+  return <section aria-label={t('Work package progress', '工程の進捗')} className="grid min-w-0 gap-2">
+    <p className="rdad-meta justify-between text-xs text-soft"><span>{project.phase}</span>
+      <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{progress}</span></p>
+    <ol role="list" className="flex flex-wrap gap-1.5">{project.work.map(work => {
+      const current = work.id === project.currentWP
+      return <li key={work.id} aria-current={current ? 'step' : undefined}
+        className={'rdad-meta min-w-0 gap-x-1.5 rounded-os border px-2 py-1 text-xs ' +
+          (current ? 'border-cyan-os/70 bg-panel-2 text-ink' : 'border-line text-soft')}>
+        <span className={current ? 'font-semibold' : undefined}>{work.id}</span>
+        <span className={work.status === 'complete' ? 'text-green-os' : undefined}>{labels[work.status]}</span>
+      </li>
+    })}</ol>
+  </section>
+}
+
 function ProjectCard({ project, source, login, onRefresh, t }: {
   project: Project; source?: RemoteProject; login: string; onRefresh: (message: string) => void; t: T
 }) {
@@ -166,10 +198,7 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     </header>
     <div className="grid min-w-0 content-start gap-2">
       {source && <RepositoryStatus project={source} canRead t={t} />}
-      {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="rdad-meta text-sm text-soft">
-        <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
-        {project.currentWP && <span>{project.currentWP}</span>}
-      </p>}
+      <ProjectProgress project={project} t={t} />
       {next && <p className="text-sm">{next}</p>}
       {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
       {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}

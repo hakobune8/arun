@@ -30,3 +30,7 @@ export function explain(err: unknown, t: T): string {
   }
   return t('The server response could not be confirmed.', 'サーバーの応答を確認できませんでした。')
 }
+
+export function shortCommit(commit: string) {
+  return commit.slice(0, 7)
+}
