@@ -62,6 +62,9 @@ func (p *Plan) MatchesDigest(digest string) bool {
 	return err == nil && hash == digest
 }
 
+// Validate checks whether this plan has the inputs needed to open a controller.
+func (p *Plan) Validate() error { return validatePlan(p) }
+
 func validatePlan(p *Plan) error {
 	if !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Phase) ||
 		!identifier.MatchString(p.Version) || p.Owner == "" || p.Expires.IsZero() || p.Budget < 0 ||

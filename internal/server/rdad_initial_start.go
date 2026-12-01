@@ -88,7 +88,7 @@ func (cat *projectCatalog) validateInitialPlanning() error {
 func initialConfigAuthorized(g *initialPlanningGrant, cfg *rdadConfig, actualDigest, expected string, now time.Time) bool {
 	policy := g.Start
 	if policy == nil || actualDigest != expected || cfg.StartKey != "" || cfg.CodexDirectory != "" ||
-		cfg.ExecutionEnvironment != policy.Environment || cfg.Plan.Revoked || !now.Before(cfg.Plan.Expires) || !strings.EqualFold(cfg.Plan.Owner, g.Owner.Login) ||
+		cfg.ExecutionEnvironment != policy.Environment || cfg.Plan.Revoked || cfg.Plan.Validate() != nil || !now.Before(cfg.Plan.Expires) || !strings.EqualFold(cfg.Plan.Owner, g.Owner.Login) ||
 		cfg.Plan.Budget < 1 || cfg.Plan.Budget > policy.MaxBudget || !slices.Contains(cfg.Plan.Operations, "build") {
 		return false
 	}

@@ -193,7 +193,6 @@ func (s *Server) Start() error {
 			defer s.recoveryWorkers.Done()
 			s.runInitialPlanning(s.rdadContext)
 		}()
-
 	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {
 			return fmt.Errorf("open RDAD phase: %w", err)
