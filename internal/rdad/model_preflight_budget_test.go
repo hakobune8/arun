@@ -44,7 +44,7 @@ func TestFinalValidationBudgetAndKeyDay(t *testing.T) {
 	}
 	amendmentSHA := writeEvidence("model-preflight-budget-", amendment)
 	fourth := *third
-	fourth.Builder = &modelProposalBinding{WebAssets: true, ProjectID: "test-project"}
+	fourth.Builder = &modelProposalBinding{WebAssets: true, PlanOwner: "test-user", ProjectID: "test-project"}
 	fourth.WorkPackage, fourth.ContractSHA256, fourth.Expires = builderWP, contract, expires
 	fourth.InputTokenCap, fourth.OutputTokenCap, fourth.TimeoutSeconds = 12000, 15000, 300
 	fourth.Pricing.MaxCostMicros = &newLimit
@@ -66,6 +66,10 @@ func TestFinalValidationBudgetAndKeyDay(t *testing.T) {
 	s.Grant.Builder = &revised
 	if err := s.validateBudget(dir, history, 5); err == nil {
 		t.Fatal("permitted a fifth call on another project")
+	}
+	revised.ProjectID, revised.PlanOwner = fourth.Builder.ProjectID, "other-user"
+	if err := s.validateBudget(dir, history, 5); err == nil {
+		t.Fatal("permitted a fifth call under another phase owner")
 	}
 
 	start := time.Now().UTC().Truncate(24 * time.Hour).Add(-24 * time.Hour)

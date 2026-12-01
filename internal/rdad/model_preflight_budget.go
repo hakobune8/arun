@@ -75,12 +75,16 @@ func (s *probeSuccession) validateBudget(directory string, history probeHistory,
 	g := &s.Grant
 	parent := history.latest()
 	if s.BudgetApprovalSHA256 == "" {
+		if g.Builder != nil && g.Builder.PlanOwner != "" {
+			return errors.New("a mapped phase owner requires the approved validation amendment")
+		}
 		if slot == maxProbeApprovals || *g.Pricing.MaxCostMicros > *parent.grant.Pricing.MaxCostMicros {
 			return errors.New("budget increase or fifth call requires the approved validation amendment")
 		}
 		return nil
 	}
-	if slot < 4 || g.Builder == nil || !g.Builder.WebAssets || !sha256Text.MatchString(s.BudgetApprovalSHA256) {
+	if slot < 4 || g.Builder == nil || !g.Builder.WebAssets || !identifier.MatchString(g.Builder.PlanOwner) ||
+		!sha256Text.MatchString(s.BudgetApprovalSHA256) {
 		return errors.New("budget amendment covers only the Final Web model proposal")
 	}
 	a, err := loadProbeBudget(directory, s.BudgetApprovalSHA256, &history[2])

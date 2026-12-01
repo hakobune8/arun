@@ -104,6 +104,8 @@ Pilot では全10件の応答の利用量からモデル費を 0.10836140 USD �
 
 Rancher Desktop 用の `arun model-proposal --directory <台帳ディレクトリ> --execution <実行ID>` は、同じ予算台帳から承認済みの1実行を予約し、許可モデルの応答を Native の変更案にします。`--inspect` は台帳、入力、対象 WP と予約可能額を確認します。送信には所管者と運用者の対象別承認が必要です。
 
+2026-12-01 の Final 検証枠は `model-preflight-budget-<SHA256>.evidence` に固定します。第4実行と必要時の第5実行は `budgetApprovalSHA256` で同じ承認を参照します。第4実行は、上流キー別の日次利用量・日次コストを照合して精算した第3試行を継承します。この追補の `builder.planOwner` に、Web で本人確認済みの所管者のログイン名を指定できます。元の予算承認者・運用者の記録も保持します。承認された試験に関する期限・上限は Final IP を参照してください。[Final IP §3](arun-2.0-final-ip.md)
+
 | 保護する入力 | 照合する内容 |
 | --- | --- |
 | 次の承認ファイル | 既存の successor または連続する revision に、`workPackage: "WP-03"` と新しい実行 ID を指定します。`protocol: "responses"`、`maxReservationMicros`、同じ HTTPS ホスト・ポートを指定します。`auditSHA256` は直前の精算済みの独立した請求根拠です。過去の予約と承認は同じ台帳に引き継ぎます。 |

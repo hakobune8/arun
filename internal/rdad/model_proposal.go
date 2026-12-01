@@ -26,6 +26,7 @@ const webStaticDir = "internal/server/static/"
 // execution. The budget goal and the RDAD plan can have different identifiers.
 type modelProposalBinding struct {
 	PhaseGrant    string `json:"phaseGrant"`
+	PlanOwner     string `json:"planOwner,omitempty"`
 	PlanSHA256    string `json:"planSHA256"`
 	IssueSHA256   string `json:"issueSHA256"`
 	ContextSHA256 string `json:"contextSHA256"`
@@ -100,7 +101,7 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 		return nil, err
 	}
 	if plan.Revoked || !time.Now().Before(plan.Expires) ||
-		plan.Owner != g.Owner || !plan.MatchesDigest(b.PlanSHA256) || !slices.Contains(plan.Operations, "build") {
+		plan.Owner != cmp.Or(b.PlanOwner, g.Owner) || !plan.MatchesDigest(b.PlanSHA256) || !slices.Contains(plan.Operations, "build") {
 		return nil, errors.New("model proposal plan has changed or is no longer authorized")
 	}
 	index := slices.IndexFunc(plan.Packages, func(wp Package) bool { return wp.ID == b.WP })
