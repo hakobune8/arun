@@ -890,8 +890,11 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			break
 		}
 	}
-	if rfc != nil && call != nil {
-		rfc.outcome.Reserved = true
+	if rfc != nil {
+		rfc.outcome.Reserved = call != nil
+		if err := rfc.checkClaim(call); err != nil {
+			return empty, err
+		}
 	}
 	if rfc != nil && !rfc.accounting && len(ledger.Calls) != 0 && ledger.Calls[0].RFCSourceSHA256 != rfc.input.SourceSHA256 {
 		return empty, errors.New("RFC budget already belongs to a different source issue snapshot")
@@ -1056,6 +1059,9 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		}
 		if rfc != nil {
 			rfc.outcome.Reserved = true
+			if err := protectedfs.ClaimDirectory(rfc.claim); err != nil {
+				return result, err
+			}
 		}
 		observation, answer := g.observe(ctx, gateway, execution, digest, prompt)
 		call.Observation = observation

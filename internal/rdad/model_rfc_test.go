@@ -106,6 +106,11 @@ func TestModelRFCUnknownResponseIsNeverReplayed(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := rfcGatewayFixture(t, srv)
+	ledgerFile := filepath.Join(f.dir, "model-preflight-ledger.json")
+	before, err := os.ReadFile(ledgerFile)
+	if err != nil {
+		t.Fatal(err)
+	}
 	input := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "確認"}
 	execution := "rfc-" + strings.Repeat("a", 64) + "-1"
 	for range 2 {
@@ -113,5 +118,12 @@ func TestModelRFCUnknownResponseIsNeverReplayed(t *testing.T) {
 		if !errors.Is(err, errAwaitingBilling) || !outcome.Reserved || outcome.Determinate || sends.Load() != 1 {
 			t.Fatalf("unexpected result for lost response or replay: %+v %v", outcome, err)
 		}
+	}
+	if err := os.WriteFile(ledgerFile, before, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, err := modelGatewayRFC(context.Background(), f.dir, execution, input, func() error { return nil }, f.roots)
+	if err == nil || !outcome.Reserved || sends.Load() != 1 {
+		t.Fatalf("a rolled-back ledger admitted a second dispatch: %+v %v", outcome, err)
 	}
 }

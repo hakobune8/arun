@@ -10,11 +10,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 const MaxRFCDraftBytes = 16 << 10
@@ -70,6 +73,7 @@ type RFCModelOutcome struct {
 type rfcModelJob struct {
 	input      RFCModelInput
 	draftFile  string
+	claim      string
 	authorize  func() error
 	accounting bool
 	outcome    RFCModelOutcome
@@ -84,6 +88,21 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 		g.Owner != j.input.Owner || !sha256Text.MatchString(j.input.SourceSHA256) ||
 		(b.SourceSHA256 != "" && b.SourceSHA256 != j.input.SourceSHA256) {
 		return errors.New("RFC model grant does not match the approved owner, project generation or source")
+	}
+	return nil
+}
+
+func (j *rfcModelJob) checkClaim(call *probeCall) error {
+	info, err := os.Lstat(j.claim)
+	if errors.Is(err, os.ErrNotExist) {
+		if call != nil && call.Observation != nil {
+			return errors.New("saved RFC model observation lacks its dispatch claim")
+		}
+		return nil
+	}
+	j.outcome.Reserved = true
+	if err != nil || !info.IsDir() || !protectedfs.Private(j.claim, info) || call == nil {
+		return errors.New("RFC dispatch claim cannot be reconciled with its budget ledger")
 	}
 	return nil
 }
@@ -159,7 +178,8 @@ func InspectModelGatewayRFC(ctx context.Context, directory, execution string, in
 }
 
 func runRFCModel(ctx context.Context, directory, execution string, input RFCModelInput, authorize func() error, roots *x509.CertPool, inspect bool) (RFCModelOutcome, error) {
-	job := rfcModelJob{input: input, authorize: authorize, draftFile: filepath.Join(directory, "model-rfc-"+execution+".json")}
+	base := filepath.Join(directory, "model-rfc-"+execution)
+	job := rfcModelJob{input: input, authorize: authorize, draftFile: base + ".json", claim: base + ".claim"}
 	result, err := runGateway(ctx, directory, execution, "", roots, inspect, false, &job)
 	job.outcome.Status = result.Status
 	return job.outcome, err
@@ -168,6 +188,6 @@ func runRFCModel(ctx context.Context, directory, execution string, input RFCMode
 // ModelGatewayRFCAccounting reads or reconciles an existing RFC reservation.
 // It cannot admit a new model call and never returns draft content.
 func ModelGatewayRFCAccounting(ctx context.Context, directory, execution, billingFile string) (PreflightResult, error) {
-	job := rfcModelJob{accounting: true}
+	job := rfcModelJob{accounting: true, claim: filepath.Join(directory, "model-rfc-"+execution+".claim")}
 	return runGateway(ctx, directory, execution, billingFile, nil, billingFile == "", false, &job)
 }
