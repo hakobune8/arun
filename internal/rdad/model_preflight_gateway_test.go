@@ -103,7 +103,7 @@ func TestModelGatewayUsesPinnedResponsesRequest(t *testing.T) {
 	g := modelGateway{Provider: "stapis-k3s", Endpoint: srv.URL + "/v1/responses", KeyFile: key, roots: roots}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	res, err := g.send(ctx, "provider/pinned", "once", policy, 32)
+	res, err := g.send(ctx, "provider/pinned", "once", policy, 32, probePrompt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,25 +206,25 @@ func TestModelGatewayUsesOneAuthenticatedTLSRequest(t *testing.T) {
 	g := modelGateway{Provider: "stapis-k3s", Endpoint: srv.URL + "/v1/chat/completions", KeyFile: key, roots: roots}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	resp, err := g.send(ctx, "chosen", "run-1", policy, 4)
+	resp, err := g.send(ctx, "chosen", "run-1", policy, 4, probePrompt)
 	if err != nil || resp.StatusCode != http.StatusOK || resp.Request != nil {
 		t.Fatalf("TLS response: %v", err)
 	}
 	resp.Body.Close()
-	if _, err = g.send(ctx, "chosen", "run-1", policy, 4); err == nil || strings.Contains(err.Error(), "secret-body") {
+	if _, err = g.send(ctx, "chosen", "run-1", policy, 4, probePrompt); err == nil || strings.Contains(err.Error(), "secret-body") {
 		t.Fatalf("unexpected redirect result: %v", err)
 	}
 	g.roots = x509.NewCertPool()
-	if _, err = g.send(ctx, "chosen", "run-1", policy, 4); err == nil || strings.Contains(err.Error(), key) {
+	if _, err = g.send(ctx, "chosen", "run-1", policy, 4, probePrompt); err == nil || strings.Contains(err.Error(), key) {
 		t.Fatalf("untrusted TLS result: %v", err)
 	}
-	if _, err = g.send(context.Background(), "chosen", "run-1", policy, 4); err == nil {
+	if _, err = g.send(context.Background(), "chosen", "run-1", policy, 4, probePrompt); err == nil {
 		t.Fatal("unbounded probe accepted")
 	}
 	if err := os.WriteFile(key, []byte("invalid\r\nsecret"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = g.send(ctx, "chosen", "run-1", policy, 4); err == nil || strings.Contains(err.Error(), "secret") {
+	if _, err = g.send(ctx, "chosen", "run-1", policy, 4, probePrompt); err == nil || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("invalid key result: %v", err)
 	}
 	if calls.Load() != 2 || leaked.Load() != 0 {

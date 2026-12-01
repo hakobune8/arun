@@ -77,4 +77,26 @@ The loopback mode uses no cluster or production model credential.`,
 	cmd.Flags().BoolVar(&gateway, "approved-gateway", false, "Use the separately approved WP-01 Rancher Desktop gateway grant")
 	cmd.Flags().StringVar(&billing, "billing-record", "", "Private independently sourced billing record filename in the gateway grant directory")
 	rootCmd.AddCommand(cmd)
+
+	var builderDir, builderExecution, builderBilling string
+	var builderInspect bool
+	builder := &cobra.Command{
+		Use:   "model-proposal",
+		Short: "Prepare a Native edit proposal under an approved model execution",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			result, err := rdad.ModelGatewayProposal(cmd.Context(), builderDir, builderExecution, builderBilling, builderInspect)
+			if result.Status != "" {
+				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
+					return writeErr
+				}
+			}
+			return err
+		},
+	}
+	builder.Flags().StringVar(&builderDir, "directory", "", "Absolute path to the existing private model goal ledger")
+	builder.Flags().StringVar(&builderExecution, "execution", "", "Execution ID named by the Builder approval")
+	builder.Flags().StringVar(&builderBilling, "billing-record", "", "Private independently sourced billing record filename")
+	builder.Flags().BoolVar(&builderInspect, "inspect", false, "Check the approval and budget without a model call or proposal publication")
+	rootCmd.AddCommand(builder)
 }

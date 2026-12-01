@@ -492,7 +492,7 @@ func (c *Controller) recoveryReadiness(ctx context.Context, st *State, w *Work, 
 		if a := latest(w); a != nil {
 			base = a.CandidateSHA
 		}
-		if _, err := c.proposed(spec, ri, base); err != nil {
+		if _, err := c.proposed(st, spec, ri, base); err != nil {
 			return "An approved-path Builder proposal is required"
 		}
 	}

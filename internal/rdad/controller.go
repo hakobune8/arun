@@ -558,7 +558,7 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			proposal := ""
 			if why == "" && len(selected.Attempts[ri].ProposalPaths) > 0 {
 				probed[w.ID] = true
-				digest, err := c.proposed(selected, ri, base)
+				digest, err := c.proposed(st, selected, ri, base)
 				if errors.Is(err, ErrProposalPending) {
 					if w.State != "awaiting_proposal" {
 						w.State = "awaiting_proposal"

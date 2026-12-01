@@ -2,6 +2,7 @@ package rdad
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
+	"github.com/hakobune8/arun/internal/rdad/verify"
 )
 
 // ProposalStore receives bounded edits from the Builder and keeps immutable
@@ -24,13 +26,14 @@ type ProposalStore struct{ Inbox, Directory string }
 var ErrProposalPending = errors.New("waiting for Builder proposal")
 
 type Proposal struct {
-	Goal        string        `json:"goal"`
-	Phase       string        `json:"phase"`
-	PlanVersion string        `json:"planVersion"`
-	WP          string        `json:"wp"`
-	Revision    int           `json:"revision"`
-	BaseSHA     string        `json:"baseSHA"`
-	Edits       []native.Edit `json:"edits"`
+	Goal        string               `json:"goal"`
+	Phase       string               `json:"phase"`
+	PlanVersion string               `json:"planVersion"`
+	WP          string               `json:"wp"`
+	Revision    int                  `json:"revision"`
+	BaseSHA     string               `json:"baseSHA"`
+	Edits       []native.Edit        `json:"edits"`
+	Model       *proposalModelRecord `json:"model,omitempty"`
 }
 
 func validateRevision(base string, rev Revision) error {
@@ -64,7 +67,7 @@ func validateRevision(base string, rev Revision) error {
 	return nil
 }
 
-func (c *Controller) proposed(wp *Package, index int, base string) (string, error) {
+func (c *Controller) proposed(st *State, wp *Package, index int, base string) (string, error) {
 	rev := wp.Attempts[index]
 	if len(rev.ProposalPaths) == 0 {
 		return "", nil
@@ -89,13 +92,36 @@ func (c *Controller) proposed(wp *Package, index int, base string) (string, erro
 	if p.Goal != c.plan.Goal || p.Phase != c.plan.Phase || p.PlanVersion != c.plan.Version || p.WP != wp.ID || p.Revision != index+1 || p.BaseSHA != base {
 		return "", errors.New("proposal belongs to a different work item or base")
 	}
-	if err := native.ValidateInput(base, p.Edits); err != nil {
+	if p.Model != nil {
+		contract, err := verify.ContractDigest(currentContract(wp, st.Work[wp.ID]))
+		if err != nil || !p.Model.matches(st.ProjectID, cmp.Or(st.ActivePlanSHA256, st.PlanSHA256), contract) {
+			return "", errors.New("proposal model receipt does not match the current plan and verification contract")
+		}
+	}
+	if err := validateProposalEdits(base, rev, p.Edits); err != nil {
 		return "", err
 	}
-	if rev.Meter == "files" && int64(len(p.Edits)) > rev.Units {
-		return "", errors.New("proposal exceeds the reserved file budget")
+	raw, err := json.Marshal(p)
+	if err != nil {
+		return "", err
 	}
-	for _, edit := range p.Edits {
+	sum := sha256.Sum256(raw)
+	id := hex.EncodeToString(sum[:])
+	dest := filepath.Join(c.Proposals.Directory, id+".json")
+	if err := publishProposal(dest, raw); err != nil {
+		return "", err
+	}
+	return id, nil
+}
+
+func validateProposalEdits(base string, rev Revision, edits []native.Edit) error {
+	if err := native.ValidateInput(base, edits); err != nil {
+		return err
+	}
+	if rev.Meter == "files" && int64(len(edits)) > rev.Units {
+		return errors.New("proposal exceeds the reserved file budget")
+	}
+	for _, edit := range edits {
 		allowed := false
 		for _, pattern := range rev.ProposalPaths {
 			ok, _ := path.Match(pattern, edit.Path)
@@ -105,27 +131,24 @@ func (c *Controller) proposed(wp *Package, index int, base string) (string, erro
 			}
 		}
 		if !allowed {
-			return "", errors.New("edit outside approved proposal paths")
+			return errors.New("edit outside approved proposal paths")
 		}
 	}
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256(raw)
-	id := hex.EncodeToString(sum[:])
-	dest := filepath.Join(c.Proposals.Directory, id+".json")
+	return nil
+}
+
+func publishProposal(dest string, raw []byte) error {
 	if b, err := readProposal(dest); err == nil {
 		if !bytes.Equal(b, raw) {
-			return "", errors.New("proposal receipt mismatch")
+			return errors.New("proposal receipt mismatch")
 		}
-		return id, protectedfs.SyncParent(dest)
+		return protectedfs.SyncParent(dest)
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return "", err
+		return err
 	}
-	tmp, err := os.CreateTemp(c.Proposals.Directory, ".proposal-")
+	tmp, err := os.CreateTemp(filepath.Dir(dest), ".proposal-")
 	if err != nil {
-		return "", err
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	if _, err = tmp.Write(raw); err == nil {
@@ -136,19 +159,19 @@ func (c *Controller) proposed(wp *Package, index int, base string) (string, erro
 		err = ce
 	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err := protectedfs.Publish(tmp.Name(), dest); err != nil {
 		if !errors.Is(err, os.ErrExist) {
-			return "", err
+			return err
 		}
 		previous, readErr := readProposal(dest)
 		if readErr != nil || !bytes.Equal(previous, raw) {
-			return "", errors.New("proposal receipt mismatch")
+			return errors.New("proposal receipt mismatch")
 		}
-		return id, protectedfs.SyncParent(dest)
+		return protectedfs.SyncParent(dest)
 	}
-	return id, nil
+	return nil
 }
 
 func (c *Controller) editsFor(wp *Package, a *Attempt) ([]native.Edit, error) {

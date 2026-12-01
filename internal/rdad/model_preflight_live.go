@@ -36,28 +36,31 @@ type gatewayControls struct {
 
 type gatewayGrant struct {
 	preflightPolicy
-	Directory          string          `json:"directory"`
-	WorkPackage        string          `json:"workPackage"`
-	Executions         []string        `json:"executions"`
-	Owner              string          `json:"owner"`
-	Operator           string          `json:"operator"`
-	ContractSHA256     string          `json:"contractSHA256"`
-	Provider           string          `json:"provider"`
-	KeyFile            string          `json:"keyFile"`
-	ResolvedModel      string          `json:"resolvedModel,omitempty"`
-	BillingCorrelation string          `json:"billingCorrelation"`
-	BillingSource      string          `json:"billingSource"`
-	Controls           gatewayControls `json:"controls"`
-	Pricing            probePricing    `json:"pricing"`
+	Directory          string                `json:"directory"`
+	WorkPackage        string                `json:"workPackage"`
+	Executions         []string              `json:"executions"`
+	Owner              string                `json:"owner"`
+	Operator           string                `json:"operator"`
+	ContractSHA256     string                `json:"contractSHA256"`
+	Provider           string                `json:"provider"`
+	KeyFile            string                `json:"keyFile"`
+	ResolvedModel      string                `json:"resolvedModel,omitempty"`
+	BillingCorrelation string                `json:"billingCorrelation"`
+	BillingSource      string                `json:"billingSource"`
+	Controls           gatewayControls       `json:"controls"`
+	Pricing            probePricing          `json:"pricing"`
+	Builder            *modelProposalBinding `json:"builder,omitempty"`
 }
 
 func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) error {
-	if g.Directory != dir || filepath.Clean(dir) != dir || g.WorkPackage != "WP-01" || g.Environment != "rancher-desktop" ||
+	purpose := (g.WorkPackage == "WP-01" && g.Builder == nil) ||
+		(g.WorkPackage == builderWP && g.Builder != nil && g.Builder.validate() == nil && gateway.responsesAPI())
+	if g.Directory != dir || filepath.Clean(dir) != dir || !purpose || g.Environment != "rancher-desktop" ||
 		!identifier.MatchString(g.Goal) || !gatewayModelName.MatchString(g.Model) || (g.ResolvedModel != "" && !gatewayModelName.MatchString(g.ResolvedModel)) ||
 		g.Expires.IsZero() || strings.TrimSpace(g.Owner) == "" || strings.TrimSpace(g.Operator) == "" || !sha256Text.MatchString(g.ContractSHA256) ||
 		(g.BillingCorrelation != "exclusive_credential" && g.BillingCorrelation != "execution_policy" && g.BillingCorrelation != "period_only") ||
 		strings.TrimSpace(g.BillingSource) == "" || len(g.Executions) > g.MaxCalls || !slices.Contains(g.Executions, execution) {
-		return errors.New("expected a named WP-01 Rancher Desktop grant for this directory, goal and execution")
+		return errors.New("expected a named Rancher Desktop grant for this purpose, directory, goal and execution")
 	}
 	seen := map[string]bool{}
 	for _, id := range g.Executions {
@@ -130,6 +133,7 @@ type gatewayObservation struct {
 	ElapsedMillis    int64          `json:"elapsedMillis"`
 	Determinate      bool           `json:"determinate"`
 	Usable           bool           `json:"usable"`
+	ProposalSHA256   string         `json:"proposalSHA256,omitempty"`
 }
 
 // A record is installed in the grant directory by its authenticated operator
@@ -249,34 +253,33 @@ func (b *gatewayBilling) extends(old *gatewayBilling) bool {
 	return reflect.DeepEqual(&prior, old)
 }
 
-func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execution, digest string) *gatewayObservation {
+func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execution, digest, prompt string) (*gatewayObservation, string) {
 	start := time.Now()
 	obs := new(gatewayObservation)
 	defer func() { obs.ElapsedMillis = max(1, (time.Since(start) + time.Millisecond - 1).Milliseconds()) }()
 	ctx, cancel := context.WithDeadline(ctx, minTime(start.Add(time.Duration(g.TimeoutSeconds)*time.Second), g.Expires))
 	defer cancel()
-	resp, err := gateway.send(ctx, g.Model, execution, digest, g.OutputTokenCap)
+	resp, err := gateway.send(ctx, g.Model, execution, digest, g.OutputTokenCap, prompt)
 	if err != nil {
-		return obs
+		return obs, ""
 	}
 	defer resp.Body.Close()
 	obs.HTTPStatus = resp.StatusCode
 
 	for name, want := range map[string]string{"X-ARUN-Execution-ID": execution, "X-ARUN-Policy-SHA256": digest} {
 		if values := resp.Header.Values(name); len(values) != 0 && (len(values) != 1 || values[0] != want) {
-			return obs
+			return obs, ""
 		}
 	}
 	if values := resp.Header.Values("X-LiteLLM-Call-ID"); len(values) == 1 && identifier.MatchString(values[0]) {
 		obs.GatewayCallID = values[0]
 	}
 	if gateway.responsesAPI() {
-		g.readResponsesObservation(resp.Body, obs)
-		return obs
+		return obs, g.readResponsesObservation(resp.Body, obs)
 	}
 	wire, err := readProbeResponse(resp.Body)
 	if err != nil {
-		return obs
+		return obs, ""
 	}
 	if identifier.MatchString(wire.ID) {
 		obs.CompletionID = wire.ID
@@ -300,7 +303,7 @@ func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execut
 	expected := g.expectedModel()
 	obs.Determinate = obs.CompletionID != "" && obs.Model == expected
 	obs.Usable = obs.Determinate && wire.usable(resp.StatusCode)
-	return obs
+	return obs, ""
 }
 
 // LiteLLM wraps a Responses ID as resp_ followed by standard base64
@@ -313,7 +316,7 @@ func (g *gatewayGrant) validCompletionID(id string) bool {
 
 // readResponsesObservation extracts the Responses API identity and counters even
 // when no usable message was generated. All provider text stays in memory.
-func (g *gatewayGrant) readResponsesObservation(body io.Reader, o *gatewayObservation) {
+func (g *gatewayGrant) readResponsesObservation(body io.Reader, o *gatewayObservation) string {
 	var wire struct {
 		Object            string          `json:"object"`
 		ID                string          `json:"id"`
@@ -324,8 +327,19 @@ func (g *gatewayGrant) readResponsesObservation(body io.Reader, o *gatewayObserv
 		Error             json.RawMessage `json:"error"`
 		IncompleteDetails json.RawMessage `json:"incomplete_details"`
 	}
-	if decodeProbeResponse(body, &wire) != nil || wire.Object != "response" {
-		return
+	var err error
+	if g.Builder == nil {
+		err = decodeProbeResponse(body, &wire)
+	} else {
+		const maxBuilderWire = 8 << 20
+		var raw []byte
+		raw, err = io.ReadAll(io.LimitReader(body, maxBuilderWire+1))
+		if err == nil && (len(raw) > maxBuilderWire || json.Unmarshal(raw, &wire) != nil) {
+			err = ErrInvalid
+		}
+	}
+	if err != nil || wire.Object != "response" {
+		return ""
 	}
 	if g.validCompletionID(wire.ID) {
 		o.CompletionID = wire.ID
@@ -349,9 +363,14 @@ func (g *gatewayGrant) readResponsesObservation(body io.Reader, o *gatewayObserv
 			o.IncompleteReason = info.Reason
 		}
 	}
-	o.Usable = o.Determinate && o.HTTPStatus == http.StatusOK && wire.Status == "completed" &&
-		(len(wire.Error) == 0 || string(wire.Error) == "null") && (len(wire.IncompleteDetails) == 0 || string(wire.IncompleteDetails) == "null") &&
-		responsesAssistantText(wire.Output)
+	complete := o.Determinate && o.HTTPStatus == http.StatusOK && wire.Status == "completed" &&
+		(len(wire.Error) == 0 || string(wire.Error) == "null") && (len(wire.IncompleteDetails) == 0 || string(wire.IncompleteDetails) == "null")
+	if !complete {
+		return ""
+	}
+	answer := responsesAssistantText(wire.Output, g.Builder != nil)
+	o.Usable = answer != ""
+	return answer
 }
 
 func responsesUsage(raw json.RawMessage) *gatewayTokens {
@@ -400,7 +419,7 @@ func responseCounter(raw json.RawMessage, total *int) *int {
 	return count
 }
 
-func responsesAssistantText(raw json.RawMessage) bool {
+func responsesAssistantText(raw json.RawMessage, proposal bool) string {
 	var items []struct {
 		Type    string          `json:"type"`
 		Role    string          `json:"role"`
@@ -409,36 +428,42 @@ func responsesAssistantText(raw json.RawMessage) bool {
 		Content json.RawMessage `json:"content"`
 	}
 	if json.Unmarshal(raw, &items) != nil {
-		return false
+		return ""
 	}
-	found := false
+	answer := ""
 	for _, item := range items {
 		if item.Status == "incomplete" || item.Status == "in_progress" || item.Status == "failed" {
-			return false
+			return ""
 		}
 		if item.Type != "message" {
+			if proposal && item.Type != "reasoning" {
+				return ""
+			}
 			continue
 		}
 		if item.Role != "assistant" || item.Status != "completed" {
-			return false
+			return ""
 		}
 		var parts []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
 		}
 		if json.Unmarshal(item.Content, &parts) != nil {
-			return false
+			return ""
 		}
 		for _, part := range parts {
 			if part.Type == "refusal" {
-				return false
+				return ""
 			}
 			if part.Type == "output_text" && (item.Phase == "" || item.Phase == "final_answer") && strings.TrimSpace(part.Text) != "" {
-				found = true
+				if proposal && answer != "" {
+					return ""
+				}
+				answer = part.Text
 			}
 		}
 	}
-	return found
+	return answer
 }
 
 func (g *gatewayGrant) expectedModel() string {
@@ -551,6 +576,10 @@ func (l *probeLedger) gatewayBalance(history probeHistory) (gatewayBalance, erro
 		}
 		b, o := c.Billing, c.Observation
 		if o != nil && (o.ElapsedMillis <= 0 || (o.CompletionID != "" && !g.validCompletionID(o.CompletionID)) || (o.Model != "" && !gatewayModelName.MatchString(o.Model))) {
+			return left, ErrInvalid
+		}
+		if o != nil && o.ProposalSHA256 != "" &&
+			(g.Builder == nil || !o.Usable || !sha256Text.MatchString(o.ProposalSHA256)) {
 			return left, ErrInvalid
 		}
 		if b != nil {
@@ -727,6 +756,16 @@ func InspectModelGatewayPreflight(ctx context.Context, directory, execution stri
 }
 
 func modelGatewayPreflightMode(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect bool) (PreflightResult, error) {
+	return runApprovedGateway(ctx, directory, execution, billingFile, roots, inspect, false)
+}
+
+// ModelGatewayProposal obtains a Builder proposal under the same goal ledger as
+// the fixed probe. Inspection never sends or publishes an edit proposal.
+func ModelGatewayProposal(ctx context.Context, directory, execution, billingFile string, inspect bool) (PreflightResult, error) {
+	return runApprovedGateway(ctx, directory, execution, billingFile, nil, inspect, true)
+}
+
+func runApprovedGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool) (PreflightResult, error) {
 	var empty PreflightResult
 	if inspect && billingFile != "" {
 		return empty, errors.New("inspection cannot import billing")
@@ -742,7 +781,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		return empty, err
 	}
 	gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
-	if len(g.Executions) == 0 {
+	if len(g.Executions) == 0 || g.Builder != nil {
 		return empty, ErrInvalid
 	}
 	if err := g.validate(directory, g.Executions[0], gateway); err != nil {
@@ -776,6 +815,9 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 	latest := history.latest()
 	goal := latest.grant
 	g, digest, reserve := approval.grant, approval.digest, approval.reserve
+	if builder != (g.Builder != nil) {
+		return empty, errors.New("gateway execution belongs to a different work purpose")
+	}
 	gateway = modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
 	left, err := ledger.gatewayBalance(history)
 	if err != nil {
@@ -801,6 +843,22 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		}
 	}
 	result, statusErr := describe(call)
+	var job *modelProposalJob
+	deliver := func() (PreflightResult, error) {
+		if !builder || call == nil || call.Observation == nil || call.Observation.ProposalSHA256 == "" ||
+			left.overrunExecution != "" || left.routeViolation != "" || approval != latest ||
+			ctx.Err() != nil || !time.Now().Before(g.Expires) {
+			return result, statusErr
+		}
+		current, err := loadModelProposal(g, execution, digest)
+		if err != nil {
+			return result, err
+		}
+		if err := current.deliver(call.Observation.ProposalSHA256); err != nil {
+			return result, err
+		}
+		return result, statusErr
+	}
 	if inspect && call != nil {
 		return result, nil
 	}
@@ -824,7 +882,7 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		}
 		if prior := *target; prior != nil {
 			if reflect.DeepEqual(prior, &bill) {
-				return result, statusErr
+				return deliver()
 			}
 			if target == &call.Comparison || !bill.extends(prior) {
 				return result, errors.New("independent record conflicts with stored evidence")
@@ -841,7 +899,10 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		}
 		*target = &bill
 	} else {
-		if call != nil || statusErr != nil {
+		if call != nil {
+			return deliver()
+		}
+		if statusErr != nil {
 			return result, statusErr
 		}
 		if err := ctx.Err(); err != nil {
@@ -855,6 +916,20 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 		}
 		if err := verifyProbeEvidence(directory, approval.controlsFile, g.Controls.EvidenceSHA256); err != nil {
 			return empty, err
+		}
+		prompt := probePrompt
+		if builder {
+			job, err = loadModelProposal(g, execution, digest)
+			if err != nil {
+				return empty, err
+			}
+			if !time.Now().Add(time.Duration(g.TimeoutSeconds) * time.Second).Before(job.phase.plan.Expires) {
+				return empty, errors.New("the current phase grant cannot cover the model deadline")
+			}
+			if err := job.awaiting(); err != nil {
+				return empty, err
+			}
+			prompt = job.prompt
 		}
 		if inspect {
 			result.Status = "ready"
@@ -885,7 +960,16 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 				return result, err
 			}
 		}
-		call.Observation = g.observe(ctx, gateway, execution, digest)
+		observation, answer := g.observe(ctx, gateway, execution, digest, prompt)
+		call.Observation = observation
+		if builder && observation.Usable {
+			proposal, err := job.stage(answer, observation.CompletionID)
+			if err != nil {
+				observation.Usable = false
+			} else {
+				observation.ProposalSHA256 = proposal
+			}
+		}
 	}
 	left, err = ledger.gatewayBalance(history)
 	if err != nil {
@@ -894,5 +978,6 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 	if err := ledger.save(path); err != nil {
 		return result, err
 	}
-	return describe(call)
+	result, statusErr = describe(call)
+	return deliver()
 }

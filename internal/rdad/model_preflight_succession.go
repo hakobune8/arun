@@ -145,7 +145,8 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 		s.PreviousPolicySHA256 != parent.digest || !sha256Text.MatchString(s.PreviousLedgerSHA256) || !sha256Text.MatchString(s.AuditSHA256) || strings.TrimSpace(s.ApprovalRef) == "" {
 		return empty, errors.New("approval must name its parent, independent evidence and exactly one new execution")
 	}
-	if g.Directory != prior.Directory || g.Environment != prior.Environment || g.Goal != prior.Goal || g.WorkPackage != prior.WorkPackage ||
+	if g.Directory != prior.Directory || g.Environment != prior.Environment || g.Goal != prior.Goal ||
+		(g.WorkPackage != prior.WorkPackage && g.Builder == nil) ||
 		g.Provider != prior.Provider || g.Owner != prior.Owner || g.Operator != prior.Operator || g.Pricing.Currency != prior.Pricing.Currency ||
 		g.Pricing.GPUMode != prior.Pricing.GPUMode || !reflect.DeepEqual(g.Pricing.GPUGoalMillisCap, prior.Pricing.GPUGoalMillisCap) {
 		return empty, errors.New("approval changed the goal, authority, provider or budget units")
@@ -158,7 +159,7 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 	if err != nil {
 		return empty, err
 	}
-	if slot == 2 {
+	if slot == 2 && g.Builder == nil {
 		if g.Endpoint != prior.Endpoint || s.Protocol != "" || s.MaxReservationMicros != nil {
 			return empty, errors.New("legacy successor requires its original endpoint contract")
 		}
@@ -204,6 +205,23 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 		return empty, err
 	}
 	old := before.Calls[slot-2]
+	if g.Builder != nil {
+		left, err := before.gatewayBalance(h)
+		if err != nil {
+			return empty, err
+		}
+		parentResult, err := gatewayResult(prior, parent.digest, old.Execution, left, &old, parent.reserve)
+		if err != nil || parentResult.Status != "settled" || left.overrunExecution != "" || left.routeViolation != "" ||
+			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
+			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
+		}
+		bill := "model-preflight-bill-" + old.Execution + "-" + s.AuditSHA256 + ".evidence"
+		if err := verifyProbeEvidence(directory, bill, s.AuditSHA256); err != nil {
+			return empty, err
+		}
+		digest, err := fingerprint(s)
+		return probeApproval{grant: g, digest: digest, reserve: reserve}, err
+	}
 	o := old.Observation
 	rejected := o != nil && (o.HTTPStatus == http.StatusForbidden || (slot > 2 && o.HTTPStatus == http.StatusUnauthorized))
 	if !rejected || old.Billing != nil || !identifier.MatchString(o.GatewayCallID) ||

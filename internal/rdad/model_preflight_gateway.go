@@ -114,7 +114,7 @@ func mountedGatewayBearer(path string) (string, error) {
 
 // send makes one request, with no proxy, redirect, ambient credential or
 // reusable connection. The caller owns the response body and measures usage.
-func (g modelGateway) send(ctx context.Context, model, execution, policySHA string, outputTokenCap int) (*http.Response, error) {
+func (g modelGateway) send(ctx context.Context, model, execution, policySHA string, outputTokenCap int, prompt string) (*http.Response, error) {
 	if err := g.validate(); err != nil {
 		return nil, err
 	}
@@ -163,11 +163,11 @@ func (g modelGateway) send(ctx context.Context, model, execution, policySHA stri
 	}
 	if g.responsesAPI() {
 		stream := false
-		request.Input = []responseInput{{Role: llm.RoleUser, Content: []inputText{{Type: "input_text", Text: probePrompt}}}}
+		request.Input = []responseInput{{Role: llm.RoleUser, Content: []inputText{{Type: "input_text", Text: prompt}}}}
 		request.MaxOutputTokens = outputTokenCap
 		request.Stream = &stream
 	} else {
-		request.Messages = []llm.Message{{Role: llm.RoleUser, Content: probePrompt}}
+		request.Messages = []llm.Message{{Role: llm.RoleUser, Content: prompt}}
 		request.MaxCompletionTokens = outputTokenCap
 	}
 	body, err := json.Marshal(request)

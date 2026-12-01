@@ -99,3 +99,15 @@ grant のキーは次のとおり。SHA-256 は小文字の16進64桁を使う�
 ## Pilot と Beta の比較基準
 
 Pilot では全10件の応答の利用量からモデル費を 0.10836140 USD と推計した。うち9件で推計と専用キーの日次差額が一致し、その合計は 0.08368140 USD だった。10件とも個別請求を確認できず、1,680円の予約を保持した。比較対象の6件すべてが一致した部分も同じ扱いとした。Beta WP-02 では模擬計量の2案件で実績3単位・1単位、予約残0を検証した。Final の疎通・実額・欠測もそれぞれ区別して示す。[Pilot の受入記録](arun-2.0.md)・[Beta WP-02 の検証記録](arun-2.0-beta-plan.md)
+
+## WP-03 の Native 変更案
+
+Rancher Desktop 用の `arun model-proposal --directory <台帳ディレクトリ> --execution <実行ID>` は、同じ予算台帳から承認済みの1実行を予約し、許可モデルの応答を Native の変更案にします。`--inspect` は台帳、入力、対象 WP と予約可能額を確認します。送信には所管者と運用者の対象別承認が必要です。
+
+| 保護する入力 | 照合する内容 |
+| --- | --- |
+| 次の承認ファイル | 既存の successor または連続する revision に、`workPackage: "WP-03"` と新しい実行 ID を指定します。`protocol: "responses"`、`maxReservationMicros`、同じ HTTPS ホスト・ポートを指定します。`auditSHA256` は直前の精算済みの独立した請求根拠です。過去の予約と承認は同じ台帳に引き継ぎます。 |
+| grant の `builder` | 現行の Controller grant の絶対パス `phaseGrant`、`projectId`、`planSHA256`、`issueSHA256`、`contextSHA256`、変更案を受け取る `inbox`、対象 `wp`、`revision`、`baseSHA` を固定します。再検証契約を使う場合は `contractIndex` も指定します。 |
+| `model-builder-<実行ID>-issue.json` と `model-builder-<実行ID>-context.txt` | 取得時点の起点 Issue と、外部送信を承認した作業用の文脈です。両方を保護ディレクトリに置き、承認済みの SHA-256 と照合します。 |
+
+対象 WP が現行の Phase で変更案を待っている間だけ送信します。返った編集は、承認済みのパス・ファイル数・作業版・検証契約に照らしてから Controller に渡します。応答の完了 ID と変更案の digest は台帳に、許可範囲内の編集本文は保護された変更案ファイルに記録します。結果が利用できても請求が未照合なら予約を保持します。`--billing-record` で独立した請求記録を取り込みます。同じ実行 ID を指定し直すと記録を再確認でき、送信は繰り返しません。
