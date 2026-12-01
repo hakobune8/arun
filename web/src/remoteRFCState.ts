@@ -23,7 +23,7 @@ export function rfcLabel(state: RFC['state'], t: T) {
     case 'running': return t('Drafting RFC', 'RFC 作成中')
     case 'ready': return t('Awaiting RFC decision', 'RFC の判断待ち')
     case 'stopped': return t('RFC preparation stopped', 'RFC 準備停止')
-    case 'stopping': return t('Checking worker shutdown', 'ワーカーの停止を確認中')
+    case 'stopping': return t('Checking worker shutdown', '停止確認中')
     case 'canceled': return t('Worker stopped', 'ワーカー停止済み')
     case 'adopted': return t('RFC adopted', 'RFC 採択済み')
     case 'returned': return t('RFC returned', 'RFC 差戻し')
@@ -34,16 +34,14 @@ export function rfcLabel(state: RFC['state'], t: T) {
 
 export function rfcNext(rfc: RFC, t: T) {
   switch (rfc.state) {
-    case 'queued': return t('ARUN checks the source issue and preparation permissions.', 'ARUN が起点 Issue と準備の権限を確認します。')
-    case 'running': return t('The agent is drafting the goal and acceptance conditions.', 'エージェントが Goal と受入条件を下書きしています。')
-    case 'ready': return rfc.canDecide ? t('Review the draft and record your decision.', 'RFC 案を確認して判断してください。')
-      : t('The project owner reviews the RFC.', '所管者が RFC 案を判断します。')
+    case 'queued': return t('ARUN checks the source issue and permissions.', 'ARUN が起点 Issue と権限を確認します。')
+    case 'running': return t('The agent drafts the goal and acceptance conditions.', 'エージェントが Goal と受入条件を作成中です。')
+    case 'ready': return rfc.canDecide ? '' : t('The project owner reviews the RFC.', '所管者が判断します。')
     case 'adopted': return t('Next is the Contract Gate.', '次は Contract Gate です。')
     case 'stopping': return t('ARUN is reconciling the worker shutdown and usage.', 'ARUN がワーカーの終了と費用を照合しています。')
-    case 'canceled': return rfc.canRestart ? t('The owner can request a restart if needed.', '必要に応じて所管者が再開を依頼できます。')
-      : t('The owner checks the permissions and budget before restarting.', '所管者が再開の権限と予算を確認してください。')
+    case 'canceled': return rfc.canRestart ? t('The owner can request a restart.', '所管者が再開を依頼できます。')
+      : t('The owner checks restart permissions and budget.', '所管者が再開権限と予算を確認します。')
     case 'returned': return t('The project owner checks the reason before requesting a new draft.', '所管者が差戻し理由を確認します。')
-    case 'declined': return t('The RFC decision is recorded.', '見送りを記録しました。')
     case 'stopped':
       switch (rfc.reason) {
         case 'runner_unavailable': return t('The operator needs to configure the RFC preparation worker.', '運用担当者が RFC 準備の実行環境を確認してください。')

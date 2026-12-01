@@ -59,7 +59,7 @@ function stage(project: Project, t: T) {
     case 'in_progress': return t('In progress', '進行中')
     case 'decision_required': return project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length
       ? t('Your decision needed', 'あなたの判断待ち') : t('Awaiting a decision', '判断待ち')
-    case 'stopping': return t('Checking worker shutdown', 'ワーカーの停止を確認中')
+    case 'stopping': return t('Checking worker shutdown', '停止確認中')
     case 'stopped': return t('Stopped', '停止')
     case 'complete': return t('Complete', '完了')
     case 'unavailable': return t('Status unavailable', '取得失敗')

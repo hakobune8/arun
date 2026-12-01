@@ -31,7 +31,7 @@ export default function ExecutionStop({ target, save, t }: {
 
   const button = 'min-h-10 justify-self-start rounded-os border px-3 text-sm disabled:opacity-50'
   const danger = button + ' border-red-os/65 text-red-os'
-  if (requested) return <p role="status" className="text-sm text-amber-os">{t('Checking worker shutdown', 'ワーカーの停止を確認中')}</p>
+  if (requested) return <p role="status" className="text-sm text-amber-os">{t('Checking worker shutdown', '停止確認中')}</p>
   return <>
     <button type="button" className={danger} aria-haspopup="dialog" onClick={() => dialog.current?.showModal()}>
       {t('Force stop worker', 'ワーカーを強制停止')}
@@ -42,8 +42,8 @@ export default function ExecutionStop({ target, save, t }: {
       <h2 id={title} className="font-semibold text-red-os">{t('Force stop this worker?', 'ワーカーを強制停止しますか？')}</h2>
       <p className="mt-2 break-words text-sm">{target}</p>
       <p className="my-2 text-sm text-soft">{t(
-        'ARUN requests termination for this execution. The reservation stays until termination and usage are reconciled.',
-        'この実行の停止を依頼します。終了と費用を照合するまで予算予約は保持されます。')}</p>
+        'The budget reservation is held until shutdown and usage are confirmed.',
+        '終了と費用を確認するまで、予算の予約は保持します。')}</p>
       <form className="grid gap-3" onSubmit={event => { event.preventDefault(); void requestStop() }}>
         <label className="grid gap-1 text-sm">{t('Reason', '停止理由')}
           <textarea className="min-w-0 rounded-os border border-line bg-void p-2" required rows={2} maxLength={2048}

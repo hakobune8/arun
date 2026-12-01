@@ -33,7 +33,7 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t }: {
     catch (err) { setError(explain(err, t)) }
     finally { setBusy(false) }
   }
-  const text = rfcNext(rfc, t)
+  const text = rfc.state === 'canceled' && rfc.canRestart ? '' : rfcNext(rfc, t)
   return <section className="grid min-w-0 gap-3 rounded-os border border-line bg-panel p-4" data-testid="project-rfc">
     <h2 className="font-semibold">{rfcLabel(rfc.state, t)}</h2>
     {text && <p className="text-sm">{text}</p>}
@@ -67,7 +67,7 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t }: {
       {rfc.decision.reason && <span className="whitespace-pre-wrap">{rfc.decision.reason}</span>}
     </p>}
     {rfc.canDecide && rfc.state === 'ready' && <>
-      <label className="grid gap-1 text-sm">{t('Reason, required when returning or declining', '判断理由（差戻し・見送り時のみ必須）')}
+      <label className="grid gap-1 text-sm">{t('Reason (required for return or decline)', '理由（差戻し・見送り時は必須）')}
         <textarea className="min-w-0 rounded-os border border-line bg-void p-2" rows={2} value={reason} onChange={event => setReason(event.target.value)} disabled={busy} />
       </label>
       <div className="flex flex-wrap gap-2">{actions.map(action =>

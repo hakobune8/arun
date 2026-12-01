@@ -149,6 +149,7 @@ export function RepositoryAction({ project, canRead, t }: { project: RemoteProje
 
 function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProject; canRead: boolean; restore?: ReactNode; t: T }) {
   const active = project.state === 'active'
+  const next = active && canRead && !project.pending && project.rfc?.state ? rfcNext(project.rfc, t) : ''
   const Heading = active ? 'h2' : 'h3'
   return <article className={panel + ' project-card'}>
     <header className="grid min-w-0 content-start gap-1">
@@ -161,7 +162,7 @@ function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProje
     </header>
     <div className="grid min-w-0 content-start gap-2">
       <RepositoryStatus project={project} canRead={canRead} t={t} />
-      {active && canRead && !project.pending && project.rfc?.state && <p className="text-sm">{rfcNext(project.rfc, t)}</p>}
+      {next && <p className="text-sm">{next}</p>}
     </div>
     <div className="grid gap-2"><RepositoryAction project={project} canRead={canRead} t={t} />{restore}</div>
   </article>
@@ -320,7 +321,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
           </details>}
           {repo && !legacyTarget && <section className="grid gap-3 border-t border-line pt-3" aria-label={t('Source issue', '起点 Issue')}>
             <h3 className="font-semibold">{confirming ? t('Review the new source issue', '起点 Issue の作成内容を確認') : t('Source issue', '起点 Issue')}</h3>
-            <p className="text-sm text-soft">{t('After the source issue is saved, the agent will draft the RFC.', '起点 Issue の登録後、エージェントが RFC 案を作成します。')}</p>
+            {!confirming && <p className="text-sm text-soft">{t('The agent drafts the RFC after registration.', '登録後、エージェントが RFC 案を作成します。')}</p>}
             <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
           </section>}
           {linked && <p role="status" className="text-sm text-soft">
@@ -352,7 +353,7 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
     <h2 className="font-semibold">{t('Registered source issues', '登録済みの起点 Issue')}</h2>
     {canRead && !!project.goals?.length && <p className="text-sm text-soft">{t(
       'Issues created or explicitly selected in ARUN as the starting point for work.',
-      'ARUN で作成した Issue と、起点として指定した既存 Issue を表示します。')}</p>}
+      'ARUN で作成・指定した Issue です。')}</p>}
     {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
@@ -439,8 +440,8 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       void submit(activeMode)
     }}>
       {!confirming && <p className="text-sm text-soft">{t(
-        'The source issue defines the work. The Phase Tracking Issue is the agent’s record of phase progress.',
-        '起点 Issue は開発依頼の入力です。Phase Tracking Issue はエージェントが進捗を管理する記録です。')}</p>}
+        'The source issue defines the work. The Phase Tracking Issue records progress.',
+        '起点 Issue は開発依頼です。Phase Tracking Issue は進捗を記録します。')}</p>}
       {!repo.canCreate && <p className="text-sm text-soft">{t('Read-only access', '読取専用')}</p>}
       <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
@@ -477,10 +478,8 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
     <dialog ref={dialog} aria-labelledby={title} className={dialogStyle} onCancel={event => { if (busy) event.preventDefault() }}>
       <h2 id={title} className="text-xl font-semibold text-red-os">{t('Unlink this project?', '紐付けを解除しますか？')}</h2>
       <p className={'mt-3 font-medium ' + wrap}>{p.name}{p.name !== p.fullName && <span className="ml-2 text-sm text-soft">{p.fullName}</span>}</p>
-      <p className="mt-2 text-sm">{t('Unlinking closes this registration for future ARUN work. GitHub issues and ARUN history are kept.',
-        '解除すると、この登録では ARUN の作業を開始・再開できなくなります。GitHub の Issue と ARUN の履歴は残ります。')}</p>
-      <p className="mt-2 text-sm text-soft">{t('If work or cost reconciliation is still open, finish it before unlinking.',
-        '進行中の作業や未精算の処理がある場合は、解消するまで解除が保留されます。')}</p>
+      <p className="mt-2 text-sm">{t('This closes the registration for future work. You can still find the issues on GitHub and the work in registration history.',
+        'この登録での作業は終了します。Issue は GitHub、作業履歴は登録履歴で確認できます。')}</p>
       {(error || blocked) && <p role="alert" className={'mt-2 text-sm text-red-os ' + wrap}>{error || blocked}</p>}
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t('Cancel', 'キャンセル')}</button>
@@ -565,7 +564,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
             {t('Awaiting your decision', '自分の判断待ち')} {hiddenTotal}{t('', '件')}
           </span>}
         </summary>
-        <p className="mt-2 text-sm text-soft">{t('These projects are hidden in this browser. Work and decisions continue.', 'このブラウザで非表示にしています。作業と判断は継続します。')}</p>
+        <p className="mt-2 text-sm text-soft">{t('Work and decisions continue while hidden.', '非表示の間も、作業と判断は続きます。')}</p>
         <div className={projectGrid + ' mt-3'}>{hiddenCards}</div>
       </details>}
       {content}
@@ -591,11 +590,15 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     if (!p) return <>{back}<p role="alert">{t('This generation is unavailable.', 'この世代は閲覧できません。')}</p></>
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
-    const status = p.pending && p.state === 'active' ? '' : statusOf(p, !!repo, t)
+    const showGeneration = p.generation > 1 || p.state === 'unlinked'
+    const statusInPanel = p.state === 'active' && (p.pending || repo && p.rfc?.state)
+    const status = statusInPanel ? '' : statusOf(p, !!repo, t)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
         {p.name !== p.fullName && <p className="mt-1 text-sm text-soft">{p.fullName}</p>}
-        <p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{status && <span>{status}</span>}</p>
+        {(showGeneration || status) && <p className="rdad-meta mt-1 text-sm text-soft">
+          {showGeneration && <span>{t('Generation', '紐付け世代')} {p.generation}</span>}{status && <span>{status}</span>}
+        </p>}
         {p.state === 'active' && repo && !p.legacyProjectId && !p.pending && !p.rfc?.state && <p className="mt-1 text-sm text-soft">
           {t('The phase plan has not been set up.', 'Phase の計画は未設定です。')}
         </p>}
@@ -615,7 +618,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>
-        <p className="text-sm text-soft">{t('The visibility preference applies to this browser.', 'このブラウザのプロジェクト一覧への表示を切り替えます。')}</p>
+        <p className="text-sm text-soft">{t('This setting applies to this browser.', 'このブラウザにのみ適用されます。')}</p>
         <ProjectVisibilityAction project={remoteVisibilityKey(p, legacyProjects)} visibility={visibility} returnToList t={t} />
       </section>}
       {p.state === 'active' && <Unlink p={p} changed={reload} t={t} />}

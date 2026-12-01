@@ -923,7 +923,7 @@ async function prepareObservation(bootstrap, candidates) {
   await owner.page.getByRole('combobox', { name: /UI language|表示言語/ }).selectOption('ja')
   const stoppedCard = card(owner.page, stopped.id)
   await stoppedCard.getByTestId('recovery-request').waitFor()
-  assert.match(await stoppedCard.innerText(), /AIエージェントに再開を依頼/)
+  await stoppedCard.getByRole('button', { name: '再開を依頼', exact: true }).waitFor()
   await card(owner.page, pending.id).getByTestId('project-decision').click()
   await readVerifiedArtifact(owner.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
 }

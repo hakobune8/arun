@@ -17,7 +17,7 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
     blockedStep = evidenceRecoveryStep(owner, login, t)
   } else if (plan.reason === 'No authorized registered Native environment matches this draft') {
     blockedStep = t('The operator registers the Native environment approved for this project, WP and draft. Recheck after registration.',
-      '運用担当者がこの改訂案を実行できる Native 環境を登録します。登録後に再確認してください。')
+      '運用担当者が対応する Native 環境を登録します。登録後に再確認してください。')
   } else if (plan.reason === 'The authorized Native worker is unavailable') {
     blockedStep = t('The operator checks the Native worker and its executable. Recheck after recovery.',
       '運用担当者が Native ワーカーの稼働と実行ファイルを確認します。復旧後に再確認してください。')
@@ -38,9 +38,9 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
   }
   const next = {
     blocked: blockedStep,
-    ready: expired ? t(owner + ' checks the execution grant and expiry.', owner + ' が実行権限と期限を確認します。') : mine && plan.canApprove ? t('If you approve, ARUN asks the worker to resume with this plan.', '承認すると、ARUN がこの計画での再開を実行担当に依頼します。')
+    ready: expired ? t(owner + ' checks the execution grant and expiry.', owner + ' が実行権限と期限を確認します。') : mine && plan.canApprove ? t('After approval, ARUN requests execution.', '承認後、ARUN が実行を依頼します。')
       : t(owner + ' decides whether to resume.', owner + ' が再開を判断します。'),
-    approved: t('ARUN will ask the worker to resume.', 'ARUN が実行担当に再開を依頼します。'),
+    approved: t('ARUN will request execution.', 'ARUN が実行を依頼します。'),
     dispatched: t('Awaiting the candidate and independent verification.', '候補と独立検証の結果を待っています。'),
     resumed: t('Review the candidate and verification.', '候補と検証結果を確認してください。'),
   }

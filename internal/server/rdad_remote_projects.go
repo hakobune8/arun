@@ -175,7 +175,7 @@ func remotePhaseHold(plan *rdad.Plan, state *rdad.State) string {
 			if plan.Revoked || !time.Now().Before(plan.Expires) {
 				return wp + " は停止中です。所管者が元のプロジェクトの計画と権限の有効期限を確認してください。"
 			}
-			return wp + " は停止中です。所管者が元のプロジェクトで停止理由を確認し、必要に応じて AI エージェントに再開を依頼してください。"
+			return wp + " は停止中です。所管者はプロジェクトで停止理由を確認し、必要に応じて再開を依頼してください。"
 		default:
 			return wp + " の作業が残っています。所管者が元のプロジェクトで担当と進捗を確認してください。"
 		}

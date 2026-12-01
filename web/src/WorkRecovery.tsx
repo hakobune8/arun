@@ -10,26 +10,26 @@ function recoveryStep(request: RecoveryRequest, owner: string, mine: boolean, ca
   if (request.review) return [proposalOutcome(request.review.action, t)]
   switch (request.status) {
     case 'accepted':
-      if (request.detail) return [t('Agent receipt unconfirmed', 'AIエージェントの受領は未確認'), mine
+      if (request.detail) return [t('Agent receipt unconfirmed', '受領未確認'), mine
         ? t('Check that the agent is running and can read the request.', 'エージェントの稼働と依頼の読取権限を確認してください。')
         : t(owner + ' will check the agent.', owner + ' がエージェントを確認します。')]
-      return [t('Waiting for the AI agent to receive the request', 'AIエージェントの受領待ち')]
+      return [t('Waiting for the recovery agent', '復旧エージェントの受領待ち')]
     case 'undelivered':
-      return [t('Request not delivered', '再開依頼は未送達'), mine
+      return [t('Request not delivered', '未送達'), mine
         ? t('Resend when the agent is available.', 'エージェントの復旧後に再送してください。')
         : t(owner + ' will check delivery.', owner + ' が送達状況を確認します。')]
     case 'received':
-      if (request.detail) return [t('The agent received the request. Waiting for a response.', 'AIエージェントが依頼を受領しました。応答を待っています。'), mine
-        ? t('Check the agent’s response to this request.', 'この依頼に対するエージェントの応答を確認してください。')
+      if (request.detail) return [t('Received by the agent. Awaiting a response.', '受領済み。応答待ち'), mine
+        ? t('Check the agent’s response.', 'エージェントの応答を確認してください。')
         : t(owner + ' will check the response.', owner + ' が応答を確認します。')]
-      return [t(agent + ' received the request and is checking how to resume.', agent + ' が依頼を受領し、再開方法を確認中')]
+      return [t(agent + ' received the request and is checking how to resume.', agent + ' が受領。再開方法を確認中')]
     case 'rechecking':
       return [t('ARUN is checking whether work can resume', 'ARUN が再開条件を確認中')]
     case 'resumed':
-      return [t('Work resumed', '作業を再開済み')]
+      return [t('Work resumed', '再開済み')]
     case 'proposal':
       if (mine && !canReviewProposal) return [t('Recorded plan change', '変更案の記録'),
-        t('Check your project permissions to decide.', '判断するにはプロジェクトの権限を確認してください。')]
+        t('Check your decision permissions.', '判断権限を確認してください。')]
       return [t('Plan change awaiting a decision', '変更案の判断待ち'), mine
         ? t('Review the proposal and its rationale.', '変更案と根拠を確認してください。')
         : t(owner + ' will decide.', owner + ' が判断します。')]
@@ -74,7 +74,7 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
     } catch (err) {
       if (controller.signal.aborted) return
       if (err instanceof ApiError && [401, 403, 404, 409, 410].includes(err.status)) {
-        onRefresh(t('Check the current stop and your recovery permission.', '現在の停止状態と再開依頼の権限を確認してください。'))
+        onRefresh(t('Check the stop and your recovery permission.', '停止状況と再開権限を確認してください。'))
       } else {
         setError(t('Response unconfirmed. Refresh or resend this request.', '応答未確認。更新するか、同じ依頼を再送してください。'))
       }
@@ -112,8 +112,8 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
       : t(owner + ' can request recovery.', owner + ' が再開を依頼します。')}</p>}
     {maySend && <button data-testid="recovery-request" type="button" disabled={sending} onClick={() => void submit()}
       className="min-h-10 rounded-os border border-cyan-os/50 px-3 text-cyan-os hover:bg-panel-2 disabled:opacity-50">
-      {sending ? t('Sending request…', '依頼を送信中…') : retry ? t('Resend the same recovery request', '同じ再開依頼を再送')
-        : t('Ask the AI agent to resume', 'AIエージェントに再開を依頼')}
+      {sending ? t('Sending…', '送信中…') : retry ? t('Resend request', '再送')
+        : t('Request restart', '再開を依頼')}
     </button>}
     {error && <p role="alert" className="text-red-os">{error}</p>}
   </section>
