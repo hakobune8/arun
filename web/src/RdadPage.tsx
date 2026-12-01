@@ -702,15 +702,17 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     : linkedRequest && (linkedRequest.state === 'expired' || Date.parse(linkedRequest.expires) <= Date.now())
       ? t('The request has expired.', 'この依頼は期限切れです。')
       : linkedRequest?.state === 'superseded' ? t('This request has been replaced.', 'この依頼は新しい版に更新されました。') : ''
-  if (projectId && initialRequestId && snapshot && (linkedRequestStatus || linkedRequest?.state !== 'pending' ||
-    phase?.work[linkedRequest.wp]?.requestId !== initialRequestId)) {
+  const linkedWork = linkedRequest && phase?.work[linkedRequest.wp]
+  const showLinkedDecision = linkedWork?.requestId === initialRequestId && linkedRequest &&
+    (linkedRequest.decision || (linkedRequest.state === 'pending' && !linkedRequestStatus))
+  if (projectId && initialRequestId && snapshot && !showLinkedDecision) {
     return <section className={panel + ' grid justify-items-start gap-3'}>
       <p role="status">{linkedRequestStatus || t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
       <a className={button} href={'#projects/' + encodeURIComponent(projectId)}>{t('Open project', 'プロジェクトを開く')}</a>
     </section>
   }
-  const status = linkedRequestStatus || (selectionChanged
-    ? t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。') : '')
+  const status = !linkedRequest?.decision && (linkedRequestStatus || (selectionChanged
+    ? t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。') : ''))
   const Title = projectId ? 'h2' : 'h1'
   return <div className="grid min-w-0 gap-4">
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
