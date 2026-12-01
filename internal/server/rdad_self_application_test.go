@@ -172,6 +172,11 @@ func selfServer(t *testing.T, port int, origin string) (pid int, shutdown func()
 
 func (p *selfCase) state(t *testing.T, pred func(*rdad.State) bool) *rdad.State {
 	t.Helper()
+	return p.stateWhen(t, func(st *rdad.State) bool { return st.Work[selfWP] != nil && pred(st) })
+}
+
+func (p *selfCase) stateWhen(t *testing.T, pred func(*rdad.State) bool) *rdad.State {
+	t.Helper()
 	end := time.Now().Add(4 * time.Minute)
 	path := filepath.Join(p.cfg.Directory, "controller", "phase.json")
 	var st rdad.State
@@ -179,7 +184,7 @@ func (p *selfCase) state(t *testing.T, pred func(*rdad.State) bool) *rdad.State 
 	for time.Now().Before(end) {
 		st = rdad.State{}
 		err = decodeProtectedRecord(path, 8<<20, &st)
-		if err == nil && st.Work[selfWP] != nil && pred(&st) {
+		if err == nil && pred(&st) {
 			return &st
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -187,7 +192,7 @@ func (p *selfCase) state(t *testing.T, pred func(*rdad.State) bool) *rdad.State 
 		}
 		time.Sleep(150 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for %s: %v work=%+v", p.id, err, st.Work[selfWP])
+	t.Fatalf("timed out waiting for %s: %v work=%+v", p.id, err, st.Work)
 	return nil
 }
 
@@ -219,17 +224,22 @@ func (p *selfCase) deliver(t *testing.T, id string) string {
 
 func selfWeb(t *testing.T, webEnv []string, origin, url, action string, automatic bool) {
 	t.Helper()
-	input, err := json.Marshal(map[string]any{"origin": origin, "entry": url, "action": action, "automatic": automatic})
+	runSelfWeb(t, webEnv, "scripts/rdad-self-application.mjs", map[string]any{"origin": origin, "entry": url, "action": action, "automatic": automatic})
+}
+
+func runSelfWeb(t *testing.T, webEnv []string, script string, data map[string]any) {
+	t.Helper()
+	input, err := json.Marshal(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "node", "scripts/rdad-self-application.mjs")
+	cmd := exec.CommandContext(ctx, "node", script) // #nosec G204 -- called with a checked-in browser fixture.
 	cmd.Dir = filepath.Join("..", "..", "web")
 	cmd.Env, cmd.Stdin, cmd.Stdout, cmd.Stderr = webEnv, bytes.NewReader(input), os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("browser %s: %v", action, err)
+		t.Fatalf("browser %s: %v", data["action"], err)
 	}
 }
 

@@ -55,6 +55,7 @@ type projectProgress struct {
 	Work               []projectWork         `json:"work,omitempty"`
 	Decisions          []projectDecision     `json:"decisions"`
 	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
+	HasPendingProposal bool                  `json:"hasPendingProposal,omitempty"`
 	PreparedPlans      []string              `json:"preparedPlans,omitempty"`
 	ProposalReviews    []string              `json:"proposalReviews,omitempty"`
 	RemoteHistoryOnly  bool                  `json:"remoteHistoryOnly,omitempty"`
@@ -152,6 +153,9 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		w := st.Work[wp.ID]
 		if w == nil {
 			continue
+		}
+		if w.State == "awaiting_proposal" {
+			row.HasPendingProposal = true
 		}
 		if r := w.RecoveryRequest; r != nil {
 			if latestRecovery == nil || r.RequestedAt.After(latestRecovery.RequestedAt) {

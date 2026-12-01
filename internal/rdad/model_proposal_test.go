@@ -38,6 +38,10 @@ func TestMain(m *testing.M) {
 func TestModelGatewayProposalFeedsNative(t *testing.T) {
 	for _, scenario := range []string{"valid", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project"} {
 		t.Run(scenario, func(t *testing.T) {
+			webGrant := os.Getenv("ARUN_WP03_WEB_FIXTURE_GRANT")
+			if webGrant != "" && scenario != "valid" {
+				t.Skip("the Web fixture supplies only the admitted proposal")
+			}
 			var calls atomic.Int32
 			var dir string
 			const content = "content supplied by the fixture model\n"
@@ -114,36 +118,59 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			wp.Contract.Conditions = []verify.Condition{{ID: "output", Path: "out.txt", SHA256: historyDigest([]byte(content))}}
 			repo := ""
 			var verifier *verifylink.Config
-			if scenario == "valid" {
+			if scenario == "valid" && webGrant == "" {
 				verifier = modelProposalVerifier(t)
 				if verifier != nil {
 					wp.Contract.TargetOS = verifier.TargetOS
 					wp.Capabilities = append(wp.Capabilities, "build-os:"+runtime.GOOS, "verifier:"+verifier.PublicKey)
 				}
 			}
-			if scenario == "valid" && native.Supported() {
+			if scenario == "valid" && webGrant == "" && native.Supported() {
 				repo = rdadtest.PrivateTempDir(t)
 				wp.BaseSHA = modelFixtureBase(t, repo)
 			}
 			if verifier != nil && repo == "" {
 				t.Fatal("independent verification fixture requires isolated Native execution")
 			}
-			planID, _ := planHash(&plan)
-			contract, _ := verify.ContractDigest(wp.Contract)
-			controller, independent := modelProposalController(t, &plan, stateDir, inbox, repo, verifier)
-			controller.ProjectID = "fixture-project"
-			if scenario != "unstarted phase" {
-				st, err := controller.Start(context.Background(), "builder-fixture")
-				if err != nil || st.Work[wp.ID].State != "awaiting_proposal" {
-					t.Fatalf("phase did not wait for an authorized proposal: %+v %v", st, err)
+			const projectID = "fixture-project"
+			var controller *Controller
+			var independent *verifylink.Client
+			phaseGrant := webGrant
+			if webGrant != "" {
+				data, err := privateProbeBytes(webGrant, maxProbeFileBytes)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var cfg struct {
+					Plan              Plan
+					ProposalDirectory string
+				}
+				if err := json.Unmarshal(data, &cfg); err != nil || len(cfg.Plan.Packages) != 1 ||
+					cfg.Plan.Goal != "wp03-web-fixture" || cfg.Plan.Packages[0].ID != builderWP {
+					t.Fatalf("invalid Web model proposal fixture: %v", err)
+				}
+				plan, inbox = cfg.Plan, cfg.ProposalDirectory
+				wp = &plan.Packages[0]
+			} else {
+				controller, independent = modelProposalController(t, &plan, stateDir, inbox, repo, verifier)
+				controller.ProjectID = projectID
+				if scenario != "unstarted phase" {
+					st, err := controller.Start(context.Background(), "builder-fixture")
+					if err != nil || st.Work[wp.ID].State != "awaiting_proposal" {
+						t.Fatalf("phase did not wait for an authorized proposal: %+v %v", st, err)
+					}
 				}
 			}
+			planID, _ := planHash(&plan)
+			contract, _ := verify.ContractDigest(wp.Contract)
 			const details = "Update the output in the synthetic repository."
 			if scenario == "revoked phase" {
 				plan.Revoked = true
 			}
-			phaseGrant := writeProbeJSON(t, stateDir, "phase-grant.json", map[string]any{"directory": stateDir, "plan": plan, "proposalDirectory": inbox})
-			grant.Builder = &modelProposalBinding{PhaseGrant: phaseGrant, ProjectID: controller.ProjectID,
+			if phaseGrant == "" {
+				phaseGrant = writeProbeJSON(t, stateDir, "phase-grant.json", map[string]any{"directory": stateDir, "plan": plan, "proposalDirectory": inbox})
+			}
+			grant.Builder = &modelProposalBinding{PhaseGrant: phaseGrant, ProjectID: projectID,
 				PlanSHA256: planID, IssueSHA256: historyDigest([]byte(issue)),
 				ContextSHA256: historyDigest([]byte(details)), Inbox: inbox, WP: wp.ID, Revision: 1, BaseSHA: wp.BaseSHA}
 			if scenario == "wrong project" {
@@ -191,7 +218,8 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if err == nil || calls.Load() != 2 || first.Observation == nil {
 				t.Fatalf("expected one model execution retaining its financial reservation: %+v %v", first, err)
 			}
-			destination := filepath.Join(inbox, "first-r1.json")
+			name := wp.ID + "-r1.json"
+			destination := filepath.Join(inbox, name)
 			if scenario != "valid" {
 				if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("ineligible result reached the inbox: %v", err)
@@ -201,12 +229,16 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if !errors.Is(err, errAwaitingBilling) || first.Observation.ProposalSHA256 == "" {
 				t.Fatal("missing eligible proposal while independent billing is pending")
 			}
-			proposal := readHistoryFile(t, inbox, "first-r1.json")
+			proposal := readHistoryFile(t, inbox, name)
 			if historyDigest(proposal) != first.Observation.ProposalSHA256 || !bytes.Contains(proposal, []byte("completion-builder")) {
 				t.Fatal("inbox proposal differs from the observed response")
 			}
 			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != 2 {
 				t.Fatal("retry sent the model request again")
+			}
+			if webGrant != "" {
+				t.Logf("Web fixture proposal %s delivered from the loopback model", first.Observation.ProposalSHA256)
+				return
 			}
 			if repo == "" {
 				t.Log("proposal import verified; Native isolation is unavailable on this host")

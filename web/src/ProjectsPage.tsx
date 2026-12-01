@@ -19,6 +19,7 @@ type DecisionLink = { wp: string; requestId: string; expires: string }
 type Project = ProjectChoice & RecoveryFields & {
   owner?: string
   hasPendingRecovery?: boolean
+  hasPendingProposal?: boolean
   proposalReviews?: string[]
   preparedPlans?: string[]
   planApprovals?: { wp: string; revisionDigest: string; expires: string }[]
@@ -275,7 +276,8 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
     const now = Date.now()
     const visible = route.id ? index.projects.filter(project => encodeURIComponent(project.id) === route.id) : index.projects
     const pending = visible.some(project => project.status !== 'complete' && (
-      project.hasPendingRecovery || currentPlan(project)?.status === 'ready' || !!project.planApprovals?.length ||
+      project.status === 'in_progress' || project.hasPendingProposal || project.hasPendingRecovery ||
+      currentPlan(project)?.status === 'ready' || !!project.planApprovals?.length ||
       project.revisionLinks?.some(link => link.status !== 'blocked') || waitingForAgent(project.recoveryRequest, project.stopId)))
     const polling = pending ? window.setTimeout(() => setRevision(value => value + 1), 4000) : undefined
     const deadlines = visible.flatMap(project => [...project.decisions, ...(project.planApprovals ?? [])].map(decision => Date.parse(decision.expires)))
