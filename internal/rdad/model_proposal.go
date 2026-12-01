@@ -89,13 +89,17 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 	// This is the installed controller grant. Its other fields belong to the
 	// server; only the approved plan, storage and inbox are needed here.
 	var installed struct {
-		Directory         string          `json:"directory"`
-		ProposalDirectory string          `json:"proposalDirectory"`
-		Plan              json.RawMessage `json:"plan"`
+		Directory            string          `json:"directory"`
+		ProposalDirectory    string          `json:"proposalDirectory"`
+		ExecutionEnvironment string          `json:"executionEnvironment"`
+		Plan                 json.RawMessage `json:"plan"`
 	}
 	var plan Plan
 	if json.Unmarshal(data, &installed) != nil || decodeProbeJSON(installed.Plan, &plan) != nil {
 		return nil, errors.New("installed model proposal phase grant is invalid")
+	}
+	if os.Getenv(modelEnvironmentSetting) != "" && installed.ExecutionEnvironment != g.Environment {
+		return nil, errors.New("model proposal phase belongs to a different execution environment")
 	}
 	if err := validatePlan(&plan); err != nil {
 		return nil, err

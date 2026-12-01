@@ -11,6 +11,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -54,12 +55,17 @@ type gatewayGrant struct {
 }
 
 func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) error {
+	return g.validateForRound(dir, execution, gateway, false)
+}
+
+func (g *gatewayGrant) validateForRound(dir, execution string, gateway modelGateway, final bool) error {
 	purpose := ((g.WorkPackage == "WP-01" && g.Builder == nil) ||
 		(g.WorkPackage == builderWP && g.Builder != nil && g.Builder.validate() == nil && gateway.responsesAPI())) && g.RFC == nil
 	allowedExecution := slices.Contains(g.Executions, execution)
-	validEnvironment := g.Environment == "rancher-desktop"
+	validEnvironment := g.Environment == "rancher-desktop" || (final && g.Environment == "operations")
 	if g.RFC != nil {
-		purpose = g.WorkPackage == "RFC" && g.Builder == nil && g.RFC.valid() && gateway.responsesAPI() && len(g.Executions) == 0
+		approvedID := (!final && len(g.Executions) == 0) || (final && allowedExecution)
+		purpose = g.WorkPackage == "RFC" && g.Builder == nil && g.RFC.valid() && gateway.responsesAPI() && approvedID
 		allowedExecution = rfcExecutionID.MatchString(execution)
 		validEnvironment = validEnvironment || g.Environment == "operations"
 	}
@@ -84,7 +90,11 @@ func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) err
 			maxTokens = 92000 // The sixth-call succession must separately authorize this envelope.
 		}
 	}
-	if err := g.validateCeilings(maxCalls, maxTokens); err != nil {
+	maxSeconds := 3600
+	if final {
+		maxCalls, maxTokens, maxSeconds = maxProbeApprovals+maxFinalModelCalls, 92000+64000, 7200
+	}
+	if err := g.validateCeilingsWithTime(maxCalls, maxTokens, maxSeconds); err != nil {
 		return err
 	}
 	if err := gateway.validate(); err != nil {
@@ -817,42 +827,15 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		return empty, err
 	}
 	defer lock.Close()
-	var base gatewayGrant
-	g := &base
-	if err := readPreflight(filepath.Join(directory, "model-preflight-grant.json"), g); err != nil {
-		return empty, err
-	}
-	gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
-	if g.Builder != nil || (g.RFC != nil) != (rfc != nil) || (g.RFC == nil && len(g.Executions) == 0) {
-		return empty, ErrInvalid
-	}
-	baseExecution := execution
-	if g.RFC == nil {
-		baseExecution = g.Executions[0]
-	} else if err := rfc.validateGrant(g); err != nil {
-		return empty, err
-	}
-	if err := g.validate(directory, baseExecution, gateway); err != nil {
-		return empty, err
-	}
-	digest, err := fingerprint(g)
-	if err != nil {
-		return empty, err
-	}
-	path := filepath.Join(directory, "model-preflight-ledger.json")
+	path := filepath.Join(directory, modelLedgerFile)
 	var ledger probeLedger
 	// There is a bounded billing record per execution. JSON escaping when
 	// re-encoding operator source text can expand each input byte sixfold.
-	if err := readProbeFile(path, maxProbeLedgerBytes, &ledger); err != nil {
+	rawLedger, err := privateProbeBytes(path, maxProbeLedgerBytes)
+	if err != nil || decodeProbeJSON(rawLedger, &ledger) != nil || ledger.Calls == nil {
 		return empty, errors.New("existing private goal ledger required")
 	}
-	if ledger.Policy == "" && ledger.Calls != nil && len(ledger.Calls) == 0 {
-		ledger.Policy = digest
-	}
-	if ledger.Policy != digest || ledger.Calls == nil {
-		return empty, errors.New("goal ledger does not match the approved grant")
-	}
-	history, err := loadProbeHistory(directory, &base, &ledger)
+	history, round, err := loadModelGatewayHistory(directory, execution, &ledger, rfc != nil, rawLedger)
 	if err != nil {
 		return empty, err
 	}
@@ -863,10 +846,15 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 	latest := history.latest()
 	goal := latest.grant
 	g, digest, reserve := approval.grant, approval.digest, approval.reserve
-	if builder != (g.Builder != nil) {
+	if builder != (g.Builder != nil) || (g.RFC != nil) != (rfc != nil) {
 		return empty, errors.New("gateway execution belongs to a different work purpose")
 	}
-	gateway = modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
+	if rfc != nil {
+		if err := rfc.validateGrant(g); err != nil {
+			return empty, err
+		}
+	}
+	gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile, roots: roots}
 	left, err := ledger.gatewayBalance(history)
 	if err != nil {
 		return empty, err
@@ -878,7 +866,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			gpu := left.gpu
 			result.GoalBalance.RemainingGPUMillis = &gpu
 		}
-		if approval != latest {
+		if approval != latest && !approval.final {
 			result.Connectivity = "failed"
 		}
 		return result, err
@@ -896,8 +884,12 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			return empty, err
 		}
 	}
-	if rfc != nil && !rfc.accounting && len(ledger.Calls) != 0 && ledger.Calls[0].RFCSourceSHA256 != rfc.input.SourceSHA256 {
-		return empty, errors.New("RFC budget already belongs to a different source issue snapshot")
+	if rfc != nil && !rfc.accounting {
+		for _, saved := range ledger.Calls {
+			if saved.RFCSourceSHA256 != "" && saved.RFCSourceSHA256 != rfc.input.SourceSHA256 {
+				return empty, errors.New("RFC budget already belongs to a different source issue snapshot")
+			}
+		}
 	}
 	result, statusErr := describe(call)
 	var job *modelProposalJob
@@ -906,6 +898,11 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			rfc.outcome.Determinate = call.Observation != nil && call.Observation.Determinate
 			if !rfc.accounting && call.Observation != nil && call.Observation.RFCDraftSHA256 != "" && left.overrunExecution == "" &&
 				left.routeViolation == "" && ctx.Err() == nil && time.Now().Before(g.Expires) {
+				if approval.final {
+					if err := round.verifyTarget(g); err != nil {
+						return result, err
+					}
+				}
 				draft, err := rfc.readDraft(call.Observation.RFCDraftSHA256)
 				if err != nil {
 					return result, err
@@ -915,9 +912,14 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			return result, statusErr
 		}
 		if !builder || call == nil || call.Observation == nil || call.Observation.ProposalSHA256 == "" ||
-			left.overrunExecution != "" || left.routeViolation != "" || approval != latest ||
+			left.overrunExecution != "" || left.routeViolation != "" || (approval != latest && !approval.final) ||
 			ctx.Err() != nil || !time.Now().Before(g.Expires) {
 			return result, statusErr
+		}
+		if approval.final {
+			if err := round.verifyTarget(g); err != nil {
+				return result, err
+			}
 		}
 		current, err := loadModelProposal(g, execution, digest)
 		if err != nil {
@@ -941,7 +943,8 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		return empty, errors.New("RFC accounting needs an existing reservation")
 	}
 	if billingFile != "" {
-		if len(history) > 1 && ledger.approvalDigest(len(history)) == "" {
+		if (round != nil && ledger.FinalRoundSHA256 == "") ||
+			(round == nil && len(history) > 1 && ledger.approvalDigest(len(history)) == "") {
 			return result, errors.New("the successor pins this initial ledger; reconcile after its reservation or withdraw the unconsumed successor")
 		}
 		if call == nil || !filepath.IsLocal(billingFile) || filepath.Base(billingFile) != billingFile {
@@ -991,7 +994,15 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		if err := ctx.Err(); err != nil {
 			return empty, err
 		}
-		if left.pending || len(ledger.Calls) >= goal.MaxCalls || left.tokens < g.InputTokenCap+g.OutputTokenCap || left.millis < int64(g.TimeoutSeconds)*1000 ||
+		if round != nil {
+			if err := round.checkNext(&ledger, history, approval); err != nil {
+				result.Status = "blocked"
+				return result, err
+			}
+		} else if os.Getenv(modelEnvironmentSetting) != "" {
+			return empty, errors.New("managed model environment requires a protected Final approval")
+		}
+		if (round == nil && left.pending) || len(ledger.Calls) >= goal.MaxCalls || left.tokens < g.InputTokenCap+g.OutputTokenCap || left.millis < int64(g.TimeoutSeconds)*1000 ||
 			left.cost < reserve || (g.Pricing.GPUCallMillisCap != nil && left.gpu < *g.Pricing.GPUCallMillisCap) ||
 			!time.Now().Add(time.Duration(g.TimeoutSeconds)*time.Second).Before(g.Expires) {
 			result.Status = "blocked"
@@ -1038,10 +1049,12 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		if rfc != nil {
 			call.RFCSourceSHA256 = rfc.input.SourceSHA256
 		}
-		if len(history) == 2 {
+		switch {
+		case round != nil:
+			ledger.FinalRoundSHA256 = round.digest
+		case len(history) == 2:
 			ledger.SuccessorSHA256 = approval.digest
-		}
-		if len(history) > 2 {
+		case len(history) > 2:
 			ledger.RevisionSHA256s = append(ledger.RevisionSHA256s, approval.digest)
 		}
 		if _, err := ledger.gatewayBalance(history); err != nil {

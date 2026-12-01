@@ -15,7 +15,8 @@ func init() {
 		Use:   "model-preflight",
 		Short: "Check a model connection under a protected goal budget",
 		Long: `With --approved-gateway, send one fixed WP-01 request under a separately installed
-Rancher Desktop/stapis-k3s grant. The approved endpoint selects Chat Completions
+stapis-k3s grant. A managed Final trial binds the approval to the installed
+environment, candidate and ledger. The approved endpoint selects Chat Completions
 or Responses. Responses must return a completed assistant message with text.
 A protected upstream control record, mounted
 credential, operator-approved prices and one shared persistent goal ledger are
@@ -74,7 +75,7 @@ The loopback mode uses no cluster or production model credential.`,
 	cmd.Flags().StringVar(&execution, "execution", "", "Stable execution ID for this probe")
 	cmd.Flags().StringVar(&receipt, "receipt", "", "Private fixture receipt to reconcile a reserved execution")
 	cmd.Flags().BoolVar(&inspect, "inspect", false, "Inspect the durable gateway goal balance and execution without sending")
-	cmd.Flags().BoolVar(&gateway, "approved-gateway", false, "Use the separately approved WP-01 Rancher Desktop gateway grant")
+	cmd.Flags().BoolVar(&gateway, "approved-gateway", false, "Use the separately approved WP-01 model gateway grant")
 	cmd.Flags().StringVar(&billing, "billing-record", "", "Private independently sourced billing record filename in the gateway grant directory")
 	rootCmd.AddCommand(cmd)
 

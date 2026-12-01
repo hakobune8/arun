@@ -63,6 +63,19 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o 
 
 期限と ID は承認された値を指定する。モデル用の既存 Secret を `rfcModelSecret` に指定すると、キー `token` を Controller が `/var/run/arun/rfc-model/token` から読み取る。専用の予算、モデルの保護設定、予約や不明結果の扱いは [RFC 準備のモデル運用](../../docs/arun-2.0-rfc-model.md) を参照する。
 
+### Final の環境別モデル接続
+
+署名済み chart を使い、承認された環境・既存 Secret・保護済みの台帳パスを指定する。
+
+```yaml
+modelGateway:
+  environment: rancher-desktop
+  secret: arun-validation-model
+  ledgerDirectory: /var/lib/arun/data/final-rancher-goal
+```
+
+運用先には `operations` と運用先の専用 Secret・PVC を指定する。Secret の `token` は Controller だけが読める場所にマウントする。Final の RFC 準備も `rfcPreparation.modelBudgetDirectory` にこの台帳を指定する。`modelGateway` と従来の `rfcModelSecret` は同時に設定できない。配備前に署名・commit・イメージ digest を照合する。実行許可の配置は [Final のモデル承認と台帳](../../docs/arun-2.0-model-preflight.md#final-の環境別承認) を参照する。
+
 ### Web ログインと公開経路
 
 - **認証。** `authSecret` は同じ namespace の既存 Secret で、キーは `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET`、`ARUN_SESSION_SECRET`。OAuth App の callback を `publicOrigin` に `/auth/callback` を加えた URL に合わせる。`tlsSecret` の `tls.crt` と `tls.key` は公開ホストに対応する証明書と鍵。秘密の値は values に記載しない。

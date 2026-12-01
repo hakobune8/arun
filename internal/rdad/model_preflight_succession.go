@@ -50,6 +50,7 @@ type probeApproval struct {
 	controlsFile   string
 	claim          string
 	budgetApproval string
+	final          bool
 }
 
 type probeHistory []probeApproval
@@ -57,7 +58,7 @@ type probeHistory []probeApproval
 func (h probeHistory) latest() *probeApproval { return &h[len(h)-1] }
 func (h probeHistory) forExecution(id string) *probeApproval {
 	for i := range h {
-		if slices.Contains(h[i].grant.Executions, id) || (h[i].grant.RFC != nil && rfcExecutionID.MatchString(id)) {
+		if slices.Contains(h[i].grant.Executions, id) || (!h[i].final && h[i].grant.RFC != nil && rfcExecutionID.MatchString(id)) {
 			return &h[i]
 		}
 	}

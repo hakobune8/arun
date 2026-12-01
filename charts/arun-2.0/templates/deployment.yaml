@@ -4,6 +4,16 @@
     {{- fail "image differs from the signed chart image" -}}
   {{- end -}}
 {{- end -}}
+{{- $modelSource := "" -}}
+{{- if .Values.modelGateway -}}
+  {{- $modelSource = default "" (index .Chart.Annotations "arun.hakobune8.github.io/source-commit") -}}
+  {{- if or (not (regexMatch "^[0-9a-f]{40}$" $modelSource)) (ne (default "" (index .Chart.Annotations "arun.hakobune8.github.io/image")) $image) -}}
+    {{- fail "managed model gateway requires the signed chart source and image bindings" -}}
+  {{- end -}}
+  {{- if or .Values.rfcModelSecret (has .Values.modelGateway.secret (list .Values.githubAppSecret .Values.authSecret .Values.tlsSecret)) -}}
+    {{- fail "managed model gateway requires its own credential Secret" -}}
+  {{- end -}}
+{{- end -}}
 {{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Values.existingClaim -}}
 {{- if $claim -}}
   {{- $modes := $claim.spec.accessModes -}}
@@ -101,6 +111,16 @@ spec:
               value: /var/run/arun/tls/tls.crt
             - name: ARUN_TLS_KEY_FILE
               value: /var/run/arun/tls/tls.key
+            {{- with .Values.modelGateway }}
+            - name: ARUN_MODEL_ENVIRONMENT
+              value: {{ .environment | quote }}
+            - name: ARUN_MODEL_CANDIDATE
+              value: {{ $modelSource | quote }}
+            - name: ARUN_MODEL_BUDGET_DIRECTORY
+              value: {{ .ledgerDirectory | quote }}
+            - name: ARUN_MODEL_KEY_FILE
+              value: /var/run/arun/model/token
+            {{- end }}
           volumeMounts:
             - name: state
               mountPath: /var/lib/arun/config
@@ -120,6 +140,11 @@ spec:
             {{- if .Values.rfcModelSecret }}
             - name: rfc-model
               mountPath: /var/run/arun/rfc-model
+              readOnly: true
+            {{- end }}
+            {{- if .Values.modelGateway }}
+            - name: model-gateway
+              mountPath: /var/run/arun/model
               readOnly: true
             {{- end }}
             - name: tmp
@@ -148,6 +173,14 @@ spec:
         - name: rfc-model
           secret:
             secretName: {{ .Values.rfcModelSecret }}
+            items:
+              - key: token
+                path: token
+        {{- end }}
+        {{- with .Values.modelGateway }}
+        - name: model-gateway
+          secret:
+            secretName: {{ .secret }}
             items:
               - key: token
                 path: token

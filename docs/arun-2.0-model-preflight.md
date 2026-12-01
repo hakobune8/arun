@@ -1,5 +1,23 @@
 # ARUN 2.0 Final WP-01 モデル疎通
 
+## Final の環境別承認
+
+検証と運用がそれぞれの上限を守って疎通・代表 WP を実行するには、署名済み 2.0 chart の `modelGateway` を設定します。環境の値は `rancher-desktop` または `operations` です。chart はソース commit を固定し、運用者が選んだ台帳と専用 Secret を Controller に割り当てます。代表 WP の Phase 設定も同じ `executionEnvironment` を指定します。[Helm の設定](../charts/arun-2.0/README.md#final-の環境別モデル接続)
+
+運用者は、台帳と同じ専用ディレクトリに下記を権限 0600 で配置します。旧台帳がある場合は、既存の承認、証跡、claim と同じパスを維持します。新規環境では `{"policySHA256":"","calls":[]}` を初期台帳にします。
+
+| ファイル | 内容 |
+| --- | --- |
+| `model-preflight-final-ledger.json` | 追加承認の時点での `model-preflight-ledger.json` の完全なコピー。 |
+| `model-preflight-final.json` | `version: 1`、対象の40桁 commit `candidate`、記名済み判断の参照 `approvalRef`、コピーの `previousLedgerSHA256`、旧承認履歴がある場合は末尾の `previousPolicySHA256` を指定する。 |
+| `model-preflight-final-1-controls.evidence` など | `grants` の順番に対応する上流の上限、単価・対象経路の照合記録。第1枠からの番号を使う。 |
+
+承認ファイルの `additional` は `calls`、`tokens`、`seconds`、`costMicros`、`gpuMillis` の追加分です。`grants` に最大4件を実行順に並べ、各項目に対象の実行 ID を1つ指定します。先頭は疎通、残りに代表 WP を含めます。RFC を使う場合は、その1件の ID・プロジェクト・登録世代も同じ配列と上限に含めます。各 grant の `maxCalls`、`maxTokens`、`maxSeconds`、`pricing.maxCostMicros` と GPU 上限は旧分を含む共通の上限です。候補・環境・台帳・資格の参照は配備設定に揃え、`keyFile` は `/var/run/arun/model/token` にします。
+
+`retainUnbilled` が承認されている場合は、終了済みで費用が不明な先行実行の予約を全額保持し、残枠を確認して次の ID に進みます。終了が不明な間は新しい送信を止めます。`--inspect` で候補・上限・次の実行を送信前に確認できます。すでに予約した ID は新たに送らず保存済み結果を照会します。旧承認・配備のない環境での従来の試験経路は以降の手順を参照してください。
+
+## 検証用の既存承認形式
+
 `arun model-preflight` の通常モードは従来どおりローカルの無課金 fixture を使う。`--approved-gateway` は Rancher Desktop の信頼された接続部から、運用者が指定した `stapis-k3s` の HTTPS エンドポイントへ固定のユーザーメッセージ `Reply with OK.` を1回送る。モデル出力と請求明細をそれぞれ記録し、所管者と運用者が承認した環境別 Goal の予算を使う。[予算契約](arun-2.0-final-pd.md)・[WP-01 の完了条件](arun-2.0-final-ip.md)
 
 ## 承認と初期設置

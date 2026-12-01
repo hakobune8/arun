@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 require 'digest'
+require 'fileutils'
 require 'open3'
 require 'tmpdir'
 require 'yaml'
@@ -82,6 +83,39 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
   rfc_mount = rfc_pod.fetch('containers').first.fetch('volumeMounts').find { |m| m['name'] == 'rfc-model' }
   check('RFC model key is mounted read-only in the controller', rfc_secret == { 'secretName' => 'rfc-gateway', 'items' => [{ 'key' => 'token', 'path' => 'token' }] } &&
         rfc_mount.fetch('readOnly') && rfc_mount.fetch('mountPath') == '/var/run/arun/rfc-model')
+  managed = File.join(tmp, 'managed')
+  FileUtils.cp_r(chart, managed)
+  chart_yaml = File.join(managed, 'Chart.yaml')
+  metadata = YAML.safe_load(File.read(chart_yaml))
+  source = 'a' * 40
+  metadata['annotations'] = {
+    'arun.hakobune8.github.io/source-commit' => source,
+    'arun.hakobune8.github.io/image' => "registry.test:5000/testing/arun@#{digest}"
+  }
+  File.write(chart_yaml, YAML.dump(metadata))
+  %w[rancher-desktop operations].each do |environment|
+    gateway_values = File.join(tmp, 'model-gateway.yaml')
+    model_secret = "model-#{environment}"
+    ledger = "/var/lib/arun/data/#{environment}-budget"
+    File.write(gateway_values, YAML.dump(values.merge('modelGateway' => {
+      'environment' => environment, 'secret' => model_secret, 'ledgerDirectory' => ledger
+    })))
+    _, status = Open3.capture2e('helm', 'template', 'demo', package, '-f', gateway_values)
+    check('managed gateway requires the signed chart bindings', !status.success?)
+    managed_objects = YAML.load_stream(helm('template', 'demo', managed, '-f', gateway_values)).compact
+    model_pod = managed_objects.find { |obj| obj['kind'] == 'Deployment' }.dig('spec', 'template', 'spec')
+    model_container = model_pod.fetch('containers').first
+    model_env = model_container.fetch('env').to_h { |e| [e.fetch('name'), e['value']] }
+    model_volume = model_pod.fetch('volumes').find { |v| v['name'] == 'model-gateway' }.fetch('secret')
+    model_mount = model_container.fetch('volumeMounts').find { |m| m['name'] == 'model-gateway' }
+    check('managed model environment, source, state and credential are pinned', model_env.fetch('ARUN_MODEL_ENVIRONMENT') == environment &&
+      model_env.fetch('ARUN_MODEL_CANDIDATE') == source && model_env.fetch('ARUN_MODEL_BUDGET_DIRECTORY') == ledger &&
+      model_env.fetch('ARUN_MODEL_KEY_FILE') == '/var/run/arun/model/token' && model_mount.fetch('readOnly') &&
+      model_volume == { 'secretName' => model_secret, 'items' => [{ 'key' => 'token', 'path' => 'token' }] })
+    %w[modelGateway.environment=unknown modelGateway.secret=web-secrets modelGateway.ledgerDirectory=/tmp/ledger rfcModelSecret=rfc-gateway].each do |override|
+      expect_rejection(managed, gateway_values, override)
+    end
+  end
   %w[githubAppSecret=../outside rfcModelSecret=../outside image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
     expect_rejection(package, values_path, override)
   end

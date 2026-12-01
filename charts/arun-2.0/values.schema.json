@@ -25,7 +25,22 @@
     "authSecret": {"$ref": "#/definitions/objectName"},
     "tlsSecret": {"$ref": "#/definitions/objectName"},
     "githubAppSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
-    "rfcModelSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]}
+    "rfcModelSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
+    "modelGateway": {
+      "oneOf": [
+        {"type": "object", "maxProperties": 0},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["environment", "secret", "ledgerDirectory"],
+          "properties": {
+            "environment": {"enum": ["rancher-desktop", "operations"]},
+            "secret": {"$ref": "#/definitions/objectName"},
+            "ledgerDirectory": {"type": "string", "pattern": "^/var/lib/arun/data(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"}
+          }
+        }
+      ]
+    }
   },
   "definitions": {
     "objectName": {

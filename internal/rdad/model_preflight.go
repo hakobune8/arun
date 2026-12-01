@@ -53,7 +53,11 @@ func (p *preflightPolicy) validate() error {
 }
 
 func (p *preflightPolicy) validateCeilings(maxCalls, maxTokens int) error {
-	if p.MaxCalls < 1 || p.MaxCalls > maxCalls || p.MaxTokens < 1 || p.MaxTokens > maxTokens || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
+	return p.validateCeilingsWithTime(maxCalls, maxTokens, 3600)
+}
+
+func (p *preflightPolicy) validateCeilingsWithTime(maxCalls, maxTokens, maxSeconds int) error {
+	if p.MaxCalls < 1 || p.MaxCalls > maxCalls || p.MaxTokens < 1 || p.MaxTokens > maxTokens || p.MaxSeconds < 1 || p.MaxSeconds > maxSeconds ||
 		p.InputTokenCap < 1 || p.InputTokenCap > p.MaxTokens || p.OutputTokenCap < 1 || p.OutputTokenCap > p.MaxTokens-p.InputTokenCap ||
 		p.TimeoutSeconds < 1 || p.TimeoutSeconds > p.MaxSeconds {
 		return errors.New("invalid probe budget or per-call reservation")
@@ -105,10 +109,11 @@ type probeCall struct {
 }
 
 type probeLedger struct {
-	RevisionSHA256s []string    `json:"revisionSHA256s,omitempty"`
-	SuccessorSHA256 string      `json:"successorSHA256,omitempty"`
-	Policy          string      `json:"policySHA256"`
-	Calls           []probeCall `json:"calls"`
+	FinalRoundSHA256 string      `json:"finalRoundSHA256,omitempty"`
+	RevisionSHA256s  []string    `json:"revisionSHA256s,omitempty"`
+	SuccessorSHA256  string      `json:"successorSHA256,omitempty"`
+	Policy           string      `json:"policySHA256"`
+	Calls            []probeCall `json:"calls"`
 }
 
 // PreflightResult distinguishes a model response from independently accounted usage.

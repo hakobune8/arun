@@ -107,7 +107,7 @@ func (j *rfcModelJob) checkClaims(ledger *probeLedger) error {
 		info, err := entry.Info()
 		if err != nil || !rfcExecutionID.MatchString(execution) || !info.IsDir() ||
 			!protectedfs.Private(filepath.Join(filepath.Dir(j.claim), name), info) ||
-			!slices.ContainsFunc(ledger.Calls, func(call probeCall) bool { return call.Execution == execution }) {
+			!slices.ContainsFunc(ledger.Calls, func(call probeCall) bool { return call.Execution == execution && call.RFCSourceSHA256 != "" }) {
 			// An orphan claim is evidence of a possible prior send. Do not
 			// dispatch a new execution against a rolled-back budget ledger.
 			j.outcome.Reserved = true
@@ -116,7 +116,7 @@ func (j *rfcModelJob) checkClaims(ledger *probeLedger) error {
 		claimed[execution] = true
 	}
 	for _, call := range ledger.Calls {
-		if call.Observation != nil && !claimed[call.Execution] {
+		if call.RFCSourceSHA256 != "" && call.Observation != nil && !claimed[call.Execution] {
 			j.outcome.Reserved = true
 			return errors.New("saved RFC model observation lacks its dispatch claim")
 		}

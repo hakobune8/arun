@@ -36,13 +36,21 @@ func TestMain(m *testing.M) {
 }
 
 func TestModelGatewayProposalFeedsNative(t *testing.T) {
-	for _, scenario := range []string{"valid", "web assets", "model edits generated assets", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project"} {
+	for _, scenario := range []string{"valid", "web assets", "model edits generated assets", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project",
+		"final operations", "final validation history", "final wrong phase"} {
 		t.Run(scenario, func(t *testing.T) {
 			webGrant := os.Getenv("ARUN_WP03_WEB_FIXTURE_GRANT")
 			if webGrant != "" && scenario != "valid" {
 				t.Skip("the Web fixture supplies only the admitted proposal")
 			}
 			var calls atomic.Int32
+			final := strings.HasPrefix(scenario, "final ")
+			historical := scenario == "final validation history"
+			fresh := final && !historical
+			expectedBuilderCalls := 2
+			if historical {
+				expectedBuilderCalls++
+			}
 			var dir string
 			const content = "content supplied by the fixture model\n"
 			const asset = "internal/server/static/assets/main.js"
@@ -52,7 +60,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				execution := r.Header.Get("X-ARUN-Execution-ID")
-				if execution == "one" {
+				if execution == "one" || execution == "final-probe" {
 					writeLiveProbeResponse(w, execution, 3, 1, "OK")
 					return
 				}
@@ -65,8 +73,16 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				}
 				var ledger probeLedger
 				err := readPreflight(filepath.Join(dir, "model-preflight-ledger.json"), &ledger)
-				if err != nil || len(ledger.Calls) != 2 || ledger.Calls[1].Execution != execution ||
-					ledger.SuccessorSHA256 != r.Header.Get("X-ARUN-Policy-SHA256") || ledger.Calls[1].Observation != nil ||
+				if err != nil || len(ledger.Calls) != expectedBuilderCalls {
+					t.Errorf("missing durable model reservation: %v", err)
+					return
+				}
+				last := ledger.Calls[len(ledger.Calls)-1]
+				policy := ledger.SuccessorSHA256
+				if final {
+					policy = modelStateDigest([]byte(ledger.FinalRoundSHA256 + ":" + execution))
+				}
+				if last.Execution != execution || policy != r.Header.Get("X-ARUN-Policy-SHA256") || last.Observation != nil ||
 					json.NewDecoder(r.Body).Decode(&request) != nil || len(request.Input) != 1 || len(request.Input[0].Content) != 1 ||
 					!strings.Contains(request.Input[0].Content[0].Text, issue) || len(request.Tools) != 0 {
 					t.Error("the approved request was not bound to a durable model reservation")
@@ -95,15 +111,21 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			dir = f.dir
 			f.grant["executions"], f.grant["maxCalls"] = []string{"one"}, 1
 			grantFile := writeProbeJSON(t, dir, "model-preflight-grant.json", f.grant)
-			old, err := f.run("one", "")
-			if !errors.Is(err, errAwaitingBilling) {
-				t.Fatal(err)
-			}
-			bill := f.bill(t, &old, "prior-bill", 3, 1, 5)
-			if scenario != "unsettled predecessor" {
-				writeProbeJSON(t, dir, "bill.json", bill)
-				if old, err = f.run("one", "bill.json"); err != nil {
+			var old PreflightResult
+			var audit string
+			if !fresh {
+				var err error
+				old, err = f.run("one", "")
+				if !errors.Is(err, errAwaitingBilling) {
 					t.Fatal(err)
+				}
+				if !historical && scenario != "unsettled predecessor" {
+					bill := f.bill(t, &old, "prior-bill", 3, 1, 5)
+					audit = bill["evidenceSHA256"].(string)
+					writeProbeJSON(t, dir, "bill.json", bill)
+					if old, err = f.run("one", "bill.json"); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			var grant gatewayGrant
@@ -129,14 +151,14 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			}
 			repo := ""
 			var verifier *verifylink.Config
-			if scenario == "valid" && webGrant == "" {
+			if (scenario == "valid" || final && scenario != "final wrong phase") && webGrant == "" {
 				verifier = modelProposalVerifier(t)
 				if verifier != nil {
 					wp.Contract.TargetOS = verifier.TargetOS
 					wp.Capabilities = append(wp.Capabilities, "build-os:"+runtime.GOOS, "verifier:"+verifier.PublicKey)
 				}
 			}
-			if (scenario == "valid" || scenario == "web assets") && webGrant == "" && native.Supported() {
+			if (scenario == "valid" || scenario == "web assets" || final && scenario != "final wrong phase") && webGrant == "" && native.Supported() {
 				repo = rdadtest.PrivateTempDir(t)
 				wp.BaseSHA = modelFixtureBase(t, repo)
 			}
@@ -178,8 +200,17 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if scenario == "revoked phase" {
 				plan.Revoked = true
 			}
+			environment := "rancher-desktop"
+			if fresh {
+				environment = "operations"
+			}
 			if phaseGrant == "" {
-				phaseGrant = writeProbeJSON(t, stateDir, "phase-grant.json", map[string]any{"directory": stateDir, "plan": plan, "proposalDirectory": inbox})
+				phaseEnvironment := environment
+				if scenario == "final wrong phase" {
+					phaseEnvironment = "rancher-desktop"
+				}
+				phaseGrant = writeProbeJSON(t, stateDir, "phase-grant.json", map[string]any{"directory": stateDir, "plan": plan,
+					"proposalDirectory": inbox, "executionEnvironment": phaseEnvironment})
 			}
 			grant.Builder = &modelProposalBinding{PhaseGrant: phaseGrant, ProjectID: projectID,
 				PlanSHA256: planID, IssueSHA256: historyDigest([]byte(issue)),
@@ -194,16 +225,20 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			writeHistoryFile(t, dir, "model-builder-builder-context.txt", []byte(details))
 			previous := readHistoryFile(t, dir, "model-preflight-ledger.json")
 			previousDigest := historyDigest(previous)
-			writeHistoryFile(t, dir, "model-preflight-ledger-"+previousDigest+".json", previous)
 			controls := []byte("approved Builder input, output and retry bounds")
 			grant.Controls.EvidenceSHA256 = historyDigest(controls)
-			writeHistoryFile(t, dir, "model-preflight-successor-controls.evidence", controls)
-			maxReserve := int64(12)
-			writeProbeJSON(t, dir, "model-preflight-successor.json", probeSuccession{
-				PreviousPolicySHA256: old.Policy, PreviousLedgerSHA256: previousDigest, PreviousExecutionID: "one",
-				ApprovalRef: "owner-approved-builder", AuditSHA256: bill["evidenceSHA256"].(string), Grant: grant,
-				Protocol: "responses", MaxReservationMicros: &maxReserve,
-			})
+			if final {
+				installFinalModelTest(t, f, grantFile, grant, environment, old.Policy, previous, controls)
+			} else {
+				writeHistoryFile(t, dir, "model-preflight-ledger-"+previousDigest+".json", previous)
+				writeHistoryFile(t, dir, "model-preflight-successor-controls.evidence", controls)
+				maxReserve := int64(12)
+				writeProbeJSON(t, dir, "model-preflight-successor.json", probeSuccession{
+					PreviousPolicySHA256: old.Policy, PreviousLedgerSHA256: previousDigest, PreviousExecutionID: "one",
+					ApprovalRef: "owner-approved-builder", AuditSHA256: audit, Grant: grant,
+					Protocol: "responses", MaxReservationMicros: &maxReserve,
+				})
+			}
 			if scenario == "changed input" {
 				writeHistoryFile(t, dir, "model-builder-builder-issue.json", []byte(`{"number":999}`))
 			}
@@ -211,7 +246,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				return runApprovedGateway(context.Background(), dir, "builder", "", f.roots, inspect, true)
 			}
 			preview, err := run(true)
-			if scenario == "unsettled predecessor" || scenario == "changed input" || scenario == "revoked phase" || scenario == "unstarted phase" || scenario == "wrong project" {
+			if scenario == "unsettled predecessor" || scenario == "changed input" || scenario == "revoked phase" || scenario == "unstarted phase" || scenario == "wrong project" || scenario == "final wrong phase" {
 				if err == nil {
 					t.Fatal("unsafe approval was ready")
 				}
@@ -220,19 +255,19 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || preview.Status != "ready" || calls.Load() != 1 {
+			if err != nil || preview.Status != "ready" || calls.Load() != int32(expectedBuilderCalls-1) {
 				t.Fatalf("unexpected inspection: %s %v", preview.Status, err)
 			}
-			if _, err := f.run("builder", ""); err == nil || calls.Load() != 1 {
+			if _, err := f.run("builder", ""); err == nil || calls.Load() != int32(expectedBuilderCalls-1) {
 				t.Fatal("probe entry point admitted a Builder execution")
 			}
 			first, err := run(false)
-			if err == nil || calls.Load() != 2 || first.Observation == nil {
+			if err == nil || calls.Load() != int32(expectedBuilderCalls) || first.Observation == nil {
 				t.Fatalf("expected one model execution retaining its financial reservation: %+v %v", first, err)
 			}
 			name := wp.ID + "-r1.json"
 			destination := filepath.Join(inbox, name)
-			if scenario != "valid" && scenario != "web assets" {
+			if scenario != "valid" && scenario != "web assets" && !final {
 				if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("ineligible result reached the inbox: %v", err)
 				}
@@ -273,7 +308,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 					t.Fatal("completed proposal does not bind the source proposal and generated assets")
 				}
 			}
-			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != 2 {
+			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != int32(expectedBuilderCalls) {
 				t.Fatal("retry sent the model request again")
 			}
 			if webGrant != "" {
@@ -286,6 +321,49 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			}
 			checkModelProposalNative(t, controller, independent, proposalID)
 		})
+	}
+}
+
+func installFinalModelTest(t *testing.T, f *liveProbeTest, grantFile string, builder gatewayGrant, environment, previousPolicy string, previous, controls []byte) {
+	t.Helper()
+	const candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	dir := f.dir
+	t.Setenv("ARUN_MODEL_CANDIDATE", candidate)
+	t.Setenv("ARUN_MODEL_BUDGET_DIRECTORY", dir)
+	t.Setenv("ARUN_MODEL_KEY_FILE", builder.KeyFile)
+	t.Setenv(modelEnvironmentSetting, environment)
+	builder.Environment = environment
+	builder.MaxCalls, builder.MaxTokens, builder.MaxSeconds = 2, 24, 30
+	cost := int64(36)
+	additional := modelRoundBudget{Calls: 2, Tokens: 24, Seconds: 30, CostMicros: 36}
+	if previousPolicy != "" {
+		builder.MaxCalls, builder.MaxTokens, builder.MaxSeconds = 3, 40, 40
+		cost = 60
+	} else if err := os.Remove(grantFile); err != nil {
+		t.Fatal(err)
+	}
+	builder.Pricing.MaxCostMicros = &cost
+	probe := builder
+	probe.Builder, probe.WorkPackage, probe.Executions = nil, "WP-01", []string{"final-probe"}
+	probe.Endpoint = strings.TrimSuffix(builder.Endpoint, gatewayResponsesPath) + "/v1/chat/completions"
+	writeHistoryFile(t, dir, finalBaseFile, previous)
+	for i := 0; i < 2; i++ {
+		writeHistoryFile(t, dir, finalModelSlot(i)+"-controls.evidence", controls)
+	}
+	writeProbeJSON(t, dir, finalRoundFile, finalModelRound{
+		Version: 1, Candidate: candidate, ApprovalRef: "owner-final-trial", PreviousLedger: historyDigest(previous),
+		PreviousPolicy: previousPolicy, RetainUnbilled: true, Additional: additional, Grants: []gatewayGrant{probe, builder},
+	})
+	if _, err := runApprovedGateway(context.Background(), dir, "builder", "", f.roots, true, true); err == nil {
+		t.Fatal("Builder was ready before the model preflight")
+	}
+	t.Setenv(modelEnvironmentSetting, "unrelated")
+	if _, err := f.run("final-probe", ""); err == nil || !bytes.Equal(previous, readHistoryFile(t, dir, modelLedgerFile)) {
+		t.Fatal("wrong environment admitted a reservation")
+	}
+	t.Setenv(modelEnvironmentSetting, environment)
+	if result, err := f.run("final-probe", ""); !errors.Is(err, errAwaitingBilling) || result.Connectivity != "confirmed" {
+		t.Fatalf("approved probe failed: %+v %v", result, err)
 	}
 }
 

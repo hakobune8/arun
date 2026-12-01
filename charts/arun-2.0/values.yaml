@@ -10,3 +10,5 @@ tlsSecret: ""
 githubAppSecret: ""
 # Existing model gateway Secret for RFC preparation.
 rfcModelSecret: ""
+# In managed Final trials, the operator supplies a ledger path and a separate model Secret.
+modelGateway: {}
