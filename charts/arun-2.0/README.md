@@ -1,6 +1,6 @@
-# ARUN 2.0 control plane の検証用 chart
+# ARUN 2.0 control plane の Helm chart
 
-この版は Final のローカル検証用。Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を公開する。
+Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を提供する。環境別の作業は [導入・更新手順](../../docs/arun-2.0-helm.md) を参照。
 
 ## ローカルで確かめる
 
@@ -50,12 +50,14 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pvc "$ARUN_CLAIM" -o 
 
 `githubAppSecret` には同じ namespace に用意した GitHub App 専用 Secret の名前を指定する。キーは数値の `GITHUB_APP_ID` と PEM 形式の `GITHUB_APP_PRIVATE_KEY`。起票するリポジトリの installation には Issues の書込権限、既存 Issue の指定には読取権限が必要。Web ログインには従来の OAuth App を使う。
 
-「プロジェクト一覧」でリポジトリを選んで紐付ける。Beta から引き継ぐ場合は対応する既存プロジェクトを指定する。プロジェクトを開き、既存 Issue の番号・URL を指定するか、対象とタイトル・本文を確認して新規 Issue を作成する。着手元には取得時の内容と出典を保存する。起票結果の確認中は同じ操作を照合する。解除後は過去の着手元を閲覧でき、再登録すると新しい世代になる。
+一覧の「新規プロジェクト」で名前とリポジトリを指定する。同じ画面で既存の起点 Issue の番号・URL を指定するか、タイトルと本文を確認して新規 Issue を作成する。登録時の内容と出典を保存し、RFC 案の作成を始める。起票結果が未確認なら同じ操作を照合する。Beta のプロジェクトを引き継ぐ場合は、モーダル内で対象を指定する。紐付け解除後も過去の記録を権限に応じて閲覧できる。
 
 ### Web ログインと公開経路
 
 - **認証。** `authSecret` は同じ namespace の既存 Secret で、キーは `GITHUB_OAUTH_CLIENT_ID`、`GITHUB_OAUTH_CLIENT_SECRET`、`ARUN_SESSION_SECRET`。OAuth App の callback を `publicOrigin` に `/auth/callback` を加えた URL に合わせる。`tlsSecret` の `tls.crt` と `tls.key` は公開ホストに対応する証明書と鍵。秘密の値は values に記載しない。
 - **Web 入口。** クライアントからアプリまで TLS と公開 Host が届く信頼済みの経路を選ぶ。Service の 443 は Pod の HTTPS 8443 に接続する。公開ホスト・ポートを変換する入口では、ブラウザの Host が保たれることを事前に確認する。起動時にカタログを検査し、Pod の readiness は HTTPS の `/api/health` を確認する。実環境ではさらにログイン、同一 origin のプロジェクト操作、別 origin の拒否、再起動後の状態を照合する。
+
+## 配備前の署名と版の照合
 
 配備用の署名済みパッケージには元の commit と対象イメージが記録される。運用者は対象環境の許可、パッケージの SHA-256、イメージ digest を照合し、同じ版の `.tgz` と `.prov` を用意する。対象環境が配布者とは別の経路で用意した、許可署名者だけを含む公開鍵リングを使う。導入は `helm install ... --verify --keyring "$ARUN_TRUSTED_KEYRING"`、更新は `helm upgrade ... --verify --keyring "$ARUN_TRUSTED_KEYRING"` で実物を検証する。署名済み chart が指定するイメージは values で変更できない。PVC の準備・保持・復元は環境の運用者が管理する。
 

@@ -1,0 +1,38 @@
+# ARUN 2.0 Helm の導入・更新
+
+この手順は ARUN 2.0 Final の Linux/Web 向けです。作業記録に対象版、Git commit、chart の SHA-256、イメージの digest、署名者、担当者を残します。同じ版を両環境で使います。1系との移行は対象外です。
+
+| 環境 | 接続と設定 |
+| --- | --- |
+| 検証 | Rancher Desktop の `rancher-desktop` context。Final の専用 namespace は `arun-final-validation`。 |
+| 運用 | 運用担当者が `/Users/ssl222/Downloads/kubeconfig/local.yaml` で接続先を指定。context、クラスタ識別子、namespace、権限を作業前に照合。 |
+| モデル | 両環境とも運用者が指定する `stapis-k3s` の LiteLLM HTTPS エンドポイント。専用資格・許可モデル・価格表・上限を環境ごとに用意。[事前確認](arun-2.0-model-preflight.md) |
+
+環境ごとに専用 PVC、HTTPS origin、OAuth App、対象 repo の Issue 権限を持つ GitHub App を準備します。環境別 values、カタログ、Secret のキー名、PVC の準備は [chart の手順](../charts/arun-2.0/README.md) に従います。リリース用の配布先と信頼済み署名者の指紋は、環境運用者が承認記録から確認します。
+
+## 同じ版を照合する
+
+承認された配布記録、署名、chart の `.tgz` と `.prov`、イメージの記録、SBOM を取得します。配布記録の署名と各ファイルのチェックサムを確認します。次に [chart の照合手順](../charts/arun-2.0/README.md#配備前の署名と版の照合) で chart の署名、チェックサム、commit、イメージ参照を突き合わせます。イメージ取得先で承認済み digest を解決し、対象ノードのアーキテクチャに対応することを確認します。どれかが食い違った場合は配備を止めます。
+
+承認済みの対象で、専用の values を使って導入します。運用先では `KUBECONFIG` に指定されたファイルを設定した上で実行します。
+
+```sh
+helm --kube-context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" install "$ARUN_RELEASE" "$CHART_PACKAGE" \
+  --verify --keyring "$ARUN_TRUSTED_KEYRING" --values "$ARUN_VALUES" --wait
+
+kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pods -o wide
+```
+
+対象 Pod の実イメージと割当ノードを記録します。HTTPS の `/api/health`、公開 origin のログイン、一覧での既存 Issue と新規起票の両経路を試します。読取先のリモート書込が0件、起票先の Issue が1件であることを確認します。ログイン、Issue の登録、Web 判断と、再起動後に保持された記録を照合します。起票とモデル呼出は作業の許可範囲に従います。
+
+## 更新・復帰とデータ復元
+
+1. 受付を止め、実行中の処理、リモート操作、予算予約を照合します。対象2プロジェクトの状態、監査、判断、成果物の記録を残し、停止した writer の永続領域を保護コピーに取ります。現行版 A と更新版 B それぞれの署名・digest・互換性を確認します。
+2. B の chart と values を使って次のコマンドで更新します。A へ戻す場合は、検証済みの A の chart と対応する values を同じ手順で指定します。
+
+   ```sh
+   helm --kube-context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" upgrade "$ARUN_RELEASE" "$CHART_PACKAGE" \
+     --verify --keyring "$ARUN_TRUSTED_KEYRING" --values "$ARUN_VALUES" --wait
+   ```
+
+3. データ復元が必要な場合は、元の writer を止めてから、復帰版と互換な保護コピーを別の永続領域へ復元します。対象版・権限・鍵・案件ごとの状態・監査・保護コピー以降の GitHub／モデル操作を復元担当者が照合します。受入条件を満たしてから受付を再開し、Helm の版切替とデータ復元を別々に記録します。提供する復元範囲は [Final の契約](arun-2.0-final-pd.md) に従います。
