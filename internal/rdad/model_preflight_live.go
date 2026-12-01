@@ -69,7 +69,11 @@ func (g *gatewayGrant) validate(dir, execution string, gateway modelGateway) err
 		}
 		seen[id] = true
 	}
-	if err := g.validateCeilings(); err != nil {
+	maxCalls := 4
+	if g.Builder != nil {
+		maxCalls = maxProbeApprovals // The protected succession must separately authorize slot five.
+	}
+	if err := g.validateCeilings(maxCalls); err != nil {
 		return err
 	}
 	if err := gateway.validate(); err != nil {
@@ -139,6 +143,7 @@ type gatewayObservation struct {
 // A record is installed in the grant directory by its authenticated operator
 // after inspecting an independent, correlated upstream billing or meter line.
 type gatewayBilling struct {
+	BudgetApprovalSHA256 string     `json:"budgetApprovalSHA256,omitempty"`
 	ExecutionID          string     `json:"executionId"`
 	PolicySHA256         string     `json:"policySHA256"`
 	Attribution          string     `json:"attribution"`
@@ -160,6 +165,9 @@ type gatewayBilling struct {
 }
 
 func (b *gatewayBilling) matches(g *gatewayGrant, call *probeCall, digest string) bool {
+	if b.Attribution != "single_key_day" && b.BudgetApprovalSHA256 != "" {
+		return false
+	}
 	if b.ExecutionID != call.Execution || b.PolicySHA256 != digest || !identifier.MatchString(b.LineID) || !sha256Text.MatchString(b.EvidenceSHA256) || b.Source != g.BillingSource ||
 		b.TariffVersion != g.Pricing.Version || b.Currency != g.Pricing.Currency || b.AmountMicros == nil || b.AmountMicros.Sign() < 0 ||
 		(b.Input != nil && *b.Input < 0) || (b.Output != nil && *b.Output < 0) || (b.CompletionID != "" && !g.validCompletionID(b.CompletionID)) || (b.GatewayCallID != "" && !identifier.MatchString(b.GatewayCallID)) ||
@@ -180,7 +188,7 @@ func (b *gatewayBilling) matches(g *gatewayGrant, call *probeCall, digest string
 			return false
 		}
 
-	case "attributed_window", "period_comparison":
+	case "attributed_window", "period_comparison", "single_key_day":
 		if call.ReservedAt == nil || b.WindowStart == nil || b.WindowEnd == nil || b.WindowStart.After(*call.ReservedAt) ||
 			!b.WindowEnd.After(*b.WindowStart) || b.WindowEnd.Before(*call.ReservedAt) {
 			return false
@@ -191,7 +199,11 @@ func (b *gatewayBilling) matches(g *gatewayGrant, call *probeCall, digest string
 		if b.Attribution == "period_comparison" {
 			return true
 		}
-		if g.BillingCorrelation != "exclusive_credential" || strings.TrimSpace(b.UpstreamIsolationRef) == "" {
+		if b.Attribution == "single_key_day" {
+			if g.BillingCorrelation != "period_only" || !sha256Text.MatchString(b.BudgetApprovalSHA256) || b.CompletionID != "" || b.GatewayCallID != "" || b.UpstreamIsolationRef != "" {
+				return false
+			}
+		} else if g.BillingCorrelation != "exclusive_credential" || strings.TrimSpace(b.UpstreamIsolationRef) == "" {
 			return false
 		}
 		if b.ElapsedMillis != nil && b.WindowEnd.Sub(*call.ReservedAt).Milliseconds() < *b.ElapsedMillis {
@@ -793,7 +805,7 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 	}
 	path := filepath.Join(directory, "model-preflight-ledger.json")
 	var ledger probeLedger
-	// At most four bounded billing records are retained. JSON escaping when
+	// There is a bounded billing record per execution. JSON escaping when
 	// re-encoding operator source text can expand each input byte sixfold.
 	if err := readProbeFile(path, maxProbeLedgerBytes, &ledger); err != nil {
 		return empty, errors.New("existing private goal ledger required")
@@ -899,6 +911,11 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 		}
 		if err := verifyProbeEvidence(directory, "model-preflight-bill-"+execution+"-"+bill.EvidenceSHA256+".evidence", bill.EvidenceSHA256); err != nil {
 			return result, err
+		}
+		if bill.Attribution == "single_key_day" {
+			if err := verifySingleKeyDay(directory, approval, call, &bill); err != nil {
+				return result, err
+			}
 		}
 		*target = &bill
 	} else {

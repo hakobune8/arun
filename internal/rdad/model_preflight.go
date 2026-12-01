@@ -49,11 +49,11 @@ func (p *preflightPolicy) validate() error {
 	if p.Environment != "local-fixture" || !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Model) || p.Expires.IsZero() {
 		return errors.New("expected an identified local fixture, goal, model and expiry")
 	}
-	return p.validateCeilings()
+	return p.validateCeilings(4)
 }
 
-func (p *preflightPolicy) validateCeilings() error {
-	if p.MaxCalls < 1 || p.MaxCalls > 4 || p.MaxTokens < 1 || p.MaxTokens > 64000 || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
+func (p *preflightPolicy) validateCeilings(maxCalls int) error {
+	if p.MaxCalls < 1 || p.MaxCalls > maxCalls || p.MaxTokens < 1 || p.MaxTokens > 64000 || p.MaxSeconds < 1 || p.MaxSeconds > 3600 ||
 		p.InputTokenCap < 1 || p.InputTokenCap > p.MaxTokens || p.OutputTokenCap < 1 || p.OutputTokenCap > p.MaxTokens-p.InputTokenCap ||
 		p.TimeoutSeconds < 1 || p.TimeoutSeconds > p.MaxSeconds {
 		return errors.New("invalid probe budget or per-call reservation")
@@ -152,7 +152,7 @@ func (r *PreflightResult) settle(call *probeCall, overrun string) error {
 }
 
 const maxProbeFileBytes = 64 << 10
-const maxProbeLedgerBytes = 4 * 7 * maxProbeFileBytes
+const maxProbeLedgerBytes = maxProbeApprovals * 7 * maxProbeFileBytes
 
 func privateProbeBytes(path string, maxBytes int64) ([]byte, error) {
 	st, err := os.Lstat(path)

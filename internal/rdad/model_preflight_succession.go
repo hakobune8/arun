@@ -26,6 +26,7 @@ type probeSuccession struct {
 
 	Protocol             string `json:"protocol,omitempty"`
 	MaxReservationMicros *int64 `json:"maxReservationMicros,omitempty"`
+	BudgetApprovalSHA256 string `json:"budgetApprovalSHA256,omitempty"`
 }
 
 type rejectionEvidence struct {
@@ -41,11 +42,12 @@ type rejectionEvidence struct {
 // The first successor uses the dev.5 names and unmodified wire digest.
 // Each later slot has a separate immutable grant, controls, audit and claim.
 type probeApproval struct {
-	grant        *gatewayGrant
-	digest       string
-	reserve      int64
-	controlsFile string
-	claim        string
+	grant          *gatewayGrant
+	digest         string
+	reserve        int64
+	controlsFile   string
+	claim          string
+	budgetApproval string
 }
 
 type probeHistory []probeApproval
@@ -60,7 +62,7 @@ func (h probeHistory) forExecution(id string) *probeApproval {
 	return nil
 }
 
-const maxProbeApprovals = 4 // Approved Final per-goal call ceiling.
+const maxProbeApprovals = 5 // Slot five requires the WP-03 budget amendment.
 
 func (l *probeLedger) approvalDigest(slot int) string {
 	switch {
@@ -134,6 +136,18 @@ func loadProbeHistory(directory string, original *gatewayGrant, ledger *probeLed
 	if len(history) > 1 && len(ledger.Calls) > len(history) {
 		return nil, ErrInvalid
 	}
+	for i := range ledger.Calls {
+		call := &ledger.Calls[i]
+		if call.Billing != nil && call.Billing.Attribution == "single_key_day" {
+			approval := history.forExecution(call.Execution)
+			if approval == nil {
+				return nil, ErrInvalid
+			}
+			if err := verifySingleKeyDay(directory, approval, call, call.Billing); err != nil {
+				return nil, err
+			}
+		}
+	}
 	return history, nil
 }
 
@@ -178,9 +192,12 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 		tokens += a.grant.InputTokenCap + a.grant.OutputTokenCap
 		seconds += a.grant.TimeoutSeconds
 	}
-	if g.MaxCalls != slot || *g.Pricing.MaxCostMicros > *prior.Pricing.MaxCostMicros ||
+	if g.MaxCalls != slot ||
 		g.MaxTokens > max(prior.MaxTokens, tokens) || g.MaxSeconds > max(prior.MaxSeconds, seconds) {
 		return empty, errors.New("approval exceeds the cumulative goal or the single additional call")
+	}
+	if err := s.validateBudget(directory, h, slot); err != nil {
+		return empty, err
 	}
 	archived, err := probeEvidenceLimited(directory, "model-preflight-ledger-"+s.PreviousLedgerSHA256+".json", s.PreviousLedgerSHA256, maxProbeLedgerBytes)
 	if err != nil {
@@ -211,16 +228,23 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 			return empty, err
 		}
 		parentResult, err := gatewayResult(prior, parent.digest, old.Execution, left, &old, parent.reserve)
-		if err != nil || parentResult.Status != "settled" || left.overrunExecution != "" || left.routeViolation != "" ||
+		admittedRetry := slot == maxProbeApprovals && parentResult.Status == "no_completion" && old.Observation != nil &&
+			old.Observation.Determinate && !old.Observation.Usable && old.Observation.ProposalSHA256 == ""
+		if (!admittedRetry && (err != nil || parentResult.Status != "settled")) ||
+			(slot == maxProbeApprovals && !admittedRetry) || left.overrunExecution != "" || left.routeViolation != "" ||
 			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
 			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
+		}
+		if slot == 4 && s.BudgetApprovalSHA256 != "" &&
+			(old.Billing.Attribution != "single_key_day" || old.Billing.BudgetApprovalSHA256 != s.BudgetApprovalSHA256) {
+			return empty, errors.New("the budget amendment must pin the approved key-day settlement")
 		}
 		bill := "model-preflight-bill-" + old.Execution + "-" + s.AuditSHA256 + ".evidence"
 		if err := verifyProbeEvidence(directory, bill, s.AuditSHA256); err != nil {
 			return empty, err
 		}
 		digest, err := fingerprint(s)
-		return probeApproval{grant: g, digest: digest, reserve: reserve}, err
+		return probeApproval{grant: g, digest: digest, reserve: reserve, budgetApproval: s.BudgetApprovalSHA256}, err
 	}
 	o := old.Observation
 	rejected := o != nil && (o.HTTPStatus == http.StatusForbidden || (slot > 2 && o.HTTPStatus == http.StatusUnauthorized))
