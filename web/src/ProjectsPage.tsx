@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
-import RemoteProjects, { RepositoryLink, RepositoryStatus } from './RemoteProjects'
+import RemoteProjects, { RepositoryAction, RepositoryLink, RepositoryStatus } from './RemoteProjects'
 import type { RemoteProject } from './RemoteProjects'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
@@ -151,53 +151,59 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
     project.recoveryRequest.stopId === project.stopId && project.recoveryRequest.preparation?.status === 'draft' ? [recoveryWP] : []))
     .filter(wp => !project.planApprovals?.some(item => item.wp === wp) && !links.some(link => link.wp === wp) &&
       !(project.planRevision?.wp === wp && project.planRevision.approvedAt))
-  return <article data-testid="project-card" data-project-id={project.id} className={panel + ' grid content-start gap-3'}>
-    <div className="grid min-w-0 gap-1">
-      {source && <p className="text-sm font-semibold"><RepositoryLink project={source} /></p>}
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="min-w-0 break-words text-lg font-semibold">
+  return <article data-testid="project-card" data-project-id={project.id} className={panel + ' project-card'}>
+    <header className="grid min-w-0 content-start gap-1">
+      <div className="project-card-heading">
+        <h2 className="min-w-0 [overflow-wrap:anywhere] text-lg font-semibold">
           <a data-testid="project-open" className="underline decoration-line underline-offset-2 hover:text-cyan-os" href={firstPlan ? executionLink(project.id, firstPlan.wp, firstPlan.revisionDigest) : projectLink(project.id)}>
             {project.name}
           </a>
         </h2>
         <span className={project.status === 'in_progress' || project.status === 'complete' ? 'text-sm text-soft' : 'text-sm text-amber-os'}>{stage(project, t)}</span>
       </div>
+      {source && source.fullName !== project.name && <p className="text-sm"><RepositoryLink project={source} /></p>}
+      {source && source.fullName === project.name && <p className="text-sm"><RepositoryLink project={source} label={t('Open linked repository', '紐付け先を開く')} /></p>}
+    </header>
+    <div className="grid min-w-0 content-start gap-2">
       {source && <RepositoryStatus project={source} canRead t={t} />}
+      {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
+        <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
+        {project.currentWP && <> · {project.currentWP}</>}
+      </p>}
+      {next && <p className="text-sm">{next}</p>}
+      {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
+      {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
+      {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
     </div>
-    {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
-      <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
-        {t('Review restart plan', '再開計画を確認')} · {plan.wp}
-      </a></li>)}</ul>}
-    {project.status !== 'unavailable' && project.status !== 'not_started' && <p className="text-sm text-soft">
-      <span title={t('Completed work you can view', '閲覧できる作業の完了数')}>{t('Completed', '完了')} {project.completed} / {project.total}</span>
-      {project.currentWP && <> · {project.currentWP}</>}
-    </p>}
-    {next && <p className="text-sm">{next}</p>}
-    {project.reason && <p className="break-words text-sm text-soft">{recoveryReason(project.reason, t)}</p>}
-    {activePlan && <ExecutionSummary plan={activePlan} owner={project.owner || ''} login={login} t={t} />}
-    {combined && project.recoveryRequest?.preparation?.status === 'draft' && !project.planApprovals?.length && !project.planRevision?.approvedAt && <p data-testid="plan-draft-status" data-status="draft" className="text-sm">{t('Draft received from the recovery agent.', '復旧エージェントから改訂案が届きました。')}</p>}
-    {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
-      wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', 'プロジェクトオーナー')}
-      login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
-    {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
-      <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
-        className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
-        {revisionLinkLabel(link.status, t)} · {link.wp}
-      </a></li>)}</ul>}
-    {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
-      <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
-        {t('Read draft', '改訂案を読む')} · {wp}
-      </a></li>)}</ul>}
-    {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
-      <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
-        {t('Review proposal', '変更案を確認')} · {wp}
-      </a>
-    </li>)}</ul>}
-    {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
-      <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
-        {t('Review artifact', '成果物を確認')} · {decision.wp}
-      </a>
-    </li>)}</ul>}
+    <div className="grid min-w-0 content-start gap-2">
+      {source && <RepositoryAction project={source} canRead t={t} />}
+      {!!project.planApprovals?.length && <ul className="grid gap-2">{project.planApprovals.map(plan => <li key={plan.wp}>
+        <a data-testid="project-plan-approval" className={button + ' border-amber-os/60 text-amber-os'} href={executionLink(project.id, plan.wp, plan.revisionDigest)}>
+          {t('Review restart plan', '再開計画を確認')} · {plan.wp}
+        </a></li>)}</ul>}
+      {project.currentWP && recoveryWP && !combined && <WorkRecovery key={recoveryWP + '/' + (project.stopId ?? '')} projectId={project.id}
+        wp={recoveryWP} recovery={project} owner={project.owner || project.nextActor || t('the project owner', 'プロジェクトオーナー')}
+        login={login} compact canReviewProposal={!!project.proposalReviews?.includes(recoveryWP)} onRefresh={onRefresh} t={t} />}
+      {visibleLinks.length > 0 && <ul className="grid gap-2">{visibleLinks.map(link => <li key={link.wp}>
+        <a data-testid={link.status === 'result' ? 'project-plan-result' : link.status === 'blocked' ? 'project-plan-blocked' : 'project-plan-wait'}
+          className={primary} href={executionLink(project.id, link.wp, link.revisionDigest)}>
+          {revisionLinkLabel(link.status, t)} · {link.wp}
+        </a></li>)}</ul>}
+      {prepared.length > 0 && <ul className="grid gap-2">{prepared.map(wp => <li key={wp}>
+        <a data-testid="project-plan-draft" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest, true)}>
+          {t('Read draft', '改訂案を読む')} · {wp}
+        </a></li>)}</ul>}
+      {!!project.proposalReviews?.length && <ul className="grid gap-2">{project.proposalReviews.map(wp => <li key={wp}>
+        <a data-testid="project-proposal-review" className={primary} href={proposalLink(project.id, wp, project.recoveryRequest)}>
+          {t('Review proposal', '変更案を確認')} · {wp}
+        </a>
+      </li>)}</ul>}
+      {project.decisions.length > 0 && <ul className="grid gap-2">{project.decisions.map(decision => <li key={decision.requestId}>
+        <a data-testid="project-decision" className={primary} href={projectLink(project.id, decision.requestId)}>
+          {t('Review artifact', '成果物を確認')} · {decision.wp}
+        </a>
+      </li>)}</ul>}
+    </div>
   </article>
 }
 

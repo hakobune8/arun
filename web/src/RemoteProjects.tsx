@@ -46,14 +46,13 @@ function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   return t('No source issue yet', '着手元は未設定')
 }
 
-export function RepositoryLink({ project }: { project: RemoteProject }) {
-  return <a className={'text-cyan-os underline ' + wrap} href={remoteLink(project)}>{project.fullName}</a>
+export function RepositoryLink({ project, label = project.fullName }: { project: RemoteProject; label?: string }) {
+  return <a className={'text-cyan-os underline ' + wrap} href={remoteLink(project)}>{label}</a>
 }
 
 export function RepositoryStatus({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
   const lastIssue = canRead ? project.goals?.at(-1)?.issue : undefined
   const pending = canRead && project.pending
-  const link = remoteLink(project)
   const unlinked = project.state === 'unlinked'
   return <>
     {(unlinked || project.generation > 1) && <p className="text-xs text-soft">{t('Generation', '世代')} {project.generation}{unlinked && ' · ' + t('Unlinked', '解除済み')}</p>}
@@ -63,22 +62,27 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
     </p>}
     {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>}
     {canRead && !pending && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}
-    {canRead && !unlinked && (pending || !lastIssue) && <a className={button} href={link}>
-      {pending ? t('Check creation result', '起票結果を照合') : t('Choose a source issue', '着手元の Issue を指定')}
-    </a>}
   </>
+}
+
+export function RepositoryAction({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  if (!canRead || project.state === 'unlinked' || (!project.pending && project.goals?.length)) return null
+  return <a className={button} href={remoteLink(project)}>
+    {project.pending ? t('Check creation result', '起票結果を照合') : t('Choose a source issue', '着手元の Issue を指定')}
+  </a>
 }
 
 function RepositoryCard({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
   const active = project.state === 'active'
   const Heading = active ? 'h2' : 'h3'
-  return <article className={panel}>
-    <div className="flex flex-wrap items-baseline justify-between gap-2">
+  return <article className={panel + ' project-card'}>
+    <header className="project-card-heading">
       <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} /></Heading>
       {active && canRead && !project.pending && !!project.goals?.length &&
         <span className="text-sm text-soft">{t('Issue registered', 'Issue 登録済み')}</span>}
-    </div>
-    <RepositoryStatus project={project} canRead={canRead} t={t} />
+    </header>
+    <div className="grid min-w-0 content-start gap-2"><RepositoryStatus project={project} canRead={canRead} t={t} /></div>
+    <div><RepositoryAction project={project} canRead={canRead} t={t} /></div>
   </article>
 }
 
@@ -300,7 +304,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   const repoCard = (p: RemoteProject) =>
     <RepositoryCard key={remoteLink(p)} project={p} canRead={readableRepos.has(p.repositoryId)} t={t} />
   const workList = renderWorkCards && (legacyProjects.length > 0 || standalone.length > 0) &&
-    <div className="grid min-w-0 gap-3 md:grid-cols-2">{renderWorkCards(sources)}{standalone.map(repoCard)}</div>
+    <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{renderWorkCards(sources)}{standalone.map(repoCard)}</div>
   const overview = (content?: ReactNode) => workList || content
     ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>{workList}{content}</div>
     : null
@@ -337,7 +341,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   return overview(<>
     {history.length > 0 && <section aria-labelledby="project-registration-history" className="grid min-w-0 gap-3">
       <h2 id="project-registration-history" className="text-xl font-semibold">{t('Registration history', '登録履歴')}</h2>
-      <div className="grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
+      <div className="project-grid grid min-w-0 gap-3 md:grid-cols-2">{history.map(repoCard)}</div>
     </section>}
     <LinkRepository index={index} legacy={legacyProjects.filter(p => p.owner?.toLowerCase() === login.toLowerCase())} changed={reload} t={t} />
   </>)

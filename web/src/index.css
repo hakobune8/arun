@@ -48,3 +48,40 @@ pre,
 code {
   font-family: "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+.project-card {
+  display: grid;
+  align-content: start;
+  row-gap: .75rem;
+}
+
+.project-card > :empty {
+  display: none;
+}
+
+.project-card-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(45%);
+  align-items: baseline;
+  column-gap: .75rem;
+}
+
+.project-card-heading > span {
+  text-align: end;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 48rem) {
+  .project-grid > .project-card {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+
+  .project-card > :nth-child(2) {
+    grid-row: 2;
+  }
+
+  .project-card > :nth-child(3) {
+    grid-row: 3;
+  }
+}
