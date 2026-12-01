@@ -122,8 +122,10 @@ func TestModelRFCUnknownResponseIsNeverReplayed(t *testing.T) {
 	if err := os.WriteFile(ledgerFile, before, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	outcome, err := modelGatewayRFC(context.Background(), f.dir, execution, input, func() error { return nil }, f.roots)
-	if err == nil || !outcome.Reserved || sends.Load() != 1 {
-		t.Fatalf("a rolled-back ledger admitted a second dispatch: %+v %v", outcome, err)
+	for _, id := range []string{execution, strings.TrimSuffix(execution, "-1") + "-2"} {
+		outcome, err := modelGatewayRFC(context.Background(), f.dir, id, input, func() error { return nil }, f.roots)
+		if err == nil || !outcome.Reserved || sends.Load() != 1 {
+			t.Fatalf("a rolled-back ledger admitted a dispatch of %s: %+v %v", id, outcome, err)
+		}
 	}
 }

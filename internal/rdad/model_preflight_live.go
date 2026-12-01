@@ -892,7 +892,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 	}
 	if rfc != nil {
 		rfc.outcome.Reserved = call != nil
-		if err := rfc.checkClaim(call); err != nil {
+		if err := rfc.checkClaims(&ledger); err != nil {
 			return empty, err
 		}
 	}

@@ -92,17 +92,34 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 	return nil
 }
 
-func (j *rfcModelJob) checkClaim(call *probeCall) error {
-	info, err := os.Lstat(j.claim)
-	if errors.Is(err, os.ErrNotExist) {
-		if call != nil && call.Observation != nil {
+func (j *rfcModelJob) checkClaims(ledger *probeLedger) error {
+	entries, err := os.ReadDir(filepath.Dir(j.claim))
+	if err != nil {
+		return err
+	}
+	claimed := make(map[string]bool, len(ledger.Calls))
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, "model-rfc-") || !strings.HasSuffix(name, ".claim") {
+			continue
+		}
+		execution := strings.TrimSuffix(strings.TrimPrefix(name, "model-rfc-"), ".claim")
+		info, err := entry.Info()
+		if err != nil || !rfcExecutionID.MatchString(execution) || !info.IsDir() ||
+			!protectedfs.Private(filepath.Join(filepath.Dir(j.claim), name), info) ||
+			!slices.ContainsFunc(ledger.Calls, func(call probeCall) bool { return call.Execution == execution }) {
+			// An orphan claim is evidence of a possible prior send. Do not
+			// dispatch a new execution against a rolled-back budget ledger.
+			j.outcome.Reserved = true
+			return errors.New("RFC dispatch claim cannot be reconciled with its budget ledger")
+		}
+		claimed[execution] = true
+	}
+	for _, call := range ledger.Calls {
+		if call.Observation != nil && !claimed[call.Execution] {
+			j.outcome.Reserved = true
 			return errors.New("saved RFC model observation lacks its dispatch claim")
 		}
-		return nil
-	}
-	j.outcome.Reserved = true
-	if err != nil || !info.IsDir() || !protectedfs.Private(j.claim, info) || call == nil {
-		return errors.New("RFC dispatch claim cannot be reconciled with its budget ledger")
 	}
 	return nil
 }
