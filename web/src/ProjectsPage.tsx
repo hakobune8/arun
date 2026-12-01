@@ -3,6 +3,9 @@ import { ArrowLeft, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
 import RemoteProjects, { RepositoryAction, RepositoryLink, RepositoryStatus } from './RemoteProjects'
 import type { RemoteProject } from './RemoteProjects'
+import { ProjectVisibilityAction } from './ProjectVisibility'
+import { useProjectVisibility, workVisibilityKey } from './useProjectVisibility'
+import type { ProjectVisibility } from './useProjectVisibility'
 import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
 import { evidenceRecoveryStep, executionLink, pendingWorker, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
@@ -167,8 +170,8 @@ function ProjectProgress({ project, t }: { project: Project; t: T }) {
   </section>
 }
 
-function ProjectCard({ project, source, login, onRefresh, t }: {
-  project: Project; source?: RemoteProject; login: string; onRefresh: (message: string) => void; t: T
+function ProjectCard({ project, source, login, onRefresh, restore, t }: {
+  project: Project; source?: RemoteProject; login: string; onRefresh: (message: string) => void; restore?: ProjectVisibility; t: T
 }) {
   const next = nextStep(project, login, t)
   const recoveryWP = project.currentWP || project.recoveryRequest?.wp
@@ -232,11 +235,12 @@ function ProjectCard({ project, source, login, onRefresh, t }: {
           {t('Review artifact', '成果物を確認')} ({decision.wp})
         </a>
       </li>)}</ul>}
+      {restore && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={restore} t={t} />}
     </div>
   </article>
 }
 
-function ProjectWorkspace({ language, login, hash }: { language: Language; login: string; hash: string }) {
+function ProjectWorkspace({ language, login, hash, visibility }: { language: Language; login: string; hash: string; visibility: ProjectVisibility }) {
   const t: T = (en, ja) => language === 'ja' ? ja : en
   const route = projectRoute(hash)
   const [index, setIndex] = useState<Index | null>(null)
@@ -290,7 +294,7 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   const projects = index.projects.map(project => ({ ...project,
     decisions: project.decisions.filter(decision => Date.parse(decision.expires) > Date.now()),
     planApprovals: project.planApprovals?.filter(item => Date.parse(item.expires) > Date.now()) }))
-  const remotes = { t, login, hash, legacyProjects: projects, refreshVersion: remoteRefresh, emptyLocal: !projects.length && !index.candidates.length }
+  const remotes = { t, login, hash, visibility, legacyProjects: projects, refreshVersion: remoteRefresh, emptyLocal: !projects.length && !index.candidates.length }
   if (hash.startsWith('#repositories/')) return <RemoteProjects {...remotes} />
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
@@ -314,7 +318,10 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
           href={executionLink(project.id, item.wp, item.revisionDigest)}>{t('Review restart plan', '再開計画を確認')} ({item.wp})</a>
       )}</div>}
       {notice && <p role="status" className="text-sm">{notice}</p>}
-      {!focused && !route.request && <RemoteProjects {...remotes} legacyId={project.id} />}
+      {!focused && !route.request && <>
+        <RemoteProjects {...remotes} legacyId={project.id} />
+        {!project.remoteHistoryOnly && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={visibility} returnToList t={t} />}
+      </>}
       <RdadPage language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
         remoteHistoryOnly={project.remoteHistoryOnly}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />
@@ -323,6 +330,9 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
   const count = projects.reduce((sum, project) => sum + project.decisions.length, 0)
   const approvals = projects.reduce((sum, project) => sum + (project.planApprovals?.length ?? 0), 0)
   const proposals = projects.reduce((sum, project) => sum + (project.proposalReviews?.length ?? 0), 0)
+  const hiddenDecisions = projects
+    .filter(project => visibility.hidden.has(workVisibilityKey(project.id)))
+    .reduce((sum, project) => sum + project.decisions.length + (project.planApprovals?.length ?? 0) + (project.proposalReviews?.length ?? 0), 0)
   return <section data-testid="project-list" className="grid min-w-0 gap-4">
     <div className="flex flex-wrap items-start justify-between gap-2">
       <div><h1 className="text-2xl font-semibold">{t('Projects', 'プロジェクト一覧')}</h1>
@@ -337,19 +347,23 @@ function ProjectWorkspace({ language, login, hash }: { language: Language; login
       <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    <RemoteProjects {...remotes} renderWorkCards={sources => projects.map(project =>
-      <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login} onRefresh={afterAction} t={t} />
-    )} />
+    <RemoteProjects {...remotes} hiddenDecisions={hiddenDecisions}
+      renderWorkCards={(sources, showHidden, archived) => projects
+        .filter(project => !archived.has(project.id) && visibility.hidden.has(workVisibilityKey(project.id)) === showHidden)
+        .map(project => <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login}
+          onRefresh={afterAction} restore={showHidden ? visibility : undefined} t={t} />)}
+      />
     <Registration candidates={index.candidates} onRegistered={refresh} t={t} />
   </section>
 }
 
 export default function ProjectsPage({ language, login }: { language: Language; login: string }) {
   const [hash, setHash] = useState(() => window.location.hash)
+  const visibility = useProjectVisibility(login)
   useEffect(() => {
     const change = () => setHash(window.location.hash)
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
-  return <ProjectWorkspace key={hash} language={language} login={login} hash={hash} />
+  return <ProjectWorkspace key={hash} language={language} login={login} hash={hash} visibility={visibility} />
 }
