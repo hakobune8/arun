@@ -283,16 +283,20 @@ func (c *Controller) Observe(ctx context.Context, key, wp string, obs WorkerObse
 }
 
 func (c *Controller) CancelExecution(ctx context.Context, key, wp, id string, generation int, reason string) (*State, error) {
-	return c.controlExecution(ctx, "cancel", key, wp, id, generation, reason)
+	return c.controlExecution(ctx, "cancel", key, wp, id, generation, reason, false)
 }
-func (c *Controller) Reassign(ctx context.Context, key, wp, id string, generation int, reason string) (*State, error) {
-	return c.controlExecution(ctx, "reassign", key, wp, id, generation, reason)
-}
-func (c *Controller) Resume(ctx context.Context, key, wp, reason string) (*State, error) {
-	return c.controlExecution(ctx, "resume", key, wp, "", 0, reason)
+func (c *Controller) CancelActiveExecution(ctx context.Context, key, wp, id string, generation int, reason string) (*State, error) {
+	return c.controlExecution(ctx, "cancel", key, wp, id, generation, reason, true)
 }
 
-func (c *Controller) controlExecution(ctx context.Context, action, key, wp, id string, generation int, reason string) (*State, error) {
+func (c *Controller) Reassign(ctx context.Context, key, wp, id string, generation int, reason string) (*State, error) {
+	return c.controlExecution(ctx, "reassign", key, wp, id, generation, reason, false)
+}
+func (c *Controller) Resume(ctx context.Context, key, wp, reason string) (*State, error) {
+	return c.controlExecution(ctx, "resume", key, wp, "", 0, reason, false)
+}
+
+func (c *Controller) controlExecution(ctx context.Context, action, key, wp, id string, generation int, reason string, activeOnly bool) (*State, error) {
 	reason = strings.TrimSpace(reason)
 	if !identifier.MatchString(key) || !identifier.MatchString(wp) || reason == "" || len(reason) > 2048 {
 		return nil, ErrInvalid
@@ -301,7 +305,7 @@ func (c *Controller) controlExecution(ctx context.Context, action, key, wp, id s
 	if err != nil {
 		return nil, err
 	}
-	st, err := c.controlLocked(action, key, wp, id, generation, reason)
+	st, err := c.controlLocked(action, key, wp, id, generation, reason, activeOnly)
 	lock.Close()
 	if err != nil || action == "cancel" {
 		return st, err
@@ -314,12 +318,16 @@ func (c *Controller) controlExecution(ctx context.Context, action, key, wp, id s
 	}
 	return latest, err
 }
-func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason string) (*State, error) {
+func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason string, activeOnly bool) (*State, error) {
 	st, err := c.snapshot()
 	if err != nil {
 		return nil, err
 	}
-	spec, _ := fingerprint([]any{c.planSHA, action, wp, id, gen, reason})
+	fields := []any{c.planSHA, action, wp, id, gen, reason}
+	if activeOnly {
+		fields = append(fields, activeOnly)
+	}
+	spec, _ := fingerprint(fields)
 	if old, ok := st.Operations[key]; ok {
 		if old.SpecSHA256 != spec {
 			return nil, ErrConflict
@@ -338,6 +346,9 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 		return nil, ErrConflict
 	}
 	if action != "resume" && (a.ID != id || a.Generation != gen) {
+		return nil, ErrConflict
+	}
+	if activeOnly && (a.Terminated || (w.State != "building" && w.State != "verifying" && w.State != "reconciling")) {
 		return nil, ErrConflict
 	}
 	handle := a.ID

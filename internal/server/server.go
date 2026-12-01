@@ -79,6 +79,8 @@ type Server struct {
 	legacyFences     sync.Map // project ID -> *sync.Mutex
 	projectRegistry  *Server  // on phase servers only
 	projectGitHub    projectGitHubClient
+	rfcRunner        rfcRunner
+	rfcCancels       sync.Map // RFC execution ID -> context.CancelFunc
 	projectsMu       sync.Mutex
 	projectDrivers   map[string]bool
 	rdadCancel       context.CancelFunc
@@ -169,6 +171,11 @@ func (s *Server) Start() error {
 			s.recoveryWorkers.Wait()
 		}()
 		s.recoverRegisteredProjects()
+		s.recoveryWorkers.Add(1)
+		go func() {
+			defer s.recoveryWorkers.Done()
+			s.runRemoteRFCs(s.rdadContext)
+		}()
 	} else if s.rdadPath != "" {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {
 			return fmt.Errorf("open RDAD phase: %w", err)

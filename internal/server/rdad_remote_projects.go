@@ -20,12 +20,13 @@ import (
 )
 
 type remoteRequest struct {
-	RepositoryID    int64  `json:"repositoryId,omitempty"`
-	ProjectID       string `json:"projectId,omitempty"`
-	Generation      *int64 `json:"generation"`
-	OperationID     string `json:"operationId"`
-	LegacyProjectID string `json:"legacyProjectId,omitempty"`
-	Name            string `json:"name,omitempty"`
+	RepositoryID          int64  `json:"repositoryId,omitempty"`
+	ProjectID             string `json:"projectId,omitempty"`
+	Generation            *int64 `json:"generation"`
+	OperationID           string `json:"operationId"`
+	LegacyProjectID       string `json:"legacyProjectId,omitempty"`
+	Name                  string `json:"name,omitempty"`
+	InitialIssueOperation string `json:"initialIssueOperation,omitempty"`
 }
 
 type remoteResult struct {
@@ -62,6 +63,7 @@ type remoteProjectView struct {
 	Goals           []remoteGoalView   `json:"goals"`
 	Pending         *remotePendingView `json:"pending,omitempty"`
 	HoldReason      string             `json:"holdReason,omitempty"`
+	RFC             *remoteRFCView     `json:"rfc,omitempty"`
 }
 
 func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
@@ -74,6 +76,7 @@ func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
 		}
 		return v
 	}
+	v.RFC = p.rfcView()
 	for i := range p.Goals {
 		g := &p.Goals[i]
 		v.Goals = append(v.Goals, remoteGoalView{g.OperationID, g.Issue})
@@ -111,6 +114,9 @@ func (s *Server) legacyPhase(id, actor string) (*Server, *rdadConfig, error) {
 func (s *Server) remoteHoldReason(p *remoteProject, actor string) string {
 	if p.Pending != nil {
 		return "Issue 作成の結果を確認中です。所管者が起票結果を照合してください。"
+	}
+	if reason := p.rfcHoldReason(); reason != "" {
+		return reason
 	}
 	if p.LegacyProjectID == "" {
 		return ""
@@ -213,6 +219,18 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 		remoteFailure(w, rdad.ErrForbidden)
 		return
 	}
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/rfc/decide"); ok {
+		s.handleRemoteRFCDecision(w, r, user, id)
+		return
+	}
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/rfc/stop"); ok {
+		s.handleRemoteRFCStop(w, r, user, id)
+		return
+	}
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/rfc/restart"); ok {
+		s.handleRemoteRFCRestart(w, r, user, id)
+		return
+	}
 	if id, op, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/issues/"); ok {
 		s.handleRemoteIssue(w, r, user, id, op)
 		return
@@ -234,13 +252,14 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 			remoteFailure(w, rdad.ErrInvalid)
 			return
 		}
-		if in.RepositoryID <= 0 || in.ProjectID != "" || in.LegacyProjectID != "" && !projectIDPattern.MatchString(in.LegacyProjectID) {
+		if in.RepositoryID <= 0 || in.ProjectID != "" || in.LegacyProjectID != "" && !projectIDPattern.MatchString(in.LegacyProjectID) ||
+			in.InitialIssueOperation != "" && (in.LegacyProjectID != "" || !remoteOperationID.MatchString(in.InitialIssueOperation)) {
 			remoteFailure(w, rdad.ErrInvalid)
 			return
 		}
 		result, err = s.linkRemote(r, user, &in)
 	} else {
-		if in.RepositoryID != 0 || in.LegacyProjectID != "" || in.Name != "" {
+		if in.RepositoryID != 0 || in.LegacyProjectID != "" || in.Name != "" || in.InitialIssueOperation != "" {
 			remoteFailure(w, rdad.ErrInvalid)
 			return
 		}
@@ -286,6 +305,14 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			for i := range rec.Generations {
 				p := &rec.Generations[i]
 				view := remoteView(p, live)
+				if view.RFC != nil {
+					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
+					view.RFC.CanDecide = owner && view.RFC.State == "ready"
+					view.RFC.CanStop = owner && (view.RFC.State == "queued" || view.RFC.State == "running")
+					view.RFC.CanRestart = owner && s.rfcRunner != nil && g.RFCPreparation != nil &&
+						time.Now().Before(g.RFCPreparation.Expires) && g.RFCPreparation.Units > p.RFC.TotalUsedUnits &&
+						p.RFC.ReservedUnits == 0 && (view.RFC.State == "stopped" || view.RFC.State == "canceled" || view.RFC.State == "returned")
+				}
 				if p.State == "active" {
 					active = true
 					if live {
@@ -328,7 +355,7 @@ func remoteReplay(rec *remoteRecord, in *remoteRequest, actor string, link bool)
 				name = p.Name
 			}
 			if link && strings.EqualFold(p.LinkedBy, actor) && p.Generation-1 == *in.Generation &&
-				p.LegacyProjectID == in.LegacyProjectID && name == in.Name {
+				p.LegacyProjectID == in.LegacyProjectID && name == in.Name && p.originalIssueOperation() == in.InitialIssueOperation {
 				return &remoteResult{p.ID, p.Generation, "active"}, nil
 			}
 			return nil, rdad.ErrConflict
@@ -412,6 +439,10 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 		name = repo.FullName
 	}
 	p := remoteProject{ID: remoteID(repo.ID), Host: "github.com", RepositoryID: repo.ID, Name: name, CustomName: in.Name != "", FullName: repo.FullName, State: "active", Generation: *in.Generation + 1, LinkedBy: user.Login, LinkOperation: in.OperationID, LegacyProjectID: in.LegacyProjectID, Goals: []remoteGoal{}}
+	if in.InitialIssueOperation != "" {
+		p.RFC = &remoteRFC{OriginalOperation: in.InitialIssueOperation, SourceOperation: in.InitialIssueOperation,
+			Expires: user.ExpiresAt, InstallationID: current.InstallationID}
+	}
 	rec.Generations = append(rec.Generations, p)
 	if err := s.writeRemoteRecord(repo.ID, rec); err != nil {
 		return nil, err

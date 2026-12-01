@@ -13,7 +13,7 @@ import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
-type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'decision_required' | 'stopped' | 'complete'
+type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'decision_required' | 'stopping' | 'stopped' | 'complete'
 type ProjectChoice = { id: string; name: string }
 type DecisionLink = { wp: string; requestId: string; expires: string }
 type Project = ProjectChoice & RecoveryFields & {
@@ -24,7 +24,7 @@ type Project = ProjectChoice & RecoveryFields & {
   planApprovals?: { wp: string; revisionDigest: string; expires: string }[]
   revisionLinks?: RevisionLink[]
   phase: string
-  status: 'not_started' | 'in_progress' | 'decision_required' | 'stopped' | 'complete' | 'unavailable'
+  status: 'not_started' | 'in_progress' | 'decision_required' | 'stopping' | 'stopped' | 'complete' | 'unavailable'
   completed: number
   total: number
   work?: { id: string; status: WorkStatus }[]
@@ -59,6 +59,7 @@ function stage(project: Project, t: T) {
     case 'in_progress': return t('In progress', '進行中')
     case 'decision_required': return project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length
       ? t('Your decision needed', 'あなたの判断待ち') : t('Awaiting a decision', '判断待ち')
+    case 'stopping': return t('Checking worker shutdown', 'ワーカーの停止を確認中')
     case 'stopped': return t('Stopped', '停止')
     case 'complete': return t('Complete', '完了')
     case 'unavailable': return t('Status unavailable', '取得失敗')
@@ -76,6 +77,7 @@ function nextStep(project: Project, login: string, t: T) {
   if (project.status === 'stopped' && project.reason === signedEvidenceUnavailable) {
     return evidenceRecoveryStep(project.owner || project.nextActor || '', login, t)
   }
+  if (project.status === 'stopping') return t('ARUN checks worker termination and settles usage.', 'ARUN がワーカーの終了と費用を照合します。')
   if (currentPlan(project) && !project.decisions.length) return ''
   const actor = project.nextActor || t('the project owner', 'プロジェクトオーナー')
   switch (project.status) {
@@ -152,6 +154,7 @@ function ProjectProgress({ project, t }: { project: Project; t: T }) {
     pending: t('Queued', '着手待ち'),
     in_progress: t('In progress', '進行中'),
     decision_required: t('Awaiting a decision', '判断待ち'),
+    stopping: t('Stopping worker', '停止確認中'),
     stopped: t('Stopped', '停止'),
     complete: t('Complete', '完了'),
   }
@@ -244,6 +247,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
   const t: T = (en, ja) => language === 'ja' ? ja : en
   const route = projectRoute(hash)
   const [index, setIndex] = useState<Index | null>(null)
+  const [rfcDecisions, setRFCDecisions] = useState(0)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState<unknown>(null)
   const [revision, setRevision] = useState(0)
@@ -338,16 +342,17 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
       <div><h1 className="text-2xl font-semibold">{t('Projects', 'プロジェクト一覧')}</h1>
         <p className="mt-2 flex flex-wrap gap-x-2 text-soft">
           <span>{t('Awaiting your decision', '自分の判断待ち')}</span>
-          <span>{(approvals > 0 || proposals > 0) && t('Artifacts ', '成果物 ')}<strong data-testid="my-decision-count" className="text-ink">{count}</strong>{t('', '件')}</span>
+          <span>{(approvals > 0 || proposals > 0 || rfcDecisions > 0) && t('Artifacts ', '成果物 ')}<strong data-testid="my-decision-count" className="text-ink">{count}</strong>{t('', '件')}</span>
           {approvals > 0 && <span>{t('Restart plans ', '再開計画 ')}<strong data-testid="my-plan-approval-count" className="text-ink">{approvals}</strong>{t('', '件')}</span>}
           {proposals > 0 && <span>{t('Proposals ', '変更案 ')}<strong data-testid="my-proposal-count" className="text-ink">{proposals}</strong>{t('', '件')}</span>}
+          {rfcDecisions > 0 && <span>RFC <strong data-testid="my-rfc-count" className="text-ink">{rfcDecisions}</strong>{t('', '件')}</span>}
           {projects.some(project => project.status === 'unavailable') && <span>({t('available projects only', '取得できたプロジェクトのみ')})</span>}
         </p>
       </div>
       <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    <RemoteProjects {...remotes} hiddenDecisions={hiddenDecisions}
+    <RemoteProjects {...remotes} hiddenDecisions={hiddenDecisions} onRFCDecisions={setRFCDecisions}
       renderWorkCards={(sources, showHidden, archived) => projects
         .filter(project => !archived.has(project.id) && visibility.hidden.has(workVisibilityKey(project.id)) === showHidden)
         .map(project => <ProjectCard key={project.id} project={project} source={sources.get(project.id)} login={login}

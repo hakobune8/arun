@@ -279,7 +279,7 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	if path == "projects/remotes" || path == "projects/remotes/link" || path == "projects/remotes/unlink" ||
-		strings.HasPrefix(path, "projects/remotes/") && strings.Contains(path, "/issues/") {
+		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.HasSuffix(path, "/rfc/decide") || strings.HasSuffix(path, "/rfc/stop") || strings.HasSuffix(path, "/rfc/restart")) {
 		s.handleRemoteProjects(w, r, user, strings.TrimPrefix(path, "projects/remotes"))
 		return
 	}

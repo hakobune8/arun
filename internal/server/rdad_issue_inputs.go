@@ -40,15 +40,18 @@ type remotePending struct {
 }
 
 type issueInput struct {
-	Generation  int64  `json:"generation"`
-	OperationID string `json:"operationId"`
-	Issue       string `json:"issue,omitempty"`
-	Title       string `json:"title,omitempty"`
-	Body        string `json:"body,omitempty"`
+	Generation              int64  `json:"generation"`
+	OperationID             string `json:"operationId"`
+	Issue                   string `json:"issue,omitempty"`
+	Title                   string `json:"title,omitempty"`
+	Body                    string `json:"body,omitempty"`
+	PreviousSourceOperation string `json:"previousSourceOperation,omitempty"`
 }
 
 func (i *issueInput) valid(action string) bool {
-	if i.Generation < 1 || !remoteOperationID.MatchString(i.OperationID) {
+	if i.Generation < 1 || !remoteOperationID.MatchString(i.OperationID) ||
+		i.PreviousSourceOperation != "" && (!remoteOperationID.MatchString(i.PreviousSourceOperation) ||
+			i.PreviousSourceOperation == i.OperationID || action == "reconcile") {
 		return false
 	}
 	switch action {
@@ -122,6 +125,9 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 	if liveGrant.InstallationID != grant.InstallationID {
 		return nil, nil, false, rdad.ErrConflict
 	}
+	if p.RFC != nil && p.RFC.SourceOperation == op.input.OperationID && !strings.EqualFold(p.LinkedBy, op.actor) {
+		return nil, nil, false, rdad.ErrForbidden
+	}
 	if done, err := op.completed(p); done != nil || err != nil {
 		return done, nil, false, err
 	}
@@ -147,11 +153,14 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 	if p.Pending != nil && op.action == "create" {
 		return nil, nil, false, rdad.ErrConflict
 	}
+	if op.action == "create" && (!canCreate || !liveGrant.AllowCreate) {
+		return nil, nil, false, rdad.ErrForbidden
+	}
+	if err := s.replaceRFCSource(p, op); err != nil {
+		return nil, nil, false, err
+	}
 	if op.action == "read" {
 		return nil, nil, false, nil
-	}
-	if !canCreate || !liveGrant.AllowCreate {
-		return nil, nil, false, rdad.ErrForbidden
 	}
 	var nonce [24]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
@@ -211,6 +220,7 @@ func (op *issueOperation) finish(s *Server, grant remoteRepositoryGrant, issue *
 		return nil, rdad.ErrConflict
 	}
 	p.Goals = append(p.Goals, remoteGoal{OperationID: op.input.OperationID, RequestSHA256: digest, Issue: *issue})
+	p.acceptRFCSource(op, issue)
 	if err := s.saveRemoteProject(p); err != nil {
 		return nil, err
 	}

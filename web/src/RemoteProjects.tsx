@@ -6,19 +6,22 @@ import type { T } from './rdadApi'
 import { ProjectVisibilityAction } from './ProjectVisibility'
 import { workVisibilityKey } from './useProjectVisibility'
 import type { ProjectVisibility } from './useProjectVisibility'
+import { RemoteRFC } from './RemoteRFC'
+import { rfcLabel, rfcNext } from './remoteRFCState'
+import type { RFC } from './remoteRFCState'
 
 type Repository = { repositoryId: number; fullName: string; canCreate: boolean; canLink: boolean }
 type Issue = { id: number; repositoryId: number; number: number; url: string; title: string; body: string | null; updatedAt: string }
 export type RemoteProject = {
   id: string; name: string; repositoryId: number; fullName: string; generation: number; state: 'active' | 'unlinked'
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
-  holdReason?: string; legacyProjectId?: string
+  holdReason?: string; legacyProjectId?: string; rfc?: RFC
 }
 type Remotes = { repositories: Repository[]; projects: RemoteProject[] }
 type Legacy = { id: string; name: string; owner?: string }
 type Props = {
   t: T; login: string; legacyProjects: Legacy[]; hash: string; legacyId?: string; refreshVersion: number; emptyLocal: boolean
-  visibility: ProjectVisibility; hiddenDecisions?: number
+  visibility: ProjectVisibility; hiddenDecisions?: number; onRFCDecisions?: (count: number) => void
   renderWorkCards?: (sources: ReadonlyMap<string, RemoteProject>, showHidden: boolean, archived: ReadonlySet<string>) => ReactNode[]
 }
 const base = 'projects/remotes'
@@ -61,9 +64,10 @@ function storeIssueOperation(key: string, id: string) {
   try { if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key) } catch { /* The server also holds the operation. */ }
 }
 
-function issuePost(project: RemoteBinding, action: IssueDraft['mode'] | 'reconcile', operationId: string, draft: IssueDraft) {
+function issuePost(project: RemoteBinding, action: IssueDraft['mode'] | 'reconcile', operationId: string, draft: IssueDraft, previousSourceOperation?: string) {
   return post<IssueResult>(encodeURIComponent(project.id) + '/issues/' + action, {
     generation: project.generation, operationId,
+    ...(previousSourceOperation && {previousSourceOperation}),
     ...(action === 'read' && {issue: draft.issue.trim()}),
     ...(action === 'create' && {title: draft.title.trim(), body: draft.body}),
   })
@@ -108,6 +112,7 @@ function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
   if (!canRead) return t('Read access unavailable', '読取不可')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
+  if (p.rfc?.state) return rfcLabel(p.rfc.state, t)
   if (!p.legacyProjectId) return t('Not started', '未着手')
   return p.goals?.length ? '' : t('No source issue yet', '起点 Issue 未設定')
 }
@@ -127,12 +132,16 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
       #{lastIssue.number} {lastIssue.title}
     </p>}
     {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>}
-    {canRead && !pending && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}
+    {canRead && !pending && !project.rfc?.state && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}
   </>
 }
 
 export function RepositoryAction({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
-  if (!canRead || project.state === 'unlinked' || (!project.pending && project.goals?.length)) return null
+  if (!canRead || project.state === 'unlinked') return null
+  if (project.rfc?.state === 'ready' && !project.pending) {
+    return <a className={primary} href={remoteLink(project)}>{t('Review RFC', 'RFC を確認')}</a>
+  }
+  if (!project.pending && project.goals?.length) return null
   return <a className={button} href={remoteLink(project)}>
     {project.pending ? t('Check creation result', '起票結果を照合') : t('Add a source issue', '起点 Issue を登録')}
   </a>
@@ -150,7 +159,10 @@ function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProje
       </div>
       {project.name !== project.fullName && <p className={'text-sm text-soft ' + wrap}>{project.fullName}</p>}
     </header>
-    <div className="grid min-w-0 content-start gap-2"><RepositoryStatus project={project} canRead={canRead} t={t} /></div>
+    <div className="grid min-w-0 content-start gap-2">
+      <RepositoryStatus project={project} canRead={canRead} t={t} />
+      {active && canRead && !project.pending && project.rfc?.state && <p className="text-sm">{rfcNext(project.rfc, t)}</p>}
+    </div>
     <div className="grid gap-2"><RepositoryAction project={project} canRead={canRead} t={t} />{restore}</div>
   </article>
 }
@@ -171,14 +183,14 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
   const [review, setReview] = useState(false)
   const [linked, setLinked] = useState<{project: RemoteBinding; repo: Repository} | null>(null)
   const [awaitingIssue, setAwaitingIssue] = useState(false)
-  const operation = useRef({ key: '', id: '' })
+  const operation = useRef({ key: '', id: '', sourceId: '' })
   const choices = index.repositories.filter(r => r.canLink && !index.projects.some(p => p.repositoryId === r.repositoryId && p.state === 'active'))
   const repo = linked?.repo ?? choices.find(r => r.repositoryId === repoId)
   const legacyChoices = legacy.filter(l => !index.projects.some(p => p.legacyProjectId === l.id))
   const legacyTarget = showLegacy ? legacyChoices.find(l => l.id === legacyId) : undefined
   const action = repo?.canCreate ? draft.mode : 'read'
   const confirming = !legacyTarget && action === 'create' && review
-  const issueOperation = useRef({key: '', id: ''})
+  const issueOperation = useRef({key: '', id: '', previous: '', rejected: false})
   const ready = legacyTarget || (action === 'read' ? draft.issue.trim() : draft.title.trim())
 
   async function register(repo: Repository) {
@@ -196,21 +208,33 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
       if (!project) {
         const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation))
         const key = JSON.stringify([repo.repositoryId, generation, legacyTarget?.id, projectName])
-        if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID()}
+        if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID(), sourceId: legacyTarget ? '' : crypto.randomUUID()}
         project = await post<RemoteBinding>('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current.id,
-          ...(legacyTarget && { legacyProjectId: legacyTarget.id }), ...(projectName && { name: projectName }) })
+          ...(legacyTarget && { legacyProjectId: legacyTarget.id }), ...(projectName && { name: projectName }),
+          ...(operation.current.sourceId && { initialIssueOperation: operation.current.sourceId }) })
         if (!project.id || project.generation !== generation + 1 || project.state !== 'active') throw new Error('Registration reply did not match')
-        operation.current = {key: '', id: ''}
+        issueOperation.current = {key: '', id: operation.current.sourceId, previous: '', rejected: false}
+        operation.current = {key: '', id: '', sourceId: ''}
       }
       if (!legacyTarget) {
         setLinked({project, repo})
         const key = JSON.stringify([project.id, project.generation, action, action === 'read' ? draft.issue.trim() : [draft.title.trim(), draft.body]])
-        if (issueOperation.current.key !== key) issueOperation.current = {key, id: crypto.randomUUID()}
+        const previous = issueOperation.current
+        if (previous.key && (previous.key !== key || previous.rejected)) {
+          const check = await issuePost(project, 'reconcile', previous.id, draft)
+          if (check.operationId !== previous.id || check.status !== 'not_submitted') {
+            setAwaitingIssue(true)
+            return
+          }
+          issueOperation.current = {key, id: crypto.randomUUID(), previous: previous.id, rejected: false}
+        } else {
+          issueOperation.current.key = key
+        }
         const pendingKey = issueOperationKey(login, project)
         if (action === 'create') storeIssueOperation(pendingKey, issueOperation.current.id)
         try {
           const id = issueOperation.current.id
-          const result = await issuePost(project, action, id, draft)
+          const result = await issuePost(project, action, id, draft, issueOperation.current.previous)
           const pending = action === 'create' && result.status === 'pending'
           if (result.operationId !== id || (!pending && result.issue?.repositoryId !== repo.repositoryId)) {
             throw new Error('Issue reply did not match')
@@ -227,7 +251,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
           }
           if (action === 'create') {
             storeIssueOperation(pendingKey, '')
-            issueOperation.current = {key: '', id: ''}
+            issueOperation.current.rejected = true
             setReview(false)
           }
           throw err
@@ -258,7 +282,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
         if (linked) changed()
         setRepoId(0); setName(''); setLegacyId(''); setShowLegacy(false); setError('')
         setDraft(emptyIssue); setReview(false); setLinked(null); setAwaitingIssue(false)
-        issueOperation.current = {key: '', id: ''}
+        issueOperation.current = {key: '', id: '', previous: '', rejected: false}
         trigger.current?.focus()
       }}>
       <h2 id={title} className="text-xl font-semibold">{t('New project', '新規プロジェクト')}</h2>
@@ -296,6 +320,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
           </details>}
           {repo && !legacyTarget && <section className="grid gap-3 border-t border-line pt-3" aria-label={t('Source issue', '起点 Issue')}>
             <h3 className="font-semibold">{confirming ? t('Review the new source issue', '起点 Issue の作成内容を確認') : t('Source issue', '起点 Issue')}</h3>
+            <p className="text-sm text-soft">{t('After the source issue is saved, the agent will draft the RFC.', '起点 Issue の登録後、エージェントが RFC 案を作成します。')}</p>
             <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
           </section>}
           {linked && <p role="status" className="text-sm text-soft">
@@ -363,13 +388,21 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     if (creating.current) return
     creating.current = true; setBusy(true); setMessage(''); setError('')
     let id = pendingId
-    if (action === 'read') {
+    let previousSourceOperation: string | undefined
+    if (action !== 'reconcile' && p.rfc && !p.rfc.state) {
+      if (p.rfc.sourceCanceled) {
+        previousSourceOperation = p.rfc.sourceOperation
+        id = crypto.randomUUID()
+      } else {
+        id = p.rfc.sourceOperation
+      }
+    } else if (action === 'read') {
       if (readOperation.current.input !== draft.issue.trim()) readOperation.current = {input: draft.issue.trim(), id: crypto.randomUUID()}
       id = readOperation.current.id
-    }
-    if (action === 'create') { id = crypto.randomUUID(); remember(id) }
+    } else if (action === 'create') id = crypto.randomUUID()
+    if (action === 'create') remember(id)
     try {
-      const result = await issuePost(p, action, id, draft)
+      const result = await issuePost(p, action, id, draft, previousSourceOperation)
       if (action === 'reconcile' && result.status === 'not_submitted') {
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
@@ -464,7 +497,7 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
   </section>
 }
 
-export default function RemoteProjects({ t, login, legacyProjects, hash, legacyId, refreshVersion, emptyLocal, visibility, hiddenDecisions = 0, renderWorkCards }: Props) {
+export default function RemoteProjects({ t, login, legacyProjects, hash, legacyId, refreshVersion, emptyLocal, visibility, hiddenDecisions = 0, onRFCDecisions, renderWorkCards }: Props) {
   const [index, setIndex] = useState<Remotes | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [revision, setRevision] = useState(0)
@@ -483,6 +516,14 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     }).catch(e => { if (!controller.signal.aborted) setError(e) })
     return () => controller.abort()
   }, [revision, refreshVersion])
+  useEffect(() => {
+    if (!index?.projects.some(p => p.state === 'active' && (p.rfc?.state === 'queued' || p.rfc?.state === 'running' || p.rfc?.state === 'stopping'))) return
+    const timer = window.setTimeout(() => setRevision(value => value + 1), 2000)
+    return () => window.clearTimeout(timer)
+  }, [index])
+  useEffect(() => {
+    onRFCDecisions?.(error ? 0 : index?.projects.filter(p => p.state === 'active' && p.rfc?.canDecide).length ?? 0)
+  }, [index, error, onRFCDecisions])
   const back = <a className="justify-self-start text-sm text-cyan-os underline" href="#projects">{t('Back to all projects', 'プロジェクト一覧に戻る')}</a>
   const sources = new Map<string, RemoteProject>()
   const readableRepos = new Set(index?.repositories.map(r => r.repositoryId))
@@ -511,6 +552,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   }
   const activeCards = cards(false)
   const hiddenCards = cards(true)
+  const hiddenTotal = hiddenDecisions + standalone.filter(p => p.rfc?.canDecide && visibility.hidden.has(remoteVisibilityKey(p, legacyProjects))).length
   const projectGrid = 'project-grid grid min-w-0 gap-3 md:grid-cols-2'
   const overview = (content?: ReactNode, actions?: ReactNode) => activeCards.length || hiddenCards.length || content || actions
     ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>
@@ -519,8 +561,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       {hiddenCards.length > 0 && <details className={panel} data-testid="hidden-projects">
         <summary className="cursor-pointer font-semibold">
           {t('Hidden projects', '非表示のプロジェクト')} <span className="text-sm font-normal text-soft">({hiddenCards.length})</span>
-          {hiddenDecisions > 0 && <span className="ml-2 inline-block whitespace-nowrap text-sm font-normal text-amber-os">
-            {t('Awaiting your decision', '自分の判断待ち')} {hiddenDecisions}{t('', '件')}
+          {hiddenTotal > 0 && <span className="ml-2 inline-block whitespace-nowrap text-sm font-normal text-amber-os">
+            {t('Awaiting your decision', '自分の判断待ち')} {hiddenTotal}{t('', '件')}
           </span>}
         </summary>
         <p className="mt-2 text-sm text-soft">{t('These projects are hidden in this browser. Work and decisions continue.', 'このブラウザで非表示にしています。作業と判断は継続します。')}</p>
@@ -554,11 +596,22 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
         {p.name !== p.fullName && <p className="mt-1 text-sm text-soft">{p.fullName}</p>}
         <p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{status && <span>{status}</span>}</p>
-        {p.state === 'active' && repo && !p.legacyProjectId && !p.pending && <p className="mt-1 text-sm text-soft">
+        {p.state === 'active' && repo && !p.legacyProjectId && !p.pending && !p.rfc?.state && <p className="mt-1 text-sm text-soft">
           {t('The phase plan has not been set up.', 'Phase の計画は未設定です。')}
         </p>}
       </header>
       {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Work and decisions', '作業と判断履歴')}{linkedProject && ' (' + linkedProject.name + ')'}</a>}
+      {p.rfc?.state && <RemoteRFC key={p.rfc.version || p.rfc.executionTarget} rfc={p.rfc} source={p.goals.find(goal => goal.operationId === p.rfc?.sourceOperation)?.issue}
+        save={async (action, reason) => {
+          await post(encodeURIComponent(p.id) + '/rfc/decide', {generation: p.generation, version: p.rfc?.version, action, reason})
+          reload()
+        }} stop={async reason => {
+          await post(encodeURIComponent(p.id) + '/rfc/stop', {generation: p.generation, executionId: p.rfc?.executionTarget, reason})
+          reload()
+        }} restart={async () => {
+          await post(encodeURIComponent(p.id) + '/rfc/restart', {generation: p.generation, executionId: p.rfc?.executionTarget})
+          reload()
+        }} t={t} />}
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>

@@ -35,10 +35,11 @@ func (s *Server) remoteGitHub() projectGitHubClient {
 }
 
 type remoteRepositoryGrant struct {
-	RepositoryID   int64    `json:"repositoryId"`
-	InstallationID int64    `json:"installationId"`
-	Actors         []string `json:"actors"`
-	AllowCreate    bool     `json:"allowCreate"`
+	RepositoryID   int64                `json:"repositoryId"`
+	InstallationID int64                `json:"installationId"`
+	Actors         []string             `json:"actors"`
+	AllowCreate    bool                 `json:"allowCreate"`
+	RFCPreparation *rfcPreparationGrant `json:"rfcPreparation,omitempty"`
 }
 
 func validateRemoteGrants(grants []remoteRepositoryGrant) error {
@@ -95,6 +96,7 @@ type remoteProject struct {
 	LegacyProjectID         string         `json:"legacyProjectId,omitempty"`
 	Goals                   []remoteGoal   `json:"goals"`
 	Pending                 *remotePending `json:"pending,omitempty"`
+	RFC                     *remoteRFC     `json:"rfc,omitempty"`
 	LinkedBy                string         `json:"linkedBy"`
 	LinkOperation           string         `json:"linkOperation"`
 	UnlinkedBy              string         `json:"unlinkedBy,omitempty"`
@@ -133,6 +135,9 @@ func (p *remoteProject) checkRecordSize(size int) error {
 		limit -= 4096
 		if p.Pending != nil {
 			limit -= arungh.MaxProjectIssueJSON + 1024
+		}
+		if p.RFC != nil && p.RFC.Draft == nil {
+			limit -= maxRFCDraftBytes + 2048
 		}
 	}
 	if size > limit {

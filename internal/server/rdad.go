@@ -862,16 +862,21 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 			ExecutionID string `json:"executionId,omitempty"`
 			Generation  int    `json:"generation,omitempty"`
 			Reason      string `json:"reason"`
+			ActiveOnly  bool   `json:"activeOnly,omitempty"`
 		}
 		if err := rdadJSON(r, w, &body); err != nil || body.Key == "" || body.WP == "" || strings.TrimSpace(body.Reason) == "" ||
 			(path != "resume" && (body.ExecutionID == "" || body.Generation < 1)) ||
-			(path == "resume" && (body.ExecutionID != "" || body.Generation != 0)) {
+			(path == "resume" && (body.ExecutionID != "" || body.Generation != 0)) || (path != "cancel" && body.ActiveOnly) {
 			rdadFailure(w, 400, "invalid execution control request")
 			return
 		}
 		switch path {
 		case "cancel":
-			state, err = c.CancelExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			if body.ActiveOnly {
+				state, err = c.CancelActiveExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			} else {
+				state, err = c.CancelExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			}
 		case "reassign":
 			state, err = c.Reassign(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
 		case "resume":

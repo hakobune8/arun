@@ -191,6 +191,9 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 					}
 				}
 			}
+		case "cancel_requested":
+			status, actor, rank = "stopping", "ARUN", 2
+			row.HasPendingRecovery = true
 		case "blocked", "failed", "rejected", "changes_requested", "canceled", "awaiting_proposal", "indeterminate":
 			status, actor, rank = "stopped", p.Owner, 2
 		}
@@ -222,7 +225,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
-		if rev != nil && w.BlockedKind != rdad.SignedEvidenceHold {
+		if rev != nil && w.State != "cancel_requested" && w.BlockedKind != rdad.SignedEvidenceHold {
 			link := currentRevisionLink(st.ActivePlanSHA256, w, pending)
 			if link != nil {
 				row.RevisionLinks = append(row.RevisionLinks, *link)

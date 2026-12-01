@@ -106,7 +106,7 @@ export async function checkRemoteProjects(browser, origin, width) {
         p.pending={operationId:payload.operationId,title:payload.title}
         if (loseResponse) {loseResponse=false; return route.abort('connectionreset')}
       } else if (op.endsWith('/reconcile')) {
-        if (payload.operationId===unsentId) return route.fulfill({json:{status:'not_submitted',operationId:unsentId}})
+        if (payload.operationId===unsentId || !p.pending) return route.fulfill({json:{status:'not_submitted',operationId:payload.operationId}})
         assert.equal(payload.operationId,p.pending.operationId)
         p.goals.push({operationId:payload.operationId,issue:ticket(p,p.generation===2?10:payload.operationId==='other-tab'?9:8,p.pending.title,'確認した本文。\n\n<!-- arun:issue-operation='+payload.operationId+' -->')})
         delete p.pending
@@ -178,7 +178,9 @@ export async function checkRemoteProjects(browser, origin, width) {
     if (!legacy && !newIssue) {
       await dialog.getByRole('alert').filter({hasText:'紐付け先と異なるリポジトリ'}).waitFor()
       await dialog.getByLabel('Issue 番号または URL').fill('https://github.com/'+repo.fullName+'/issues/7')
+      const sourceSaved = page.waitForResponse(response => response.url().endsWith('/issues/read') && response.ok())
       await submit.click()
+      await sourceSaved
       assert.equal(writes.slice(before).filter(w=>w.op.endsWith('/read')).length,2)
     }
     if (newIssue && width===1440) {

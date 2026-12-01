@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import ArtifactPreview from './ArtifactPreview'
 import ExecutionPlan from './ExecutionPlan'
+import ExecutionStop from './ExecutionStop'
 import useDeadlineClock from './useDeadlineClock'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
@@ -34,7 +35,7 @@ type Verification = {
   }
 }
 type Attempt = {
-  id: string; number: number; state: string; baseSHA: string; candidateSHA?: string
+  id: string; number: number; generation?: number; terminated?: boolean; state: string; baseSHA: string; candidateSHA?: string
   verification?: Verification; rechecks?: Verification[]
 }
 type Check = { attempt: Attempt; recheck: number; result: Verification }
@@ -566,11 +567,12 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision])
 
   useEffect(() => {
-    if (!projectId) return
     const visible = Object.values(snapshot?.phase?.work ?? {})
+    if (!projectId && !visible.some(work => work.state === 'cancel_requested')) return
     const pending = visible.some(work => {
       if (executionWP && work.id !== executionWP) return false
       if (initialProposalWP && (work.id !== initialProposalWP || initialProposalTarget !== proposalTarget(work.recoveryRequest))) return false
+      if (work.state === 'cancel_requested') return true
       const plan = work.planRevision
       if (selectedRevision && plan?.revisionDigest !== selectedRevision) return false
       if (plan?.status === 'ready') return true
@@ -729,6 +731,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         const comparison = phase.comparisons?.[work.id]
         const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
         const attempts = work.attempts ?? []
+        const execution = attempts.at(-1)
+        const canStop = execution?.generation && !execution.terminated && ['building','verifying','reconciling'].includes(work.state) &&
+          snapshot.overview.role === 'owner' && snapshot.overview.operations.includes('cancel') &&
+          !snapshot.overview.revoked && Date.now() < Date.parse(snapshot.overview.expires)
         const checks = checksFor(attempts)
         const current = request && matchingCheck(request, checks)
         const revisionLink = revisionLinks?.find(link => link.wp === work.id && link.revisionDigest === work.planRevision?.revisionDigest)
@@ -737,6 +743,12 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
             <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') :
               myDecision ? t('Your decision needed', 'あなたの判断待ち') : workLabel(work.state, t)}</span></div>
+          {canStop && execution && <ExecutionStop key={execution.id} target={work.id + ' / ' + execution.id}
+            save={async (reason, key) => {
+              await read(path + 'cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({key, wp: work.id, executionId: execution.id, generation: execution.generation, reason, activeOnly: true})})
+              setRevision(value => value + 1)
+            }} t={t} />}
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}

@@ -1,0 +1,58 @@
+import type { T } from './rdadApi'
+
+export type RFCDecisionAction = 'adopt' | 'return' | 'decline'
+
+export type RFC = {
+  state: '' | 'queued' | 'running' | 'ready' | 'stopped' | 'stopping' | 'canceled' | 'adopted' | 'returned' | 'declined'
+  sourceOperation: string
+  sourceCanceled?: boolean
+  reason?: string
+  version?: string
+  canDecide?: boolean
+  canStop?: boolean
+  canRestart?: boolean
+  executionTarget?: string
+  cancellation?: {actor: string; reason: string; at: string}
+  draft?: {goal: string; scope: string[]; acceptance: string[]; openIssues?: string[]}
+  decision?: {action: RFCDecisionAction; actor: string; reason?: string; at: string}
+}
+
+export function rfcLabel(state: RFC['state'], t: T) {
+  switch (state) {
+    case 'queued': return t('RFC preparation queued', 'RFC 準備待ち')
+    case 'running': return t('Drafting RFC', 'RFC 作成中')
+    case 'ready': return t('Awaiting RFC decision', 'RFC の判断待ち')
+    case 'stopped': return t('RFC preparation stopped', 'RFC 準備停止')
+    case 'stopping': return t('Checking worker shutdown', 'ワーカーの停止を確認中')
+    case 'canceled': return t('Worker stopped', 'ワーカー停止済み')
+    case 'adopted': return t('RFC adopted', 'RFC 採択済み')
+    case 'returned': return t('RFC returned', 'RFC 差戻し')
+    case 'declined': return t('RFC declined', 'RFC 見送り')
+    default: return ''
+  }
+}
+
+export function rfcNext(rfc: RFC, t: T) {
+  switch (rfc.state) {
+    case 'queued': return t('ARUN checks the source issue and preparation permissions.', 'ARUN が起点 Issue と準備の権限を確認します。')
+    case 'running': return t('The agent is drafting the goal and acceptance conditions.', 'エージェントが Goal と受入条件を下書きしています。')
+    case 'ready': return rfc.canDecide ? t('Review the draft and record your decision.', 'RFC 案を確認して判断してください。')
+      : t('The project owner reviews the RFC.', '所管者が RFC 案を判断します。')
+    case 'adopted': return t('Next is the Contract Gate.', '次は Contract Gate です。')
+    case 'stopping': return t('ARUN is reconciling the worker shutdown and usage.', 'ARUN がワーカーの終了と費用を照合しています。')
+    case 'canceled': return rfc.canRestart ? t('The owner can request a restart if needed.', '必要に応じて所管者が再開を依頼できます。')
+      : t('The owner checks the permissions and budget before restarting.', '所管者が再開の権限と予算を確認してください。')
+    case 'returned': return t('The project owner checks the reason before requesting a new draft.', '所管者が差戻し理由を確認します。')
+    case 'declined': return t('The RFC decision is recorded.', '見送りを記録しました。')
+    case 'stopped':
+      switch (rfc.reason) {
+        case 'runner_unavailable': return t('The operator needs to configure the RFC preparation worker.', '運用担当者が RFC 準備の実行環境を確認してください。')
+        case 'budget_unavailable': return t('The operator checks the RFC preparation budget.', '運用担当者が RFC 準備の予算を確認してください。')
+        case 'access_denied': return t('The operator checks the repository and preparation grants.', '運用担当者がリポジトリと準備の権限を確認してください。')
+        case 'outcome_unknown': return t('The operator reconciles the preparation result and reservation.', '運用担当者が準備結果と予約を照合してください。')
+        case 'source_unavailable': return t('The owner checks the saved source issue.', '所管者が登録した起点 Issue を確認してください。')
+        default: return t('The operator checks why the draft could not be verified.', '運用担当者が RFC 案を確認できない理由を調べてください。')
+      }
+    default: return ''
+  }
+}
