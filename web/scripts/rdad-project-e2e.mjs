@@ -1,5 +1,6 @@
 // Driven by TestProjectBrowser. Each run owns its real server, Git repos and grants.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { access, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -129,6 +130,53 @@ async function readArtifactPreview(page, proof, project, req, expectedText) {
   return artifact
 }
 
+async function readVerifiedImage(page, api, project, req) {
+  const proof = page.getByTestId('rdad-request')
+  const artifact = req.target.artifacts.find(item => item.path === 'contact-sheet.png')
+  assert.ok(artifact)
+  const url = artifactURL(project, req, artifact.sha256)
+  const original = url + '&view=image'
+  assert.deepEqual(await json(api, url), {format:'image', digest:artifact.sha256})
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url() === original),
+    proof.getByTestId('rdad-artifact-preview').filter({hasText:artifact.path}).click(),
+  ])
+  assert.equal(response.status(), 200)
+  const headers = response.headers()
+  assert.equal(headers['content-type'], 'image/png')
+  assert.equal(headers['x-content-type-options'], 'nosniff')
+  assert.equal(headers['cache-control'], 'no-store')
+  assert.equal(headers['cross-origin-resource-policy'], 'same-origin')
+  const bytes = await response.body()
+  assert.ok(bytes.length > 64 * 1024)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256)
+  const image = proof.getByRole('img', {name:artifact.path})
+  assert.deepEqual(await image.evaluate(async element => {
+    await element.decode()
+    return [element.naturalWidth, element.naturalHeight]
+  }), [320, 200])
+  const [fullSize] = await Promise.all([
+    page.waitForEvent('popup'),
+    proof.getByRole('link', {name:'画像を原寸で開く'}).click(),
+  ])
+  await fullSize.waitForURL(original)
+  await fullSize.close()
+
+  const signedVector = req.target.artifacts.find(item => item.path === 'diagram.svg')
+  assert.ok(signedVector)
+  assert.equal((await api.get(artifactURL(project, req, signedVector.sha256) + '&view=image')).status(), 415)
+  const staleURL = new URL(original)
+  staleURL.searchParams.set('manifest', '0'.repeat(64))
+  assert.equal((await api.get(staleURL.href)).status(), 409)
+  const unauthenticated = await browser.newContext()
+  try {
+    assert.equal((await unauthenticated.request.get(original)).status(), 401)
+  } finally {
+    await unauthenticated.close()
+  }
+  return artifact
+}
+
 async function registerAndStart({ page, api }, ids) {
   const { candidates } = await json(api, projectsURL)
   assert.deepEqual(candidates.filter(row => ids.includes(row.id)).map(row => row.id).sort(), [...ids].sort())
@@ -223,11 +271,13 @@ async function verifyBrowsers({ page, api }) {
   assert.equal(await detail.getByText(/^(判断待ち|Awaiting a decision)$/).filter({ visible: true }).count(), 0)
   assert.equal(await detail.getAttribute('data-project-id'), 'b')
   const artifact = await readVerifiedArtifact(page, 'b', reqB, 'Project B\n')
+  const imageArtifact = await readVerifiedImage(page, api, 'b', reqB)
   for (const url of [artifactURL('a', reqB, artifact.sha256), artifactURL('b', reqB, reqA.target.artifacts[0].sha256)]) {
     const response = await api.get(url)
     assert.ok([400, 403, 404, 409].includes(response.status()), 'unbound artifact returned ' + response.status())
     assert.doesNotMatch(await response.text(), /Project [AB]/)
   }
+  assert.ok([403, 404, 409].includes((await api.get(artifactURL('a', reqB, imageArtifact.sha256) + '&view=image')).status()))
   await checkLayout(page)
   const field = detail.getByTestId('rdad-reason')
   const approve = detail.getByTestId('rdad-approve')
