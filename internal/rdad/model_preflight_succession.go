@@ -234,15 +234,25 @@ func (s *probeSuccession) validateRevision(directory string, h probeHistory, l *
 		parentResult, err := gatewayResult(prior, parent.digest, old.Execution, left, &old, parent.reserve)
 		admittedRetry := slot == maxProbeApprovals && parentResult.Status == "no_completion" && old.Observation != nil &&
 			old.Observation.Determinate && !old.Observation.Usable && old.Observation.ProposalSHA256 == ""
-		if (!admittedRetry && (err != nil || parentResult.Status != "settled")) || left.overrunExecution != "" || left.routeViolation != "" ||
-			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
-			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
+		if left.overrunExecution != "" || left.routeViolation != "" {
+			return empty, errors.New("model proposal cannot extend an overrun or a changed model route")
 		}
 		if s.FailedRetrySHA256 != "" {
 			if err := s.validateFailedCandidateRetry(directory, parent, &old); err != nil {
 				return empty, err
 			}
-		} else if slot == maxProbeApprovals && !admittedRetry {
+		}
+		// The signed fifth-call approval can retain a fully funded predecessor
+		// reservation. It never installs a bill or credits the provisional cost.
+		if s.FailedRetrySHA256 != "" && old.Billing == nil {
+			digest, err := fingerprint(s)
+			return probeApproval{grant: g, digest: digest, reserve: reserve, budgetApproval: s.BudgetApprovalSHA256}, err
+		}
+		if (!admittedRetry && (err != nil || parentResult.Status != "settled")) ||
+			old.Billing == nil || old.Billing.EvidenceSHA256 != s.AuditSHA256 {
+			return empty, errors.New("model proposal requires settled predecessor usage and its independent billing evidence")
+		}
+		if s.FailedRetrySHA256 == "" && slot == maxProbeApprovals && !admittedRetry {
 			return empty, errors.New("the final call requires an authorized retry")
 		}
 		if slot == 4 && s.BudgetApprovalSHA256 != "" &&

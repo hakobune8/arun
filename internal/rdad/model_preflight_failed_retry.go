@@ -1,7 +1,11 @@
 package rdad
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -19,6 +23,7 @@ type probeFailedRetry struct {
 	ReceiptSHA256        string    `json:"receiptSHA256"`
 	ContextSHA256        string    `json:"contextSHA256"`
 	PreviousWindowEnd    time.Time `json:"previousWindowEnd"`
+	RetainedReservation  bool      `json:"retainedReservation,omitempty"`
 	RenewedPlan          Plan      `json:"renewedPlan"`
 }
 
@@ -89,9 +94,45 @@ func (s *probeSuccession) validateFailedCandidateRetry(directory string, parent 
 	if err := verifylink.CheckSignedFailure(verifierKey, wp.Contract, request, receipt, approval.ManifestSHA256); err != nil {
 		return err
 	}
+	if approval.RetainedReservation {
+		return s.validateRetainedReservation(directory, parent, call, approval.PreviousWindowEnd)
+	}
 	if call.Billing == nil || call.Billing.Attribution != "attributed_window" || call.Billing.WindowEnd == nil ||
 		!call.Billing.WindowEnd.Equal(approval.PreviousWindowEnd) || approval.PreviousWindowEnd.After(time.Now()) {
 		return errors.New("retry requires the closed and reconciled billing window")
+	}
+	return nil
+}
+
+func (s *probeSuccession) validateRetainedReservation(directory string, parent *probeApproval, call *probeCall, windowEnd time.Time) error {
+	o := call.Observation
+	if call.Billing != nil || call.ReservedAt == nil || o.HTTPStatus != http.StatusOK || o.ResponseStatus != "completed" ||
+		o.CompletionID == "" || o.Usage == nil || o.Usage.Input == nil || o.Usage.Output == nil ||
+		!windowEnd.After(*call.ReservedAt) || windowEnd.Sub(*call.ReservedAt).Milliseconds() < o.ElapsedMillis {
+		return errors.New("the retained reservation requires a confirmed terminal response and no final billing")
+	}
+	raw, err := probeEvidenceBytes(directory, "model-preflight-retained-"+s.AuditSHA256+".evidence", s.AuditSHA256)
+	if err != nil {
+		return err
+	}
+	var proof struct {
+		ExecutionID  string        `json:"executionId"`
+		Policy       string        `json:"policySHA256"`
+		Completion   string        `json:"completionIdSHA256"`
+		Credential   string        `json:"upstreamCredentialSHA256"`
+		WindowEnd    time.Time     `json:"bucketEndUTC"`
+		RequestCount int           `json:"requestCount"`
+		Held         int64         `json:"heldReservationMicrosUSD"`
+		Settled      *bool         `json:"ledgerSettlementRecorded"`
+		Usage        gatewayTokens `json:"usage"`
+	}
+	completion := sha256.Sum256([]byte(o.CompletionID))
+	if json.Unmarshal(raw, &proof) != nil || proof.ExecutionID != call.Execution || proof.Policy != parent.digest ||
+		proof.Completion != hex.EncodeToString(completion[:]) || !sha256Text.MatchString(proof.Credential) ||
+		!proof.WindowEnd.Equal(windowEnd) || proof.RequestCount != 1 || proof.Held != parent.reserve ||
+		proof.Settled == nil || *proof.Settled || proof.Usage.Input == nil || proof.Usage.Output == nil ||
+		!o.Usage.agrees(*proof.Usage.Input, *proof.Usage.Output) {
+		return errors.New("upstream comparison differs from the retained predecessor reservation")
 	}
 	return nil
 }
