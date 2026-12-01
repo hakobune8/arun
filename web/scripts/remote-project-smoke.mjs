@@ -10,6 +10,7 @@ export async function checkRemoteProjects(browser, origin, width) {
   const projectName = 'お知らせポータル'
   const projects = []
   const writes = []
+  const starts = []
   const unexpected = []
   const clientErrors = []
   let showRepositories
@@ -21,6 +22,10 @@ export async function checkRemoteProjects(browser, origin, width) {
   let dropBeforeServer = false
   let unsentId = ''
   page.on('pageerror', err => clientErrors.push(err.message))
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method()==='POST' && path.startsWith('/api/rdad/projects/') && path.endsWith('/start')) starts.push(path)
+  })
   const expires = '2099-01-01T00:00:00Z'
   const target = {candidateSHA:'a'.repeat(40), contractVersion:'v1', contractSHA256:'b'.repeat(64), manifestSHA256:'c'.repeat(64), artifacts:[]}
   const gate = {id:'review', wp:'WP-01', owner:'owner', state:'pending', allowedDecisions:['approve'], expires, target}
@@ -285,7 +290,11 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(await detail.getByText('sample/beta',{exact:true}).filter({visible:true}).isVisible(),true)
     assert.ok(await page.getByRole('radio',{name:'新規作成'}).isDisabled())
     await detail.getByText('取得時の本文。',{exact:true}).waitFor()
+    await detail.getByText('Phase の計画は未設定です。',{exact:true}).waitFor()
+    await detail.getByText(/起点として指定した既存 Issue/).waitFor()
     assert.equal(await detail.getByRole('link',{name:'sample/beta#7'}).getAttribute('href'),'https://github.com/sample/beta/issues/7')
+    assert.equal(await detail.getByRole('link',{name:'sample/beta#8'}).count(),0)
+    await page.screenshot({path:`../tmp/wp03-source-issue-state-${width}.png`,fullPage:true})
     await back()
     const beta = overview.getByRole('article').filter({has:repoLink(page,betaName,1)})
     const decision = localCard.getByRole('link',{name:'成果物を確認 (WP-01)',exact:true})
@@ -296,8 +305,9 @@ export async function checkRemoteProjects(browser, origin, width) {
     await localCard.getByText('#7 通知設定を見直す',{exact:true}).waitFor()
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
     await localCard.getByText('あなたの判断待ち',{exact:true}).waitFor()
-    await beta.getByText('起点 Issue 登録済み',{exact:true}).waitFor()
-    assert.doesNotMatch(await beta.innerText(), /進行中|停止|判断待ち/)
+    await beta.getByText('未着手',{exact:true}).waitFor()
+    assert.doesNotMatch(await beta.innerText(), /進行中|停止|判断待ち|起点 Issue 登録済み/)
+    assert.deepEqual(starts,[])
     assert.equal(await repoLink(overview,'sample/alpha',1).count(),1)
     const cards = overview.getByRole('article')
     assert.equal(await cards.count(),2)

@@ -108,8 +108,8 @@ function statusOf(p: RemoteProject, canRead: boolean, t: T) {
   if (p.state === 'unlinked') return t('Unlinked', '解除済み')
   if (!canRead) return t('Read access unavailable', '読取不可')
   if (p.pending) return t('Creation unconfirmed', '起票結果未確認')
-  if (p.goals?.length) return t('Issue registered', '起点 Issue 登録済み')
-  return t('No source issue yet', '起点 Issue 未設定')
+  if (!p.legacyProjectId) return t('Not started', '未着手')
+  return p.goals?.length ? '' : t('No source issue yet', '起点 Issue 未設定')
 }
 
 export function RepositoryLink({ project, label = project.fullName }: { project: RemoteProject; label?: string }) {
@@ -145,8 +145,8 @@ function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProje
     <header className="grid min-w-0 content-start gap-1">
       <div className="project-card-heading">
         <Heading className="min-w-0 text-lg font-semibold"><RepositoryLink project={project} label={project.name} /></Heading>
-        {active && canRead && !project.pending && !!project.goals?.length &&
-          <span className="text-sm text-soft">{t('Issue registered', '起点 Issue 登録済み')}</span>}
+        {active && canRead && !project.pending && !project.legacyProjectId &&
+          <span className="text-sm text-soft">{statusOf(project, canRead, t)}</span>}
       </div>
       {project.name !== project.fullName && <p className={'text-sm text-soft ' + wrap}>{project.fullName}</p>}
     </header>
@@ -325,6 +325,9 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
   if (canRead && project.state === 'active' && !project.goals?.length) return null
   return <section className={panel}>
     <h2 className="font-semibold">{t('Registered source issues', '登録済みの起点 Issue')}</h2>
+    {canRead && !!project.goals?.length && <p className="text-sm text-soft">{t(
+      'Issues created or explicitly selected in ARUN as the starting point for work.',
+      'ARUN で作成した Issue と、起点として指定した既存 Issue を表示します。')}</p>}
     {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
@@ -334,7 +337,6 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
         <p>{t('Issue updated', 'Issue 更新')} <time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></p>
       </div>
     </details>) : <p className="text-sm text-soft">{t('No saved issues', '記録なし')}</p>}
-    {canRead && project.state === 'active' && !!project.goals?.length && <p className="text-sm text-soft">{t('Starting work requires approval.', '作業開始には承認が必要です。')}</p>}
   </section>
 }
 
@@ -539,7 +541,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Linked repositories', '紐付け先')}</h2>
       {linked.map(p => <div className="mt-2 grid gap-1" key={remoteLink(p)}>
         <RepositoryLink project={p} />
-        <p className="rdad-meta text-sm text-soft"><span>{t('Generation', '世代')} {p.generation}</span><span>{statusOf(p,readableRepos.has(p.repositoryId),t)}</span></p>
+        <p className="rdad-meta text-sm text-soft"><span>{t('Generation', '世代')} {p.generation}</span>{statusOf(p,readableRepos.has(p.repositoryId),t) || null}</p>
       </div>)}</div> : null
   }
   if (detail) {
@@ -547,10 +549,15 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     if (!p) return <>{back}<p role="alert">{t('This generation is unavailable.', 'この世代は閲覧できません。')}</p></>
     const repo = index.repositories.find(r => r.repositoryId === p.repositoryId)
     const linkedProject = legacyProjects.find(project => project.id === p.legacyProjectId)
+    const status = p.pending && p.state === 'active' ? '' : statusOf(p, !!repo, t)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
         {p.name !== p.fullName && <p className="mt-1 text-sm text-soft">{p.fullName}</p>}
-        <p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{(!p.pending || p.state === 'unlinked') && <span>{statusOf(p,!!repo,t)}</span>}</p></header>
+        <p className="rdad-meta mt-1 text-sm text-soft"><span>{t('Generation', '紐付け世代')} {p.generation}</span>{status && <span>{status}</span>}</p>
+        {p.state === 'active' && repo && !p.legacyProjectId && !p.pending && <p className="mt-1 text-sm text-soft">
+          {t('The phase plan has not been set up.', 'Phase の計画は未設定です。')}
+        </p>}
+      </header>
       {p.legacyProjectId && <a className={primary} href={'#projects/' + encodeURIComponent(p.legacyProjectId)}>{t('Work and decisions', '作業と判断履歴')}{linkedProject && ' (' + linkedProject.name + ')'}</a>}
       {p.state === 'active' && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
       <IssueInputs project={p} canRead={!!repo} t={t} />
