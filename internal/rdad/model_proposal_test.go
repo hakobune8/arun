@@ -15,11 +15,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"github.com/hakobune8/arun/internal/rdad/verify"
+	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
 func TestMain(m *testing.M) {
@@ -111,13 +113,24 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			wp.Contract.TargetOS = runtime.GOOS
 			wp.Contract.Conditions = []verify.Condition{{ID: "output", Path: "out.txt", SHA256: historyDigest([]byte(content))}}
 			repo := ""
+			var verifier *verifylink.Config
+			if scenario == "valid" {
+				verifier = modelProposalVerifier(t)
+				if verifier != nil {
+					wp.Contract.TargetOS = verifier.TargetOS
+					wp.Capabilities = append(wp.Capabilities, "build-os:"+runtime.GOOS, "verifier:"+verifier.PublicKey)
+				}
+			}
 			if scenario == "valid" && native.Supported() {
 				repo = rdadtest.PrivateTempDir(t)
 				wp.BaseSHA = modelFixtureBase(t, repo)
 			}
+			if verifier != nil && repo == "" {
+				t.Fatal("independent verification fixture requires isolated Native execution")
+			}
 			planID, _ := planHash(&plan)
 			contract, _ := verify.ContractDigest(wp.Contract)
-			controller := modelProposalController(t, &plan, stateDir, inbox, repo)
+			controller, independent := modelProposalController(t, &plan, stateDir, inbox, repo, verifier)
 			controller.ProjectID = "fixture-project"
 			if scenario != "unstarted phase" {
 				st, err := controller.Start(context.Background(), "builder-fixture")
@@ -199,7 +212,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				t.Log("proposal import verified; Native isolation is unavailable on this host")
 				return
 			}
-			checkModelProposalNative(t, controller, first.Observation.ProposalSHA256)
+			checkModelProposalNative(t, controller, independent, first.Observation.ProposalSHA256)
 		})
 	}
 }
@@ -222,7 +235,20 @@ func modelFixtureBase(t *testing.T, dir string) string {
 	return git("rev-parse", "HEAD")
 }
 
-func modelProposalController(t *testing.T, p *Plan, stateDir, inbox, repo string) *Controller {
+func modelProposalVerifier(t *testing.T) *verifylink.Config {
+	t.Helper()
+	executable, key := os.Getenv("ARUN_PROJECT_VERIFIER_TRANSPORT"), os.Getenv("ARUN_PROJECT_VERIFIER_PUBLIC_KEY")
+	if executable == "" && key == "" {
+		return nil
+	}
+	config := &verifylink.Config{Executable: executable, PublicKey: key, TargetOS: "linux"}
+	if err := config.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return config
+}
+
+func modelProposalController(t *testing.T, p *Plan, stateDir, inbox, repo string, verifier *verifylink.Config) (*Controller, *verifylink.Client) {
 	t.Helper()
 	store := filepath.Join(stateDir, "controller")
 	proposals := &ProposalStore{Inbox: inbox, Directory: rdadtest.PrivateTempDir(t)}
@@ -230,22 +256,28 @@ func modelProposalController(t *testing.T, p *Plan, stateDir, inbox, repo string
 		c := fixtureController(t, store, p, fixtureBuild, passVerify)
 		c.hostOS = runtime.GOOS
 		c.Proposals = proposals
-		return c
+		return c, nil
 	}
 	adapter := native.Adapter{SourceRepo: repo, StoreDir: rdadtest.PrivateTempDir(t)}
 	if err := adapter.Prepare(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	evidence := rdadtest.PrivateTempDir(t)
+	verifyCandidate := func(ctx context.Context, contract verify.Contract, request verify.Request) (verify.Result, error) {
+		return verify.RunWithPolicy(ctx, adapter.GitDir(), evidence, contract, request, "", verify.StoragePolicy{})
+	}
+	var independent *verifylink.Client
+	if verifier != nil {
+		independent = &verifylink.Client{Config: *verifier, GitDir: adapter.GitDir(), Store: evidence}
+		verifyCandidate = independent.Run
+	}
 	c, err := Open(store, p, func(ctx context.Context, req native.Request) (string, error) {
 		sha, err := adapter.Build(ctx, req)
 		if err != nil {
 			t.Errorf("Native build: %v", err)
 		}
 		return sha, err
-	}, func(ctx context.Context, contract verify.Contract, request verify.Request) (verify.Result, error) {
-		return verify.RunWithPolicy(ctx, adapter.GitDir(), evidence, contract, request, "", verify.StoragePolicy{})
-	})
+	}, verifyCandidate)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,10 +293,16 @@ func modelProposalController(t *testing.T, p *Plan, stateDir, inbox, repo string
 	c.CheckEvidence = func(ctx context.Context, contract verify.Contract, request verify.Request, id string) error {
 		return verify.CheckEvidence(ctx, evidence, contract, request, id)
 	}
-	return c
+	if independent != nil {
+		c.IndependentVerifierKey = independent.Config.PublicKey
+		c.IndependentVerifierOS = independent.Config.TargetOS
+		c.CheckEvidence = independent.Check
+		c.ReadVerification = independent.Read
+	}
+	return c, independent
 }
 
-func checkModelProposalNative(t *testing.T, c *Controller, proposalID string) {
+func checkModelProposalNative(t *testing.T, c *Controller, independent *verifylink.Client, proposalID string) {
 	t.Helper()
 	state, err := c.Pump(context.Background())
 	if err != nil {
@@ -283,11 +321,76 @@ func checkModelProposalNative(t *testing.T, c *Controller, proposalID string) {
 	if answer.Target.CandidateSHA != a.CandidateSHA || answer.Target.ManifestSHA256 != a.Verification.ManifestSHA256 {
 		t.Fatal("decision request does not bind the model-derived candidate and its verification")
 	}
+	changed := answer
+	changed.Target.ManifestSHA256 = strings.Repeat("f", 64)
+	if _, err := c.Decide(context.Background(), c.plan.Owner, changed); !errors.Is(err, ErrConflict) {
+		t.Fatalf("same candidate with different manifest could be decided: %v", err)
+	}
+	if independent != nil {
+		rejectChangedModelArtifact(t, c, independent, work, &a.Verification.Manifest, answer)
+	}
 	for range 2 {
 		state, err = c.Decide(context.Background(), c.plan.Owner, answer)
 		if err != nil || state.Work[work.ID].State != "accepted" || gateCount(state, "gate_decided") != 1 {
 			t.Fatalf("decision or replay failed: %+v %v", state, err)
 		}
 	}
-	t.Logf("Native candidate %s, proposal %s and local verifier manifest %s", a.CandidateSHA, proposalID, a.Verification.ManifestSHA256)
+	if c.IndependentVerifierKey != "" {
+		if a.Verification.Manifest.ActualOS != "linux" {
+			t.Fatal("independent verification did not run on Linux")
+		}
+		t.Logf("verified Linux signature with key %s (%s/%s)", c.IndependentVerifierKey, a.Verification.Manifest.ActualOS, a.Verification.Manifest.Arch)
+	}
+	t.Logf("Native candidate %s, proposal %s and verifier manifest %s", a.CandidateSHA, proposalID, a.Verification.ManifestSHA256)
+}
+
+func rejectChangedModelArtifact(t *testing.T, c *Controller, independent *verifylink.Client, work *Work, manifest *verify.Manifest, answer Answer) {
+	t.Helper()
+	contract := currentContract(c.spec(work.ID), work)
+	job, err := verifylink.JobID(&verifylink.Job{Version: verifylink.Version, Contract: contract, Request: manifest.Request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(independent.Store, independent.Config.PublicKey, job)
+	blob := filepath.Join(root, "evidence", "blobs", manifest.Conditions[0].ArtifactSHA256)
+	receipt := filepath.Join(root, "receipt.json")
+	for _, name := range []string{blob, receipt} {
+		original, err := os.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		changed := append(append([]byte(nil), original...), '!')
+		if name == receipt {
+			var envelope verifylink.Envelope
+			var payload verifylink.Payload
+			if json.Unmarshal(original, &envelope) != nil || json.Unmarshal(envelope.Payload, &payload) != nil {
+				t.Fatal("saved verifier receipt is invalid")
+			}
+			payload.Result.Manifest.ObservedAt = payload.Result.Manifest.ObservedAt.Add(time.Second)
+			envelope.Payload, err = json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			changed, err = json.Marshal(envelope)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(name, changed, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		evidenceErr := independent.Check(context.Background(), contract, manifest.Request, answer.Target.ManifestSHA256)
+		_, decisionErr := c.Decide(context.Background(), c.plan.Owner, answer)
+		if err := os.WriteFile(name, original, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if evidenceErr == nil || !errors.Is(decisionErr, ErrConflict) {
+			t.Fatalf("modified verifier evidence was not refused: verifier=%v decision=%v", evidenceErr, decisionErr)
+		}
+		kind := "artifact"
+		if name == receipt {
+			kind = "signed manifest"
+		}
+		t.Logf("decision refused with same candidate and changed %s", kind)
+	}
 }
