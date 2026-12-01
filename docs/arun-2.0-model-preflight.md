@@ -18,6 +18,24 @@
 
 `retainUnbilled` が承認されている場合は、終了済みで費用が不明な先行実行の予約を全額保持し、残枠を確認して次の ID に進みます。終了が不明な間は新しい送信を止めます。`--inspect` で候補・上限・次の実行を送信前に確認できます。すでに予約した ID は新たに送らず保存済み結果を照会します。旧承認・配備のない環境での従来の試験経路は以降の手順を参照してください。
 
+### 未実行の代表 WP を登録済み Linux ワーカーに切り替える
+
+オーナーと運用者が承認した改訂を、元の台帳と同じ保護ディレクトリに設置します。対象は先行実行の終端を確認でき、予約も実行印もない次の代表 WP です。計画版と対象 WP のワーカー指定を改訂できます。既存の実行 ID、起点 Issue、所管者、基点、対象ファイル、独立検証の鍵と条件、承認済み予算・経路・期限を引き継ぎます。
+
+| ファイル | 内容 |
+| --- | --- |
+| `model-preflight-final-plan-before.json` | 当初の Phase 設定の `plan` オブジェクト。元の Builder 承認に登録された計画 digest と照合します。 |
+| `model-preflight-final-plan-amendment.json` | `version: 1` と対象の `executionId`、元の承認の `roundSHA256`、有効化直前の台帳ファイルの `ledgerSHA256`、旧・新の `previousPlanSHA256` と `planSHA256`、改訂済み Phase 設定ファイルの `phaseGrantSHA256`、次の署名済み候補の commit `candidate`、両者の判断を示す `ownerApprovalRef` と `operatorApprovalRef` を記録します。 |
+
+改訂後の計画で対象 WP が変更案を待っていることを確認してから、対象候補で改訂の有効化と送信前検査を実行します。
+
+```sh
+arun model-proposal --directory "$goal_dir" --execution "$execution_id" --activate-plan-amendment
+arun model-proposal --directory "$goal_dir" --execution "$execution_id" --inspect
+```
+
+`ready` になった後、承認の有効期間内に通常の `model-proposal` を実行します。元の `model-preflight-final-N.claim` に改訂の確定印と直前の台帳を保存し、モデル送信には `model-preflight-final-N-amended.claim` を使います。確定印と台帳の記録の間で停止した場合は送信を閉じ、同じ改訂ファイルと台帳で有効化を再実行します。復元に備えて台帳、承認、確定印、実行印を一緒に保管してください。先行実行の精算には各実行の元の policy digest を使います。改訂した実行の policy digest は改訂の識別子も含みます。
+
 ## 検証用の既存承認形式
 
 `arun model-preflight` の通常モードは従来どおりローカルの無課金 fixture を使う。`--approved-gateway` は Rancher Desktop の信頼された接続部から、運用者が指定した `stapis-k3s` の HTTPS エンドポイントへ固定のユーザーメッセージ `Reply with OK.` を1回送る。モデル出力と請求明細をそれぞれ記録し、所管者と運用者が承認した環境別 Goal の予算を使う。[予算契約](arun-2.0-final-pd.md)・[WP-01 の完了条件](arun-2.0-final-ip.md)

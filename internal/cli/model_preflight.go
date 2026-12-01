@@ -80,12 +80,21 @@ The loopback mode uses no cluster or production model credential.`,
 	rootCmd.AddCommand(cmd)
 
 	var builderDir, builderExecution, builderBilling string
-	var builderInspect bool
+	var builderInspect, activatePlanAmendment bool
 	builder := &cobra.Command{
 		Use:   "model-proposal",
 		Short: "Prepare a Native edit proposal under an approved model execution",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if activatePlanAmendment {
+				if builderInspect || builderBilling != "" {
+					return errors.New("plan amendment activation cannot inspect or import billing")
+				}
+				if err := rdad.ActivateFinalModelPlanAmendment(cmd.Context(), builderDir, builderExecution); err != nil {
+					return err
+				}
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"executionId": builderExecution, "status": "plan_amendment_active"})
+			}
 			result, err := rdad.ModelGatewayProposal(cmd.Context(), builderDir, builderExecution, builderBilling, builderInspect)
 			if result.Status != "" {
 				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
@@ -99,6 +108,7 @@ The loopback mode uses no cluster or production model credential.`,
 	builder.Flags().StringVar(&builderExecution, "execution", "", "Execution ID named by the Builder approval")
 	builder.Flags().StringVar(&builderBilling, "billing-record", "", "Private independently sourced billing record filename")
 	builder.Flags().BoolVar(&builderInspect, "inspect", false, "Check the approval and budget without a model call or proposal publication")
+	builder.Flags().BoolVar(&activatePlanAmendment, "activate-plan-amendment", false, "Activate a protected Final amendment for an unused Builder slot without sending")
 	rootCmd.AddCommand(builder)
 
 	var rfcDirectory, rfcExecution, rfcBilling string

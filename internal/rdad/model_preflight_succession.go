@@ -51,6 +51,7 @@ type probeApproval struct {
 	claim          string
 	budgetApproval string
 	final          bool
+	candidate      string
 }
 
 type probeHistory []probeApproval

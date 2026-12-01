@@ -1,6 +1,7 @@
 package rdad
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -73,6 +74,7 @@ type finalModelRound struct {
 
 	digest     string
 	priorCalls int
+	amendment  *finalPlanAmendmentState
 }
 
 func modelStateDigest(raw []byte) string {
@@ -110,13 +112,13 @@ func loadLegacyModelHistory(dir, execution string, ledger *probeLedger, rfc bool
 
 // Legacy history remains byte-compatible. Only the prefix of the existing ledger
 // belongs to it when an additional approval has been installed.
-func loadModelGatewayHistory(dir, execution string, ledger *probeLedger, rfc bool, rawLedger []byte) (probeHistory, *finalModelRound, error) {
+func loadModelGatewayHistory(dir, execution string, ledger *probeLedger, rfc bool, rawLedger []byte, activating bool) (probeHistory, *finalModelRound, error) {
 	raw, err := privateProbeBytes(filepath.Join(dir, finalRoundFile), maxProbeFileBytes)
 	if errors.Is(err, os.ErrNotExist) {
-		if ledger.FinalRoundSHA256 != "" {
+		if ledger.FinalRoundSHA256 != "" || ledger.FinalPlanSHA256 != "" {
 			return nil, nil, errors.New("protected Final model approval is missing")
 		}
-		if err := checkFinalModelClaims(dir, nil, 0); err != nil {
+		if err := checkFinalModelClaims(dir, nil, 0, -1); err != nil {
 			return nil, nil, err
 		}
 		history, err := loadLegacyModelHistory(dir, execution, ledger, rfc)
@@ -138,7 +140,7 @@ func loadModelGatewayHistory(dir, execution string, ledger *probeLedger, rfc boo
 		return nil, nil, err
 	}
 	var before probeLedger
-	if err := decodeProbeJSON(archive, &before); err != nil || before.Calls == nil || before.FinalRoundSHA256 != "" ||
+	if err := decodeProbeJSON(archive, &before); err != nil || before.Calls == nil || before.FinalRoundSHA256 != "" || before.FinalPlanSHA256 != "" ||
 		before.Policy != ledger.Policy || before.SuccessorSHA256 != ledger.SuccessorSHA256 ||
 		!slices.Equal(before.RevisionSHA256s, ledger.RevisionSHA256s) || len(before.Calls) > len(ledger.Calls) ||
 		len(ledger.Calls)-len(before.Calls) > len(round.Grants) {
@@ -179,7 +181,11 @@ func loadModelGatewayHistory(dir, execution string, ledger *probeLedger, rfc boo
 			return nil, nil, errors.New("saved Final model call does not match its approval")
 		}
 	}
-	if err := checkFinalModelClaims(dir, active, len(round.Grants)); err != nil {
+	fenceSlot, err := round.resolvePlanAmendment(dir, ledger, active, history, activating)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := checkFinalModelClaims(dir, active, len(round.Grants), fenceSlot); err != nil {
 		return nil, nil, err
 	}
 	return history, &round, nil
@@ -263,9 +269,15 @@ func sameModelRoundAuthority(a, b *gatewayGrant) bool {
 
 func finalModelSlot(i int) string { return fmt.Sprintf("model-preflight-final-%d", i+1) }
 
-func checkFinalModelClaims(dir string, calls []probeCall, slots int) error {
+func checkFinalModelClaims(dir string, calls []probeCall, slots, fenceSlot int) error {
 	for i := 0; i < maxFinalModelCalls; i++ {
 		path := filepath.Join(dir, finalModelSlot(i)+".claim")
+		amended := filepath.Join(dir, finalAmendedClaim(i))
+		if i == fenceSlot {
+			path = amended
+		} else if _, err := os.Lstat(amended); !errors.Is(err, os.ErrNotExist) {
+			return errors.New("amended Final dispatch claim lacks its activation fence")
+		}
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			if i < len(calls) && calls[i].Observation != nil {
@@ -280,8 +292,8 @@ func checkFinalModelClaims(dir string, calls []probeCall, slots int) error {
 	return nil
 }
 
-func (r *finalModelRound) verifyTarget(g *gatewayGrant) error {
-	if r.Candidate != os.Getenv("ARUN_MODEL_CANDIDATE") || g.Environment != os.Getenv(modelEnvironmentSetting) ||
+func (r *finalModelRound) verifyTarget(g *gatewayGrant, candidate string) error {
+	if cmp.Or(candidate, r.Candidate) != os.Getenv("ARUN_MODEL_CANDIDATE") || g.Environment != os.Getenv(modelEnvironmentSetting) ||
 		g.KeyFile != os.Getenv("ARUN_MODEL_KEY_FILE") || g.Directory != os.Getenv("ARUN_MODEL_BUDGET_DIRECTORY") {
 		return errors.New("Final model approval does not match the installed environment, candidate, ledger or credential")
 	}
@@ -290,9 +302,19 @@ func (r *finalModelRound) verifyTarget(g *gatewayGrant) error {
 
 func (r *finalModelRound) checkNext(ledger *probeLedger, history probeHistory, approval *probeApproval) error {
 	slot := len(ledger.Calls) - r.priorCalls
-	if !approval.final || slot >= len(r.Grants) || approval.grant != &r.Grants[slot] {
+	if !approval.final || slot < 0 || slot >= len(r.Grants) || approval.grant.Executions[0] != r.Grants[slot].Executions[0] {
 		return errors.New("Final model execution is not the next approved operation")
 	}
+	if r.amendment != nil && r.amendment.slot == slot && ledger.FinalPlanSHA256 == "" {
+		return errors.New("Final model plan amendment needs activation before dispatch")
+	}
+	if err := r.checkPredecessors(ledger, history); err != nil {
+		return err
+	}
+	return r.verifyTarget(approval.grant, approval.candidate)
+}
+
+func (r *finalModelRound) checkPredecessors(ledger *probeLedger, history probeHistory) error {
 	for i := range ledger.Calls {
 		call := &ledger.Calls[i]
 		old := history.forExecution(call.Execution)
@@ -306,5 +328,5 @@ func (r *finalModelRound) checkNext(ledger *probeLedger, history probeHistory, a
 			return errors.New("preceding model execution has unconfirmed termination or billing")
 		}
 	}
-	return r.verifyTarget(approval.grant)
+	return nil
 }

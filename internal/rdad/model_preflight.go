@@ -110,6 +110,7 @@ type probeCall struct {
 
 type probeLedger struct {
 	FinalRoundSHA256 string      `json:"finalRoundSHA256,omitempty"`
+	FinalPlanSHA256  string      `json:"finalPlanAmendmentSHA256,omitempty"`
 	RevisionSHA256s  []string    `json:"revisionSHA256s,omitempty"`
 	SuccessorSHA256  string      `json:"successorSHA256,omitempty"`
 	Policy           string      `json:"policySHA256"`

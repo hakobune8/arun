@@ -37,6 +37,7 @@ type modelProposalBinding struct {
 	BaseSHA       string `json:"baseSHA"`
 	ContractIndex int    `json:"contractIndex,omitempty"`
 	WebAssets     bool   `json:"webAssets,omitempty"`
+	phaseDigest   string
 }
 
 type proposalModelRecord struct {
@@ -79,25 +80,46 @@ type modelProposalJob struct {
 	phase     *Controller
 }
 
-func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposalJob, error) {
-	b := g.Builder
-	stem := "model-builder-" + execution
+type modelProposalPhase struct {
+	Directory            string `json:"directory"`
+	ProposalDirectory    string `json:"proposalDirectory"`
+	ExecutionEnvironment string `json:"executionEnvironment"`
+	Plan                 Plan   `json:"plan"`
+}
+
+func readModelProposalPhase(b *modelProposalBinding) (modelProposalPhase, error) {
+	var installed modelProposalPhase
 	data, err := privateProbeBytes(b.PhaseGrant, 8<<20)
 	if err != nil {
-		return nil, err
+		return installed, err
+	}
+	if b.phaseDigest != "" && modelStateDigest(data) != b.phaseDigest {
+		return installed, errors.New("amended model proposal phase grant changed")
 	}
 	// This is the installed controller grant. Its other fields belong to the
 	// server; only the approved plan, storage and inbox are needed here.
-	var installed struct {
+	var wire struct {
 		Directory            string          `json:"directory"`
 		ProposalDirectory    string          `json:"proposalDirectory"`
 		ExecutionEnvironment string          `json:"executionEnvironment"`
 		Plan                 json.RawMessage `json:"plan"`
 	}
-	var plan Plan
-	if json.Unmarshal(data, &installed) != nil || decodeProbeJSON(installed.Plan, &plan) != nil {
-		return nil, errors.New("installed model proposal phase grant is invalid")
+	if json.Unmarshal(data, &wire) != nil || decodeProbeJSON(wire.Plan, &installed.Plan) != nil {
+		return installed, errors.New("installed model proposal phase grant is invalid")
 	}
+	installed.Directory, installed.ProposalDirectory = wire.Directory, wire.ProposalDirectory
+	installed.ExecutionEnvironment = wire.ExecutionEnvironment
+	return installed, nil
+}
+
+func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposalJob, error) {
+	b := g.Builder
+	stem := "model-builder-" + execution
+	installed, err := readModelProposalPhase(b)
+	if err != nil {
+		return nil, err
+	}
+	plan := installed.Plan
 	if os.Getenv(modelEnvironmentSetting) != "" && installed.ExecutionEnvironment != g.Environment {
 		return nil, errors.New("model proposal phase belongs to a different execution environment")
 	}

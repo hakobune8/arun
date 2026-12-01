@@ -818,6 +818,11 @@ func runApprovedGateway(ctx context.Context, directory, execution, billingFile s
 	return runGateway(ctx, directory, execution, billingFile, roots, inspect, builder, nil)
 }
 
+func gatewayExecutionFits(g, goal *gatewayGrant, left gatewayBalance, calls int, reserve int64, deadline time.Time) bool {
+	return calls < goal.MaxCalls && left.tokens >= g.InputTokenCap+g.OutputTokenCap && left.millis >= int64(g.TimeoutSeconds)*1000 &&
+		left.cost >= reserve && (g.Pricing.GPUCallMillisCap == nil || left.gpu >= *g.Pricing.GPUCallMillisCap) && deadline.Before(g.Expires)
+}
+
 func runGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool, rfc *rfcModelJob) (PreflightResult, error) {
 	var empty PreflightResult
 	if inspect && billingFile != "" {
@@ -836,7 +841,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 	if err != nil || decodeProbeJSON(rawLedger, &ledger) != nil || ledger.Calls == nil {
 		return empty, errors.New("existing private goal ledger required")
 	}
-	history, round, err := loadModelGatewayHistory(directory, execution, &ledger, rfc != nil, rawLedger)
+	history, round, err := loadModelGatewayHistory(directory, execution, &ledger, rfc != nil, rawLedger, false)
 	if err != nil {
 		return empty, err
 	}
@@ -900,7 +905,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			if !rfc.accounting && call.Observation != nil && call.Observation.RFCDraftSHA256 != "" && left.overrunExecution == "" &&
 				left.routeViolation == "" && ctx.Err() == nil && time.Now().Before(g.Expires) {
 				if approval.final {
-					if err := round.verifyTarget(g); err != nil {
+					if err := round.verifyTarget(g, approval.candidate); err != nil {
 						return result, err
 					}
 				}
@@ -918,7 +923,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			return result, statusErr
 		}
 		if approval.final {
-			if err := round.verifyTarget(g); err != nil {
+			if err := round.verifyTarget(g, approval.candidate); err != nil {
 				return result, err
 			}
 		}
@@ -1003,9 +1008,8 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		} else if os.Getenv(modelEnvironmentSetting) != "" {
 			return empty, errors.New("managed model environment requires a protected Final approval")
 		}
-		if (round == nil && left.pending) || len(ledger.Calls) >= goal.MaxCalls || left.tokens < g.InputTokenCap+g.OutputTokenCap || left.millis < int64(g.TimeoutSeconds)*1000 ||
-			left.cost < reserve || (g.Pricing.GPUCallMillisCap != nil && left.gpu < *g.Pricing.GPUCallMillisCap) ||
-			!time.Now().Add(time.Duration(g.TimeoutSeconds)*time.Second).Before(g.Expires) {
+		deadline := time.Now().Add(time.Duration(g.TimeoutSeconds) * time.Second)
+		if (round == nil && left.pending) || !gatewayExecutionFits(g, goal, left, len(ledger.Calls), reserve, deadline) {
 			result.Status = "blocked"
 			return result, errors.New("gateway probe held by an outstanding execution, expiry or insufficient goal budget")
 		}
@@ -1018,7 +1022,7 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 			if err != nil {
 				return empty, err
 			}
-			if !time.Now().Add(time.Duration(g.TimeoutSeconds) * time.Second).Before(job.phase.plan.Expires) {
+			if !deadline.Before(job.phase.plan.Expires) {
 				return empty, errors.New("the current phase grant cannot cover the model deadline")
 			}
 			if err := job.awaiting(); err != nil {
