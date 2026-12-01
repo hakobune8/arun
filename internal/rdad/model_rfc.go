@@ -24,6 +24,7 @@ const MaxRFCDraftBytes = 16 << 10
 
 var rfcExecutionID = regexp.MustCompile(`^rfc-[0-9a-f]{64}-[1-9][0-9]{0,17}$`)
 var rfcProjectID = regexp.MustCompile(`^github-[1-9][0-9]{0,18}$`)
+var rfcProjectLogin = regexp.MustCompile(`^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$`)
 
 // rfcModelBinding is the operator's approval for RFC preparation in a
 // single project generation. A missing source digest permits the first
@@ -31,11 +32,13 @@ var rfcProjectID = regexp.MustCompile(`^github-[1-9][0-9]{0,18}$`)
 type rfcModelBinding struct {
 	ProjectID    string `json:"projectId"`
 	Generation   int64  `json:"generation"`
+	ProjectOwner string `json:"projectOwner,omitempty"`
 	SourceSHA256 string `json:"sourceSHA256,omitempty"`
 }
 
 func (b rfcModelBinding) valid() bool {
 	return rfcProjectID.MatchString(b.ProjectID) && b.Generation > 0 &&
+		(b.ProjectOwner == "" || (len(b.ProjectOwner) <= 39 && rfcProjectLogin.MatchString(b.ProjectOwner))) &&
 		(b.SourceSHA256 == "" || sha256Text.MatchString(b.SourceSHA256))
 }
 
@@ -84,8 +87,12 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 		return nil
 	}
 	b := g.RFC
+	owner := b.ProjectOwner
+	if owner == "" {
+		owner = g.Owner
+	}
 	if j.authorize == nil || b.ProjectID != j.input.ProjectID || b.Generation != j.input.Generation ||
-		g.Owner != j.input.Owner || !sha256Text.MatchString(j.input.SourceSHA256) ||
+		owner != j.input.Owner || !sha256Text.MatchString(j.input.SourceSHA256) ||
 		(b.SourceSHA256 != "" && b.SourceSHA256 != j.input.SourceSHA256) {
 		return errors.New("RFC model grant does not match the approved owner, project generation or source")
 	}

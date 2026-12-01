@@ -14,6 +14,8 @@
 
 承認ファイルの `additional` は `calls`、`tokens`、`seconds`、`costMicros`、`gpuMillis` の追加分です。`grants` に最大4件を実行順に並べ、各項目に対象の実行 ID を1つ指定します。先頭は疎通、残りに代表 WP を含めます。RFC を使う場合は、その1件の ID・プロジェクト・登録世代も同じ配列と上限に含めます。各 grant の `maxCalls`、`maxTokens`、`maxSeconds`、`pricing.maxCostMicros` と GPU 上限は旧分を含む共通の上限です。候補・環境・台帳・資格の参照は配備設定に揃え、`keyFile` は `/var/run/arun/model/token` にします。
 
+旧台帳の予算承認者の記録は `owner` に引き継ぎます。RFC を実行するプロジェクト所管者の GitHub ログイン名がそれと異なる場合は、RFC 用 grant の `rfc.projectOwner` に指定します。Controller が登録時に確認した所管者および登録世代と照合します。省略時は `owner` を照合に使います。
+
 `retainUnbilled` が承認されている場合は、終了済みで費用が不明な先行実行の予約を全額保持し、残枠を確認して次の ID に進みます。終了が不明な間は新しい送信を止めます。`--inspect` で候補・上限・次の実行を送信前に確認できます。すでに予約した ID は新たに送らず保存済み結果を照会します。旧承認・配備のない環境での従来の試験経路は以降の手順を参照してください。
 
 ## 検証用の既存承認形式

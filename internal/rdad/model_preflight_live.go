@@ -65,7 +65,8 @@ func (g *gatewayGrant) validateForRound(dir, execution string, gateway modelGate
 	validEnvironment := g.Environment == "rancher-desktop" || (final && g.Environment == "operations")
 	if g.RFC != nil {
 		approvedID := (!final && len(g.Executions) == 0) || (final && allowedExecution)
-		purpose = g.WorkPackage == "RFC" && g.Builder == nil && g.RFC.valid() && gateway.responsesAPI() && approvedID
+		purpose = g.WorkPackage == "RFC" && g.Builder == nil && g.RFC.valid() && gateway.responsesAPI() &&
+			approvedID && (final || g.RFC.ProjectOwner == "")
 		allowedExecution = rfcExecutionID.MatchString(execution)
 		validEnvironment = validEnvironment || g.Environment == "operations"
 	}

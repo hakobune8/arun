@@ -143,6 +143,13 @@ func TestFinalModelRoundDebitsRFCOnceAndAccountsOnce(t *testing.T) {
 	}))
 	defer srv.Close()
 	f, round, _ := installFreshFinalRound(t, srv, execution)
+	// Preserve the budget approver's recorded identity independently from the
+	// login the Controller verified when the project was registered.
+	const budgetOwner = "ARUN owner (chat approval)"
+	for i := range round.Grants {
+		round.Grants[i].Owner = budgetOwner
+	}
+	round.Grants[1].RFC.ProjectOwner = "owner"
 	// The RFC sub-allocation must fit together with both other requests.
 	limit := round.Additional.CostMicros
 	round.Additional.CostMicros = 1152
@@ -159,6 +166,14 @@ func TestFinalModelRoundDebitsRFCOnceAndAccountsOnce(t *testing.T) {
 	input := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "Exercise both projects"}
 	ctx := context.Background()
 	allow := func() error { return nil }
+	for _, login := range []string{budgetOwner, "other-owner"} {
+		mismatch := input
+		mismatch.Owner = login
+		outcome, err := modelGatewayRFC(ctx, f.dir, execution, mismatch, allow, f.roots)
+		if err == nil || outcome.Reserved || requests.Load() != 1 {
+			t.Fatalf("RFC accepted unrelated project owner %q: %+v %v", login, outcome, err)
+		}
+	}
 	var workers sync.WaitGroup
 	for range 2 {
 		workers.Add(1)
