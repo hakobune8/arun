@@ -345,3 +345,34 @@ func TestRemoteRFCProjectsRunConcurrently(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteRFCUnconfirmedStopKeepsReservation(t *testing.T) {
+	f := newIssueFixture(t)
+	f.bindRFC(20, "start")
+	f.grantRFC(20, 1)
+	f.call("POST", "/github-20/issues/read", "owner", map[string]any{"generation": 2, "operationId": "start", "issue": "1"}, 200)
+	started := make(chan string, 1)
+	f.s.rfcRunner = func(ctx context.Context, req rfcRequest, receive func() error) (rfcResult, error) {
+		if err := receive(); err != nil {
+			return rfcResult{}, err
+		}
+		started <- req.ExecutionID
+		<-ctx.Done()
+		return rfcResult{}, ctx.Err() // The adapter disappeared without a terminal receipt.
+	}
+	done := make(chan struct{})
+	go func() { f.driveRFCs(); close(done) }()
+	execution := <-started
+	f.call("POST", "/github-20/rfc/stop", "owner", map[string]any{
+		"generation": 2, "executionId": execution, "reason": "停止結果を確認する",
+	}, 200)
+	<-done
+	f.restart()
+	f.driveRFCs()
+	if k := f.rfc(20); k.State != "stopped" || k.Reason != "outcome_unknown" ||
+		k.ReservedUnits != 1 || k.Cancellation == nil || k.UsedUnits != nil {
+		t.Fatalf("lost stop receipt released the reservation: %+v", k)
+	}
+	f.call("POST", "/github-20/rfc/restart", "owner", map[string]any{"generation": 2, "executionId": execution}, 409)
+	f.call("POST", "/unlink", "owner", map[string]any{"projectId": "github-20", "generation": 2, "operationId": "unbind"}, 409)
+}
