@@ -58,29 +58,29 @@ func TestModelRFCBindsSourceAndHoldsCostAcrossReplay(t *testing.T) {
 	ctx := context.Background()
 	incorrect := input
 	incorrect.Generation++
-	if _, err := modelGatewayRFC(ctx, f.dir, execution, incorrect, allow, f.roots); err == nil || sends.Load() != 0 || allows.Load() != 0 {
+	if _, err := modelGatewayRFC(ctx, f.dir, execution, &incorrect, allow, f.roots); err == nil || sends.Load() != 0 || allows.Load() != 0 {
 		t.Fatalf("unapproved generation reached the connector: %v", err)
 	}
 	deny := errors.New("revoked just before admission")
-	if _, err := modelGatewayRFC(ctx, f.dir, execution, input, func() error { return deny }, f.roots); !errors.Is(err, deny) || sends.Load() != 0 {
+	if _, err := modelGatewayRFC(ctx, f.dir, execution, &input, func() error { return deny }, f.roots); !errors.Is(err, deny) || sends.Load() != 0 {
 		t.Fatalf("revoked request reached the connector: %v", err)
 	}
-	first, err := modelGatewayRFC(ctx, f.dir, execution, input, allow, f.roots)
+	first, err := modelGatewayRFC(ctx, f.dir, execution, &input, allow, f.roots)
 	if !errors.Is(err, errAwaitingBilling) || first.Draft == nil || first.Draft.Goal != input.Title || !first.Reserved ||
 		!first.Determinate || sends.Load() != 1 || allows.Load() != 1 {
 		t.Fatalf("expected one bounded draft while holding cost: %+v %v", first, err)
 	}
-	seen, err := InspectModelGatewayRFC(ctx, f.dir, execution, input)
+	seen, err := InspectModelGatewayRFC(ctx, f.dir, execution, &input)
 	if !errors.Is(err, errAwaitingBilling) || seen.Draft == nil || seen.Draft.Goal != first.Draft.Goal || sends.Load() != 1 || allows.Load() != 1 {
 		t.Fatalf("inspection changed the result or repeated the model call: %+v %v", seen, err)
 	}
 	next := strings.TrimSuffix(execution, "-1") + "-2"
 	incorrect = input
 	incorrect.SourceSHA256 = strings.Repeat("e", 64)
-	if _, err := modelGatewayRFC(ctx, f.dir, next, incorrect, allow, f.roots); err == nil || sends.Load() != 1 {
+	if _, err := modelGatewayRFC(ctx, f.dir, next, &incorrect, allow, f.roots); err == nil || sends.Load() != 1 {
 		t.Fatalf("another Issue reused the paid budget: %v", err)
 	}
-	if hold, err := modelGatewayRFC(ctx, f.dir, next, input, allow, f.roots); err == nil || hold.Status != "blocked" || sends.Load() != 1 {
+	if hold, err := modelGatewayRFC(ctx, f.dir, next, &input, allow, f.roots); err == nil || hold.Status != "blocked" || sends.Load() != 1 {
 		t.Fatalf("a held expense failed to block a second send: %+v %v", hold, err)
 	}
 	if _, err := ModelGatewayRFCAccounting(ctx, f.dir, next, "bill.json"); err == nil || sends.Load() != 1 {
@@ -93,7 +93,7 @@ func TestModelRFCBindsSourceAndHoldsCostAcrossReplay(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.dir, "model-rfc-"+execution+".json"), []byte(`{"goal":"tampered"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := InspectModelGatewayRFC(ctx, f.dir, execution, input); err == nil || changed.Draft != nil || sends.Load() != 1 {
+	if changed, err := InspectModelGatewayRFC(ctx, f.dir, execution, &input); err == nil || changed.Draft != nil || sends.Load() != 1 {
 		t.Fatalf("tampered draft reached the controller: %+v %v", changed, err)
 	}
 }
@@ -114,7 +114,7 @@ func TestModelRFCUnknownResponseIsNeverReplayed(t *testing.T) {
 	input := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "確認"}
 	execution := "rfc-" + strings.Repeat("a", 64) + "-1"
 	for range 2 {
-		outcome, err := modelGatewayRFC(context.Background(), f.dir, execution, input, func() error { return nil }, f.roots)
+		outcome, err := modelGatewayRFC(context.Background(), f.dir, execution, &input, func() error { return nil }, f.roots)
 		if !errors.Is(err, errAwaitingBilling) || !outcome.Reserved || outcome.Determinate || sends.Load() != 1 {
 			t.Fatalf("unexpected result for lost response or replay: %+v %v", outcome, err)
 		}
@@ -123,7 +123,7 @@ func TestModelRFCUnknownResponseIsNeverReplayed(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{execution, strings.TrimSuffix(execution, "-1") + "-2"} {
-		outcome, err := modelGatewayRFC(context.Background(), f.dir, id, input, func() error { return nil }, f.roots)
+		outcome, err := modelGatewayRFC(context.Background(), f.dir, id, &input, func() error { return nil }, f.roots)
 		if err == nil || !outcome.Reserved || sends.Load() != 1 {
 			t.Fatalf("a rolled-back ledger admitted a dispatch of %s: %+v %v", id, outcome, err)
 		}

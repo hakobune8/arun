@@ -22,10 +22,10 @@ import (
 // runtime. Receive owns authorization, claims and receipts.
 func (r *Receiver) RunNativeQueue(ctx context.Context, socket string, timeout time.Duration) error {
 	if r.engine() != "native" || r.Fence == nil || r.Authorize == nil || timeout <= 0 {
-		return errors.New("Native queue requires an installed, fenced project")
+		return errors.New("native queue requires an installed, fenced project")
 	}
 	if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || r.containsSocket(socket) {
-		return errors.New("Native queue requires a socket outside the project")
+		return errors.New("native queue requires a socket outside the project")
 	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()

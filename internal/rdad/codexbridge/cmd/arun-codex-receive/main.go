@@ -64,7 +64,7 @@ func run() error {
 	defer stop()
 	if *mode == "native-queue" {
 		if *engine != "native" || *id != "" {
-			return errors.New("Native queue requires a Native project without an execution ID")
+			return errors.New("native queue requires a Native project without an execution ID")
 		}
 		return server.RunRegisteredNativeQueue(parent, *grant, *worker, *sha, *nativeSocket, *timeout)
 	}

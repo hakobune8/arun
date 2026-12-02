@@ -69,13 +69,13 @@ func (r *finalModelRound) resolvePlanAmendment(dir string, ledger *probeLedger, 
 		return g.Executions[0] == a.Execution && g.Builder != nil
 	})
 	if a.slot < 1 || a.PreviousPlanSHA256 != r.Grants[a.slot].Builder.PlanSHA256 || a.PlanSHA256 == a.PreviousPlanSHA256 {
-		return -1, errors.New("Final model plan amendment does not match an original Builder slot")
+		return -1, errors.New("final model plan amendment does not match an original Builder slot")
 	}
 	r.amendment = a
 	fence := a.fencePath(dir)
 	info, err := os.Lstat(fence)
 	if err == nil && (!info.IsDir() || !protectedfs.Private(fence, info)) {
-		return -1, errors.New("Final model plan amendment fence is not private")
+		return -1, errors.New("final model plan amendment fence is not private")
 	}
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return -1, err
@@ -85,21 +85,21 @@ func (r *finalModelRound) resolvePlanAmendment(dir string, ledger *probeLedger, 
 		return -1, nil
 	}
 	if err != nil || !bytes.Equal(fenced, raw) {
-		return -1, errors.New("Final model plan amendment does not match its durable fence")
+		return -1, errors.New("final model plan amendment does not match its durable fence")
 	}
 	a.fenced = true
 	before, err := probeEvidenceLimited(fence, fenceLedgerFile, a.LedgerSHA256, maxProbeLedgerBytes)
 	if err != nil || !a.preservesLedger(before, ledger, r) || len(active) < a.slot {
-		return -1, errors.New("Final model plan amendment does not preserve the prior reservations and billing")
+		return -1, errors.New("final model plan amendment does not preserve the prior reservations and billing")
 	}
 	if ledger.FinalPlanSHA256 == "" {
 		if !activating || len(active) != a.slot {
-			return -1, errors.New("Final model plan amendment activation must be recovered before dispatch")
+			return -1, errors.New("final model plan amendment activation must be recovered before dispatch")
 		}
 		return a.slot, nil
 	}
 	if ledger.FinalPlanSHA256 != a.digest {
-		return -1, errors.New("Final model plan amendment changed after activation")
+		return -1, errors.New("final model plan amendment changed after activation")
 	}
 	approval := history.forExecution(a.Execution)
 	revised := a.revisedGrant(approval.grant)
@@ -135,7 +135,7 @@ func (a *finalPlanAmendmentState) revisedGrant(grant *gatewayGrant) gatewayGrant
 // A plan amendment may only change the plan version and the worker selection
 // for this WP. In particular, the original grant's plan digest attests the
 // original editable paths, attempts, dependencies, and allowed operations.
-func (a *finalPlanAmendmentState) validatePlan(dir, wpID string, current Plan) error {
+func (a *finalPlanAmendmentState) validatePlan(dir, wpID string, current *Plan) error {
 	var previous Plan
 	if err := readProbeFile(filepath.Join(dir, finalPlanBeforeFile), 8<<20, &previous); err != nil {
 		return err
@@ -145,18 +145,18 @@ func (a *finalPlanAmendmentState) validatePlan(dir, wpID string, current Plan) e
 	}
 	slot := slices.IndexFunc(previous.Packages, func(wp Package) bool { return wp.ID == wpID })
 	if current.Version == previous.Version || slot < 0 || slot >= len(current.Packages) ||
-		current.Packages[slot].ID != wpID || !registeredLinuxPlan(previous.Packages[slot], current.Packages[slot]) {
+		current.Packages[slot].ID != wpID || !registeredLinuxPlan(&previous.Packages[slot], &current.Packages[slot]) {
 		return errors.New("amended Builder plan must use its approved registered Linux worker and independent verifier")
 	}
 	previous.Version = current.Version
 	previous.Packages[slot].Capabilities = current.Packages[slot].Capabilities
-	if !reflect.DeepEqual(previous, current) {
+	if !reflect.DeepEqual(&previous, current) {
 		return errors.New("amended Builder plan changed inputs or authority beyond worker selection")
 	}
 	return nil
 }
 
-func registeredLinuxPlan(previous, current Package) bool {
+func registeredLinuxPlan(previous, current *Package) bool {
 	if len(previous.Capabilities) != 3 || !slices.Contains(previous.Capabilities, "isolated") || !slices.Contains(previous.Capabilities, "build-os:darwin") {
 		return false
 	}
@@ -220,19 +220,19 @@ func ActivateFinalModelPlanAmendment(ctx context.Context, dir, execution string)
 		return nil
 	}
 	if ledger.FinalRoundSHA256 != round.digest || len(ledger.Calls) != round.priorCalls+a.slot || modelStateDigest(raw) != a.LedgerSHA256 {
-		return errors.New("Final model plan amendment requires the approved ledger and next unused Builder slot")
+		return errors.New("final model plan amendment requires the approved ledger and next unused Builder slot")
 	}
 	if err := round.checkPredecessors(&ledger, history); err != nil {
 		return err
 	}
 	left, err := ledger.gatewayBalance(history)
 	if err != nil || left.overrunExecution != "" || left.routeViolation != "" {
-		return errors.New("Final model plan amendment requires reconciled execution and route history")
+		return errors.New("final model plan amendment requires reconciled execution and route history")
 	}
 	grant := a.revisedGrant(approval.grant)
 	deadline := time.Now().Add(time.Duration(grant.TimeoutSeconds) * time.Second)
 	if !gatewayExecutionFits(&grant, history.latest().grant, left, len(ledger.Calls), approval.reserve, deadline) {
-		return errors.New("Final model plan amendment lacks remaining goal budget or an active model window")
+		return errors.New("final model plan amendment lacks remaining goal budget or an active model window")
 	}
 	if err := verifyProbeEvidence(dir, approval.controlsFile, grant.Controls.EvidenceSHA256); err != nil {
 		return err
@@ -241,7 +241,7 @@ func ActivateFinalModelPlanAmendment(ctx context.Context, dir, execution string)
 	if err != nil {
 		return err
 	}
-	if err := a.validatePlan(dir, grant.Builder.WP, job.phase.plan); err != nil {
+	if err := a.validatePlan(dir, grant.Builder.WP, &job.phase.plan); err != nil {
 		return err
 	}
 	if !deadline.Before(job.phase.plan.Expires) {

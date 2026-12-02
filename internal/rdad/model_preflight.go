@@ -453,7 +453,7 @@ func (p *preflightPolicy) send(ctx context.Context, execution, policy string) (*
 	if input < 0 || output < 0 || *u.Total != uint64(input)+uint64(output) {
 		return nil, errors.New("invalid probe usage; reservation retained")
 	}
-	elapsed := (time.Since(start) + time.Millisecond - 1).Milliseconds()
+	elapsed := max(1, (time.Since(start) + time.Millisecond - 1).Milliseconds())
 	receipt := &ProbeReceipt{ExecutionID: execution, PolicySHA256: policy, ReceiptID: wire.ID, InputTokens: input, OutputTokens: output, ElapsedMillis: elapsed}
 	// Usage and generation are independent. A refused or filtered completion
 	// can carry authoritative usage even when it has no usable text.

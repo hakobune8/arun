@@ -78,7 +78,7 @@ func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
 	save()
 	f.restart()
 	f.s.rfcRunner = func(_ context.Context, req rfcRequest, received func() error) (rfcResult, error) {
-		return fixtureRFCResult(req, 1), received()
+		return fixtureRFCResult(&req, 1), received()
 	}
 	f.driveRFCs()
 	otherRFC := f.rfc(20)

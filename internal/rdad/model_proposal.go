@@ -165,7 +165,7 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 	if b.WebAssets {
 		editPaths = slices.DeleteFunc(slices.Clone(editPaths), isGeneratedWebAsset)
 		if len(editPaths) == 0 || len(editPaths) == len(revision.ProposalPaths) {
-			return nil, errors.New("Web build needs separate approved source and generated paths")
+			return nil, errors.New("web build needs separate approved source and generated paths")
 		}
 		webAssets = filepath.Join(g.Directory, stem+"-web-assets.json")
 	}
@@ -282,7 +282,7 @@ func (job *modelProposalJob) withWebAssets(source []byte, digest string) ([]byte
 	if decodeProbeJSON(source, &proposal) != nil || proposal.Model == nil || receipt.SourceProposalSHA256 != digest ||
 		receipt.BaseSHA != proposal.BaseSHA || len(receipt.Edits) == 0 ||
 		slices.ContainsFunc(receipt.Edits, func(edit native.Edit) bool { return !isGeneratedWebAsset(edit.Path) }) {
-		return nil, errors.New("Web build output does not belong to the sealed source proposal")
+		return nil, errors.New("web build output does not belong to the sealed source proposal")
 	}
 	proposal.Edits = append(proposal.Edits, receipt.Edits...)
 	if err := validateProposalEdits(proposal.BaseSHA, job.revision, proposal.Edits); err != nil {

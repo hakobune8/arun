@@ -72,7 +72,7 @@ func readyNotificationRFC(t *testing.T, configured func(*projectNotificationGran
 		if err := receive(); err != nil {
 			return rfcResult{}, err
 		}
-		return fixtureRFCResult(req, 1), nil
+		return fixtureRFCResult(&req, 1), nil
 	}
 	f.call("POST", "/github-10/issues/read", "owner", map[string]any{"generation": 2, "operationId": "source", "issue": "1"}, 200)
 	f.driveRFCs()
@@ -192,7 +192,7 @@ func TestNotificationOAuthReturnUsesSignedSameOriginRoute(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			query := url.Values{"returnTo": {test.returnTo}}
 			login := httptest.NewRecorder()
-			s.handleAuthLogin(login, httptest.NewRequest(http.MethodGet, "/auth/login?"+query.Encode(), nil))
+			s.handleAuthLogin(login, httptest.NewRequest(http.MethodGet, "/auth/login?"+query.Encode(), http.NoBody))
 			authURL, err := url.Parse(login.Header().Get("Location"))
 			if err != nil || login.Code != http.StatusFound {
 				t.Fatalf("login: %d %v", login.Code, err)
@@ -208,7 +208,7 @@ func TestNotificationOAuthReturnUsesSignedSameOriginRoute(t *testing.T) {
 				cookie = signedCookie(stateCookieName, string(expired), time.Minute, s.auth.SessionSecret)
 			}
 			callback := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+url.QueryEscape(nonce)+"&code=fixture-code", nil)
+			r := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+url.QueryEscape(nonce)+"&code=fixture-code", http.NoBody)
 			r.AddCookie(cookie)
 			s.handleAuthCallback(callback, r)
 			if got := callback.Header().Get("Location"); callback.Code != http.StatusFound || got != test.location {

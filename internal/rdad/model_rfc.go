@@ -22,8 +22,8 @@ import (
 
 const MaxRFCDraftBytes = 16 << 10
 
-var rfcExecutionID = regexp.MustCompile(`^rfc-[0-9a-f]{64}-[1-9][0-9]{0,17}$`)
-var rfcProjectID = regexp.MustCompile(`^github-[1-9][0-9]{0,18}$`)
+var rfcExecutionID = regexp.MustCompile(`^rfc-[0-9a-f]{64}-[1-9]\d{0,17}$`)
+var rfcProjectID = regexp.MustCompile(`^github-[1-9]\d{0,18}$`)
 var rfcProjectLogin = regexp.MustCompile(`^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$`)
 
 // rfcModelBinding is the operator's approval for RFC preparation in a
@@ -49,7 +49,7 @@ type RFCDraft struct {
 	OpenIssues []string `json:"openIssues,omitempty"`
 }
 
-func (d RFCDraft) Valid() bool {
+func (d *RFCDraft) Valid() bool {
 	validItems := func(items []string) bool {
 		return len(items) > 0 && !slices.ContainsFunc(items, func(text string) bool {
 			return strings.TrimSpace(text) == ""
@@ -188,22 +188,22 @@ func (j *rfcModelJob) readDraft(digest string) (*RFCDraft, error) {
 
 // ModelGatewayRFC uses the protected model gateway ledger for a draft, with
 // the controller reauthorizing the request before its first outbound send.
-func ModelGatewayRFC(ctx context.Context, directory, execution string, input RFCModelInput, authorize func() error) (RFCModelOutcome, error) {
+func ModelGatewayRFC(ctx context.Context, directory, execution string, input *RFCModelInput, authorize func() error) (RFCModelOutcome, error) {
 	return modelGatewayRFC(ctx, directory, execution, input, authorize, nil)
 }
 
-func modelGatewayRFC(ctx context.Context, directory, execution string, input RFCModelInput, authorize func() error, roots *x509.CertPool) (RFCModelOutcome, error) {
+func modelGatewayRFC(ctx context.Context, directory, execution string, input *RFCModelInput, authorize func() error, roots *x509.CertPool) (RFCModelOutcome, error) {
 	return runRFCModel(ctx, directory, execution, input, authorize, roots, false)
 }
 
 // InspectModelGatewayRFC restores a known outcome without admitting another send.
-func InspectModelGatewayRFC(ctx context.Context, directory, execution string, input RFCModelInput) (RFCModelOutcome, error) {
+func InspectModelGatewayRFC(ctx context.Context, directory, execution string, input *RFCModelInput) (RFCModelOutcome, error) {
 	return runRFCModel(ctx, directory, execution, input, func() error { return ErrForbidden }, nil, true)
 }
 
-func runRFCModel(ctx context.Context, directory, execution string, input RFCModelInput, authorize func() error, roots *x509.CertPool, inspect bool) (RFCModelOutcome, error) {
+func runRFCModel(ctx context.Context, directory, execution string, input *RFCModelInput, authorize func() error, roots *x509.CertPool, inspect bool) (RFCModelOutcome, error) {
 	base := filepath.Join(directory, "model-rfc-"+execution)
-	job := rfcModelJob{input: input, authorize: authorize, draftFile: base + ".json", claim: base + ".claim"}
+	job := rfcModelJob{input: *input, authorize: authorize, draftFile: base + ".json", claim: base + ".claim"}
 	result, err := runGateway(ctx, directory, execution, "", roots, inspect, false, &job)
 	job.outcome.Status = result.Status
 	return job.outcome, err

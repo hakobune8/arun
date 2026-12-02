@@ -41,4 +41,3 @@ export function planningGateLabel(kind: GateKind, t: T) {
 export function planningPending(planning?: Planning) {
   return !!(planning?.contract?.canDecide || planning?.plan?.canDecide)
 }
-

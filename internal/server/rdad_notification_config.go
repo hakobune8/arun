@@ -58,7 +58,8 @@ func (p *remoteProject) notificationTarget(grant *remoteRepositoryGrant) (github
 	if p.RFC != nil && p.RFC.InstallationID != grant.InstallationID {
 		return github.ProjectNotificationTarget{}, false
 	}
-	for _, goal := range p.Goals {
+	for i := range p.Goals {
+		goal := &p.Goals[i]
 		current := p.RFC == nil || (goal.OperationID == p.RFC.SourceOperation && goal.Issue.SnapshotSHA256 == p.RFC.SourceSHA)
 		if current && goal.Issue.ID == n.SourceIssueID && goal.Issue.RepositoryID == p.RepositoryID {
 			target.IssueID, target.Number = goal.Issue.ID, goal.Issue.Number

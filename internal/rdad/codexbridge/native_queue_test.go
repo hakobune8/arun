@@ -17,6 +17,8 @@ import (
 
 func TestNativeQueueRecoversPublicationAndSeparatesProjects(t *testing.T) {
 	ctx := context.Background()
+	// Allow Git subprocesses to start on Windows CI without changing the recovery assertions.
+	const timeout = 15 * time.Second
 	completed := 0
 	for _, project := range []string{"first", "second"} {
 		t.Run(project, func(t *testing.T) {
@@ -43,17 +45,17 @@ func TestNativeQueueRecoversPublicationAndSeparatesProjects(t *testing.T) {
 			}
 			issues := map[string]string{}
 			offline := func() error { return os.ErrNotExist }
-			if err := r.drainNativeJobs(ctx, time.Second, offline, deliver, issues); err != nil || issues[testID] == "" || deliveries != 0 {
+			if err := r.drainNativeJobs(ctx, timeout, offline, deliver, issues); err != nil || issues[testID] == "" || deliveries != 0 {
 				t.Fatalf("offline attempt: deliveries=%d issues=%v err=%v", deliveries, issues, err)
 			}
 			// The first pass stores the validated reply, but cannot publish the candidate while Git is unavailable.
-			if err := r.drainNativeJobs(ctx, time.Second, nil, deliver, issues); err != nil || issues[testID] == "" || deliveries != 1 {
+			if err := r.drainNativeJobs(ctx, timeout, nil, deliver, issues); err != nil || issues[testID] == "" || deliveries != 1 {
 				t.Fatalf("first attempt: deliveries=%d issues=%v err=%v", deliveries, issues, err)
 			}
 			gitTest(t, filepath.Dir(r.GitDir), "init", "--bare", "-q", r.GitDir)
 			issues = map[string]string{}
 			for range 2 {
-				if err := r.drainNativeJobs(ctx, time.Second, offline, deliver, issues); err != nil || len(issues) != 0 {
+				if err := r.drainNativeJobs(ctx, timeout, offline, deliver, issues); err != nil || len(issues) != 0 {
 					t.Fatalf("restarted queue: issues=%v err=%v", issues, err)
 				}
 			}

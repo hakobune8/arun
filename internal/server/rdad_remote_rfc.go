@@ -288,14 +288,14 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 				return goal.OperationID == k.SourceOperation && goal.Issue.SnapshotSHA256 == k.SourceSHA
 			})
 			if source >= 0 {
-				request := makeRFCRequest(p, p.Goals[source].Issue)
-				if s.sameRFCModelBudget(p, request) {
+				request := makeRFCRequest(p, &p.Goals[source].Issue)
+				if s.sameRFCModelBudget(p, &request) {
 					if result, err := s.rfcInspect(ctx, request); err == nil {
 						return update(func(active *remoteProject) error {
 							if active.RFC.ExecutionID != k.ExecutionID || active.RFC.State != k.State {
 								return rdad.ErrConflict
 							}
-							return s.finishRFC(active, request, result, nil)
+							return s.finishRFC(active, &request, &result, nil)
 						})
 					}
 				}
@@ -363,7 +363,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		k.ReservedUnits = 1
 		s.rfcCancels.Store(k.ExecutionID, cancel)
 		registered = k.ExecutionID
-		request = makeRFCRequest(active, active.Goals[i].Issue)
+		request = makeRFCRequest(active, &active.Goals[i].Issue)
 		return nil
 	})
 	if err != nil || request.ExecutionID == "" {
@@ -374,7 +374,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		return update(func(active *remoteProject) error {
 			k := active.RFC
 			if runCtx.Err() != nil || k.State != "queued" || k.ExecutionID != request.ExecutionID ||
-				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, request) {
+				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
 				return rdad.ErrForbidden
 			}
 			k.State = "running"
@@ -382,21 +382,21 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		})
 	})
 	return update(func(active *remoteProject) error {
-		return s.finishRFC(active, request, result, runErr)
+		return s.finishRFC(active, &request, &result, runErr)
 	})
 }
 
-func makeRFCRequest(p *remoteProject, issue github.ProjectIssue) rfcRequest {
+func makeRFCRequest(p *remoteProject, issue *github.ProjectIssue) rfcRequest {
 	return rfcRequest{ProjectID: p.ID, Generation: p.Generation, ExecutionID: p.RFC.ExecutionID,
-		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: issue}
+		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue}
 }
 
-func (s *Server) sameRFCModelBudget(p *remoteProject, request rfcRequest) bool {
+func (s *Server) sameRFCModelBudget(p *remoteProject, request *rfcRequest) bool {
 	grant, reason := s.rfcGrant(p)
 	return reason == "" && grant.ModelBudgetDirectory == request.ModelBudgetDirectory
 }
 
-func (s *Server) finishRFC(active *remoteProject, request rfcRequest, result rfcResult, runErr error) error {
+func (s *Server) finishRFC(active *remoteProject, request *rfcRequest, result *rfcResult, runErr error) error {
 	k := active.RFC
 	if (k.State != "running" && k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
 		return rdad.ErrConflict
@@ -429,7 +429,8 @@ func (s *Server) finishRFC(active *remoteProject, request rfcRequest, result rfc
 		return nil
 	}
 	k.Version = fmt.Sprintf("%x", sha256.Sum256(append([]byte(k.ExecutionID+"\x00"), data...)))
-	k.State, k.Draft = "ready", &result.Draft
+	draft := result.Draft
+	k.State, k.Draft = "ready", &draft
 	now := time.Now().UTC()
 	k.ActionNeededAt = &now
 	return nil
@@ -448,17 +449,12 @@ func (k *remoteRFC) executionTarget() string {
 	return fmt.Sprintf("%s-%d", k.ReceiptID, k.Attempt)
 }
 
-func (s *Server) rfcAuthority(p *remoteProject) string {
-	_, reason := s.rfcGrant(p)
-	return reason
-}
-
 func (s *Server) rfcPermission(p *remoteProject) string {
 	_, reason := s.rfcDispatchGrant(p)
 	return reason
 }
 
-func (s *Server) rfcDispatchGrant(p *remoteProject) (*rfcPreparationGrant, string) {
+func (s *Server) rfcDispatchGrant(p *remoteProject) (preparation *rfcPreparationGrant, reason string) {
 	grant, reason := s.rfcGrant(p)
 	if reason != "" {
 		return nil, reason
@@ -469,7 +465,7 @@ func (s *Server) rfcDispatchGrant(p *remoteProject) (*rfcPreparationGrant, strin
 	return grant, ""
 }
 
-func (s *Server) rfcGrant(p *remoteProject) (*rfcPreparationGrant, string) {
+func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, reason string) {
 	cat, err := s.currentRemoteCatalog()
 	if err != nil || !time.Now().Before(p.RFC.Expires) {
 		return nil, "access_denied"

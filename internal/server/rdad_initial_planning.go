@@ -66,7 +66,7 @@ func (g *initialPlanningGrant) validate() error {
 	}
 	reviewers := map[int64]bool{g.Owner.UserID: true}
 	for _, r := range g.Reviewers {
-		if !r.ProjectNotificationRecipient.Valid() || reviewers[r.UserID] || r.Expires.IsZero() ||
+		if !r.Valid() || reviewers[r.UserID] || r.Expires.IsZero() ||
 			len(r.Versions) == 0 || len(r.Versions) > 2 {
 			return errors.New("invalid initial gate delegate")
 		}
@@ -120,7 +120,8 @@ func (p *remoteProject) planningSubject(g *remoteRepositoryGrant) (initialSubjec
 		!initialSameIdentity(g.Planning.Owner, p.RFC.Decision.GitHubID, p.RFC.Decision.Actor) {
 		return initialSubject{}, false
 	}
-	for _, goal := range p.Goals {
+	for i := range p.Goals {
+		goal := &p.Goals[i]
 		if goal.OperationID == p.RFC.SourceOperation && goal.Issue.RepositoryID == p.RepositoryID &&
 			goal.Issue.SnapshotSHA256 == p.RFC.SourceSHA && goal.Issue.ID > 0 && isWorkerDigest(p.RFC.Version) &&
 			isWorkerDigest(p.RFC.SourceSHA) {
@@ -198,7 +199,7 @@ func (d *initialDraft) valid(kind initialGateKind, subject initialSubject, paren
 	return true
 }
 
-func loadInitialDraft(g *initialPlanningGrant, kind initialGateKind, subject initialSubject, parent string) (*initialDraft, string) {
+func loadInitialDraft(g *initialPlanningGrant, kind initialGateKind, subject initialSubject, parent string) (draft *initialDraft, version string) {
 	resolved, err := rdadRealPath(g.Drafts)
 	if err != nil || resolved != g.Drafts {
 		return nil, ""
@@ -524,14 +525,15 @@ func initialPlanMatches(draft *initialDraft, config *rdadConfig) bool {
 		return false
 	}
 	packages := make(map[string][]string, len(config.Plan.Packages))
-	for _, wp := range config.Plan.Packages {
+	for i := range config.Plan.Packages {
+		wp := &config.Plan.Packages[i]
 		packages[wp.ID] = wp.DependsOn
 	}
 	expected := make(map[string][]string, len(draft.Work))
 	for _, wp := range draft.Work {
 		expected[wp.ID] = wp.DependsOn
 	}
-	return maps.EqualFunc(expected, packages, func(a, b []string) bool { return slices.Equal(a, b) })
+	return maps.EqualFunc(expected, packages, slices.Equal)
 }
 
 func (g *initialPlanningGrant) viewer(user *authUser, now time.Time) bool {

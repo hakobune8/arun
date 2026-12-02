@@ -125,7 +125,8 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			case errors.Is(err, rdad.ErrNotStarted):
 				row.Status = "not_started"
 				row.NextActor = cfg.Plan.Owner
-				for _, wp := range cfg.Plan.Packages {
+				for i := range cfg.Plan.Packages {
+					wp := &cfg.Plan.Packages[i]
 					if cfg.Plan.CanViewWP(user.Login, wp.ID) {
 						row.Work = append(row.Work, projectWork{ID: wp.ID, Status: "not_started"})
 					}

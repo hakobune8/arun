@@ -169,7 +169,7 @@ func TestFinalModelRoundDebitsRFCOnceAndAccountsOnce(t *testing.T) {
 	for _, login := range []string{budgetOwner, "other-owner"} {
 		mismatch := input
 		mismatch.Owner = login
-		outcome, err := modelGatewayRFC(ctx, f.dir, execution, mismatch, allow, f.roots)
+		outcome, err := modelGatewayRFC(ctx, f.dir, execution, &mismatch, allow, f.roots)
 		if err == nil || outcome.Reserved || requests.Load() != 1 {
 			t.Fatalf("RFC accepted unrelated project owner %q: %+v %v", login, outcome, err)
 		}
@@ -179,7 +179,7 @@ func TestFinalModelRoundDebitsRFCOnceAndAccountsOnce(t *testing.T) {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
-			outcome, err := modelGatewayRFC(ctx, f.dir, execution, input, allow, f.roots)
+			outcome, err := modelGatewayRFC(ctx, f.dir, execution, &input, allow, f.roots)
 			if errors.Is(err, ErrBusy) {
 				return
 			}
@@ -192,7 +192,7 @@ func TestFinalModelRoundDebitsRFCOnceAndAccountsOnce(t *testing.T) {
 	if requests.Load() != 2 {
 		t.Fatal("concurrent repeat sent the RFC twice")
 	}
-	if outcome, err := modelGatewayRFC(ctx, f.dir, execution, input, allow, f.roots); !errors.Is(err, errAwaitingBilling) ||
+	if outcome, err := modelGatewayRFC(ctx, f.dir, execution, &input, allow, f.roots); !errors.Is(err, errAwaitingBilling) ||
 		outcome.Draft == nil || requests.Load() != 2 {
 		t.Fatalf("replay did not recover the saved RFC: %+v %v", outcome, err)
 	}

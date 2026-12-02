@@ -86,7 +86,7 @@ func TestRDADNativeQueueFromInitialGates(t *testing.T) {
 		}
 	})
 	f.s.rfcRunner = func(_ context.Context, req rfcRequest, received func() error) (rfcResult, error) {
-		return fixtureRFCResult(req, 1), received()
+		return fixtureRFCResult(&req, 1), received()
 	}
 	f.driveRFCs()
 	initialRequest(t, f.s, "POST", remote+"/rfc/decide", map[string]any{"generation": 2, "version": f.rfc(10).Version, "action": "adopt"}, "owner", ownerID, 200)

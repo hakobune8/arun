@@ -176,13 +176,13 @@ func (s *Server) projectNotificationGrant(repoID int64) (*remoteProject, *remote
 	return project, grant, err
 }
 
-func (p *remoteProject) newNotification(grant *remoteRepositoryGrant, recipient github.ProjectNotificationRecipient, request notificationRequest, now time.Time) *notificationDelivery {
+func (p *remoteProject) newNotification(grant *remoteRepositoryGrant, recipient github.ProjectNotificationRecipient, request *notificationRequest, now time.Time) *notificationDelivery {
 	target, ok := p.notificationTarget(grant)
 	if !ok || request.Fragment == "" || request.At.IsZero() || request.At.Before(grant.Notifications.EnabledAt) ||
 		!now.Before(request.Expires) {
 		return nil
 	}
-	return &notificationDelivery{Request: request, Recipient: recipient, Target: target, Generation: p.Generation,
+	return &notificationDelivery{Request: *request, Recipient: recipient, Target: target, Generation: p.Generation,
 		Owner: p.LinkedBy, Marker: notificationMarker(p.RepositoryID, p.Generation, recipient.UserID, request.ID), Status: "pending", UpdatedAt: now}
 }
 
@@ -371,7 +371,7 @@ func (s *Server) syncProjectNotifications(ctx context.Context, repoID int64) err
 				return err
 			}
 			for _, request := range requests {
-				notice := project.newNotification(grant, recipient, request, now)
+				notice := project.newNotification(grant, recipient, &request, now)
 				if notice == nil || slices.ContainsFunc(ledger.Deliveries, func(row notificationDelivery) bool { return notice.Marker == row.Marker }) {
 					continue
 				}
@@ -465,7 +465,7 @@ func (s *Server) visibleProjectNotification(p *remoteProject, actor string) *not
 	var newest *notificationDelivery
 	for i := range ledger.Deliveries {
 		notice := &ledger.Deliveries[i]
-		if p.Generation != notice.Generation || !(strings.EqualFold(notice.Owner, actor) || strings.EqualFold(notice.Recipient.Login, actor)) ||
+		if p.Generation != notice.Generation || (!strings.EqualFold(notice.Owner, actor) && !strings.EqualFold(notice.Recipient.Login, actor)) ||
 			notice.Status == "canceled" {
 			continue
 		}
@@ -494,7 +494,8 @@ func (s *Server) notificationIdentityAllowed(project *remoteProject, grant *remo
 	if err != nil {
 		return false
 	}
-	for _, delivery := range ledger.Deliveries {
+	for i := range ledger.Deliveries {
+		delivery := &ledger.Deliveries[i]
 		if delivery.Generation == project.Generation && strings.EqualFold(delivery.Recipient.Login, user.Login) &&
 			delivery.Recipient.UserID != user.GitHubID {
 			return false

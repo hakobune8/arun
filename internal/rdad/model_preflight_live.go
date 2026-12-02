@@ -288,9 +288,9 @@ func (b *gatewayBilling) extends(old *gatewayBilling) bool {
 	return reflect.DeepEqual(&prior, old)
 }
 
-func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execution, digest, prompt string) (*gatewayObservation, string) {
+func (g *gatewayGrant) observe(ctx context.Context, gateway modelGateway, execution, digest, prompt string) (obs *gatewayObservation, output string) {
 	start := time.Now()
-	obs := new(gatewayObservation)
+	obs = new(gatewayObservation)
 	defer func() { obs.ElapsedMillis = max(1, (time.Since(start) + time.Millisecond - 1).Milliseconds()) }()
 	ctx, cancel := context.WithDeadline(ctx, minTime(start.Add(time.Duration(g.TimeoutSeconds)*time.Second), g.Expires))
 	defer cancel()

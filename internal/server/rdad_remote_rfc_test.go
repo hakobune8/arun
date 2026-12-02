@@ -55,7 +55,7 @@ func (f *issueFixture) rfc(repo int64) *remoteRFC {
 	return rec.Generations[len(rec.Generations)-1].RFC
 }
 
-func fixtureRFCResult(request rfcRequest, units int64) rfcResult {
+func fixtureRFCResult(request *rfcRequest, units int64) rfcResult {
 	return rfcResult{ProjectID: request.ProjectID, Generation: request.Generation, ExecutionID: request.ExecutionID,
 		SourceSHA: request.SourceSHA, UsedUnits: &units, Draft: rfcDraft{
 			Goal:  "起点 Issue の要求を整理する",
@@ -104,7 +104,7 @@ func TestRemoteRFCRegistrationAndDecision(t *testing.T) {
 		if k := f.rfc(req.Issue.RepositoryID); k.State != "running" {
 			t.Errorf("after receipt: %+v", k)
 		}
-		return fixtureRFCResult(req, 1), nil
+		return fixtureRFCResult(&req, 1), nil
 	}
 	f.driveRFCs()
 	f.driveRFCs()
@@ -178,7 +178,7 @@ func TestRemoteRFCForceStopAndRestart(t *testing.T) {
 		<-ctx.Done()
 		close(stopping)
 		<-allowEnd
-		out := fixtureRFCResult(req, 0)
+		out := fixtureRFCResult(&req, 0)
 		out.Terminated = true
 		return out, ctx.Err()
 	}
@@ -213,7 +213,7 @@ func TestRemoteRFCForceStopAndRestart(t *testing.T) {
 		if err := receive(); err != nil {
 			return rfcResult{}, err
 		}
-		return fixtureRFCResult(req, 1), nil
+		return fixtureRFCResult(&req, 1), nil
 	}
 	f.driveRFCs()
 	if k := f.rfc(20); k.State != "ready" || k.Attempt != 2 || len(k.History) != 1 || k.History[0].Cancellation == nil ||
@@ -244,11 +244,11 @@ func TestRemoteRFCBrowser(t *testing.T) {
 				if req.Issue.RepositoryID == 20 && !firstRead {
 					firstRead = true
 					<-ctx.Done()
-					out := fixtureRFCResult(req, 0)
+					out := fixtureRFCResult(&req, 0)
 					out.Terminated = true
 					return out, ctx.Err()
 				}
-				out := fixtureRFCResult(req, 1)
+				out := fixtureRFCResult(&req, 1)
 				out.Draft.Goal = req.Issue.Title + "の要件を確認する"
 				return out, nil
 			}
@@ -301,7 +301,7 @@ func TestRemoteRFCProjectsRunConcurrently(t *testing.T) {
 		started <- req.Issue.RepositoryID
 		select {
 		case <-release:
-			return fixtureRFCResult(req, 1), nil
+			return fixtureRFCResult(&req, 1), nil
 		case <-ctx.Done():
 			return rfcResult{}, ctx.Err()
 		}

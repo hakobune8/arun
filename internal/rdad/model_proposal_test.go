@@ -47,7 +47,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			final := strings.HasPrefix(scenario, "final ")
 			historical := scenario == "final validation history"
 			fresh := final && !historical
-			expectedBuilderCalls := 2
+			expectedBuilderCalls := int32(2)
 			if historical {
 				expectedBuilderCalls++
 			}
@@ -73,7 +73,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				}
 				var ledger probeLedger
 				err := readPreflight(filepath.Join(dir, "model-preflight-ledger.json"), &ledger)
-				if err != nil || len(ledger.Calls) != expectedBuilderCalls {
+				if err != nil || len(ledger.Calls) != int(expectedBuilderCalls) {
 					t.Errorf("missing durable model reservation: %v", err)
 					return
 				}
@@ -228,7 +228,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			controls := []byte("approved Builder input, output and retry bounds")
 			grant.Controls.EvidenceSHA256 = historyDigest(controls)
 			if final {
-				installFinalModelTest(t, f, grantFile, grant, environment, old.Policy, previous, controls)
+				installFinalModelTest(t, f, grantFile, &grant, environment, old.Policy, previous, controls)
 			} else {
 				writeHistoryFile(t, dir, "model-preflight-ledger-"+previousDigest+".json", previous)
 				writeHistoryFile(t, dir, "model-preflight-successor-controls.evidence", controls)
@@ -255,14 +255,14 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || preview.Status != "ready" || calls.Load() != int32(expectedBuilderCalls-1) {
+			if err != nil || preview.Status != "ready" || calls.Load() != expectedBuilderCalls-1 {
 				t.Fatalf("unexpected inspection: %s %v", preview.Status, err)
 			}
-			if _, err := f.run("builder", ""); err == nil || calls.Load() != int32(expectedBuilderCalls-1) {
+			if _, err := f.run("builder", ""); err == nil || calls.Load() != expectedBuilderCalls-1 {
 				t.Fatal("probe entry point admitted a Builder execution")
 			}
 			first, err := run(false)
-			if err == nil || calls.Load() != int32(expectedBuilderCalls) || first.Observation == nil {
+			if err == nil || calls.Load() != expectedBuilderCalls || first.Observation == nil {
 				t.Fatalf("expected one model execution retaining its financial reservation: %+v %v", first, err)
 			}
 			name := wp.ID + "-r1.json"
@@ -308,7 +308,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 					t.Fatal("completed proposal does not bind the source proposal and generated assets")
 				}
 			}
-			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != int32(expectedBuilderCalls) {
+			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != expectedBuilderCalls {
 				t.Fatal("retry sent the model request again")
 			}
 			if webGrant != "" {
@@ -324,8 +324,9 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 	}
 }
 
-func installFinalModelTest(t *testing.T, f *liveProbeTest, grantFile string, builder gatewayGrant, environment, previousPolicy string, previous, controls []byte) {
+func installFinalModelTest(t *testing.T, f *liveProbeTest, grantFile string, approved *gatewayGrant, environment, previousPolicy string, previous, controls []byte) {
 	t.Helper()
+	builder := *approved
 	const candidate = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	dir := f.dir
 	t.Setenv("ARUN_MODEL_CANDIDATE", candidate)
@@ -477,7 +478,7 @@ func checkModelProposalNative(t *testing.T, c *Controller, independent *verifyli
 		t.Fatalf("same candidate with different manifest could be decided: %v", err)
 	}
 	if independent != nil {
-		rejectChangedModelArtifact(t, c, independent, work, &a.Verification.Manifest, answer)
+		rejectChangedModelArtifact(t, c, independent, work, &a.Verification.Manifest, &answer)
 	}
 	for range 2 {
 		state, err = c.Decide(context.Background(), c.plan.Owner, answer)
@@ -494,7 +495,7 @@ func checkModelProposalNative(t *testing.T, c *Controller, independent *verifyli
 	t.Logf("Native candidate %s, proposal %s and verifier manifest %s", a.CandidateSHA, proposalID, a.Verification.ManifestSHA256)
 }
 
-func rejectChangedModelArtifact(t *testing.T, c *Controller, independent *verifylink.Client, work *Work, manifest *verify.Manifest, answer Answer) {
+func rejectChangedModelArtifact(t *testing.T, c *Controller, independent *verifylink.Client, work *Work, manifest *verify.Manifest, answer *Answer) {
 	t.Helper()
 	contract := currentContract(c.spec(work.ID), work)
 	job, err := verifylink.JobID(&verifylink.Job{Version: verifylink.Version, Contract: contract, Request: manifest.Request})
@@ -530,7 +531,7 @@ func rejectChangedModelArtifact(t *testing.T, c *Controller, independent *verify
 			t.Fatal(err)
 		}
 		evidenceErr := independent.Check(context.Background(), contract, manifest.Request, answer.Target.ManifestSHA256)
-		_, decisionErr := c.Decide(context.Background(), c.plan.Owner, answer)
+		_, decisionErr := c.Decide(context.Background(), c.plan.Owner, *answer)
 		if err := os.WriteFile(name, original, 0o600); err != nil {
 			t.Fatal(err)
 		}

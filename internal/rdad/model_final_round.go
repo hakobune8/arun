@@ -144,14 +144,14 @@ func loadModelGatewayHistory(dir, execution string, ledger *probeLedger, rfc boo
 		before.Policy != ledger.Policy || before.SuccessorSHA256 != ledger.SuccessorSHA256 ||
 		!slices.Equal(before.RevisionSHA256s, ledger.RevisionSHA256s) || len(before.Calls) > len(ledger.Calls) ||
 		len(ledger.Calls)-len(before.Calls) > len(round.Grants) {
-		return nil, nil, errors.New("Final model approval does not match the prior ledger")
+		return nil, nil, errors.New("final model approval does not match the prior ledger")
 	}
 	if ledger.FinalRoundSHA256 == "" && modelStateDigest(rawLedger) != round.PreviousLedger {
 		return nil, nil, errors.New("current ledger differs from the approved Final model baseline")
 	}
 	for i := range before.Calls {
 		if !preservesCall(&ledger.Calls[i], &before.Calls[i]) {
-			return nil, nil, errors.New("Final model approval cannot replace prior reservations or billing")
+			return nil, nil, errors.New("final model approval cannot replace prior reservations or billing")
 		}
 	}
 	round.priorCalls = len(before.Calls)
@@ -205,7 +205,7 @@ func (r *finalModelRound) addApprovals(dir string, history probeHistory) (probeH
 	if len(history) > 0 {
 		last := history.latest()
 		if last.digest != r.PreviousPolicy || !sameModelRoundAuthority(last.grant, authority) {
-			return nil, errors.New("Final model approval does not match the previous authority")
+			return nil, errors.New("final model approval does not match the previous authority")
 		}
 		prior = modelGrantBudget(last.grant)
 	} else if r.PreviousPolicy != "" {
@@ -220,7 +220,7 @@ func (r *finalModelRound) addApprovals(dir string, history probeHistory) (probeH
 		}
 		id := g.Executions[0]
 		if history.forExecution(id) != nil {
-			return nil, errors.New("Final model approval reused an execution ID")
+			return nil, errors.New("final model approval reused an execution ID")
 		}
 		gateway := modelGateway{Provider: g.Provider, Endpoint: g.Endpoint, KeyFile: g.KeyFile}
 		if err := g.validateForRound(dir, id, gateway, true); err != nil {
@@ -233,20 +233,20 @@ func (r *finalModelRound) addApprovals(dir string, history probeHistory) (probeH
 				Seconds: total.Seconds - prior.Seconds, CostMicros: total.CostMicros - prior.CostMicros, GPUMillis: total.GPUMillis - prior.GPUMillis}
 			headroom := limit
 			if total.Calls < r.priorCalls+len(r.Grants) || !headroom.consume(increase) {
-				return nil, errors.New("Final model cumulative ceiling exceeds the approved increase or lacks call slots")
+				return nil, errors.New("final model cumulative ceiling exceeds the approved increase or lacks call slots")
 			}
 		} else if total != cumulative {
-			return nil, errors.New("Final model executions disagree on the cumulative ceiling")
+			return nil, errors.New("final model executions disagree on the cumulative ceiling")
 		}
 		reserve, err := g.Pricing.reservation(g.InputTokenCap, g.OutputTokenCap)
 		if err != nil || !limit.consume(modelRoundBudget{Calls: 1, Tokens: g.InputTokenCap + g.OutputTokenCap,
 			Seconds: g.TimeoutSeconds, CostMicros: reserve, GPUMillis: modelGPUMillis(g.Pricing.GPUCallMillisCap)}) {
-			return nil, errors.New("Final model execution reservations exceed the additional ceiling")
+			return nil, errors.New("final model execution reservations exceed the additional ceiling")
 		}
 		builderApproved = builderApproved || g.Builder != nil
 		if g.RFC != nil {
 			if rfcApproved {
-				return nil, errors.New("Final model approval already has an RFC allocation")
+				return nil, errors.New("final model approval already has an RFC allocation")
 			}
 			rfcApproved = true
 		}
@@ -256,7 +256,7 @@ func (r *finalModelRound) addApprovals(dir string, history probeHistory) (probeH
 			controlsFile: stem + "-controls.evidence", claim: stem + ".claim", final: true})
 	}
 	if !builderApproved {
-		return nil, errors.New("Final model approval must include a representative work package")
+		return nil, errors.New("final model approval must include a representative work package")
 	}
 	return history, nil
 }
@@ -281,12 +281,12 @@ func checkFinalModelClaims(dir string, calls []probeCall, slots, fenceSlot int) 
 		info, err := os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			if i < len(calls) && calls[i].Observation != nil {
-				return errors.New("Final model observation is missing its dispatch claim")
+				return errors.New("final model observation is missing its dispatch claim")
 			}
 			continue
 		}
 		if err != nil || i >= slots || i >= len(calls) || !info.IsDir() || !protectedfs.Private(path, info) {
-			return errors.New("Final model dispatch claim disagrees with the ledger")
+			return errors.New("final model dispatch claim disagrees with the ledger")
 		}
 	}
 	return nil
@@ -295,7 +295,7 @@ func checkFinalModelClaims(dir string, calls []probeCall, slots, fenceSlot int) 
 func (r *finalModelRound) verifyTarget(g *gatewayGrant, candidate string) error {
 	if cmp.Or(candidate, r.Candidate) != os.Getenv("ARUN_MODEL_CANDIDATE") || g.Environment != os.Getenv(modelEnvironmentSetting) ||
 		g.KeyFile != os.Getenv("ARUN_MODEL_KEY_FILE") || g.Directory != os.Getenv("ARUN_MODEL_BUDGET_DIRECTORY") {
-		return errors.New("Final model approval does not match the installed environment, candidate, ledger or credential")
+		return errors.New("final model approval does not match the installed environment, candidate, ledger or credential")
 	}
 	return nil
 }
@@ -303,10 +303,10 @@ func (r *finalModelRound) verifyTarget(g *gatewayGrant, candidate string) error 
 func (r *finalModelRound) checkNext(ledger *probeLedger, history probeHistory, approval *probeApproval) error {
 	slot := len(ledger.Calls) - r.priorCalls
 	if !approval.final || slot < 0 || slot >= len(r.Grants) || approval.grant.Executions[0] != r.Grants[slot].Executions[0] {
-		return errors.New("Final model execution is not the next approved operation")
+		return errors.New("final model execution is not the next approved operation")
 	}
 	if r.amendment != nil && r.amendment.slot == slot && ledger.FinalPlanSHA256 == "" {
-		return errors.New("Final model plan amendment needs activation before dispatch")
+		return errors.New("final model plan amendment needs activation before dispatch")
 	}
 	if err := r.checkPredecessors(ledger, history); err != nil {
 		return err

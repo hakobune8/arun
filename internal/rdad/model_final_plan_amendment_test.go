@@ -100,7 +100,7 @@ func TestFinalModelPlanAmendment(t *testing.T) {
 		t.Fatal(err)
 	}
 	rfc := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: round.Grants[1].Owner, SourceSHA256: strings.Repeat("c", 64), Title: "Exercise amendment"}
-	if result, err := modelGatewayRFC(ctx, f.dir, rfcID, rfc, func() error { return nil }, f.roots); !errors.Is(err, errAwaitingBilling) || result.Draft == nil {
+	if result, err := modelGatewayRFC(ctx, f.dir, rfcID, &rfc, func() error { return nil }, f.roots); !errors.Is(err, errAwaitingBilling) || result.Draft == nil {
 		t.Fatalf("expected a saved RFC draft and retained reservation: %+v, %v", result, err)
 	}
 	before := readHistoryFile(t, f.dir, modelLedgerFile)

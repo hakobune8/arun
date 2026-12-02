@@ -16,23 +16,23 @@ import (
 
 func CheckSocket(path string) error {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return errors.New("Unix socket path must be absolute and clean")
+		return errors.New("unix socket path must be absolute and clean")
 	}
 	dir := filepath.Dir(path)
 	canonical, err := filepath.EvalSymlinks(dir)
 	if err != nil || canonical != dir {
-		return errors.New("Unix socket directory must be canonical")
+		return errors.New("unix socket directory must be canonical")
 	}
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() || st.Mode().Perm()&0o022 != 0 {
-		return errors.New("Unix socket directory must be write-protected")
+		return errors.New("unix socket directory must be write-protected")
 	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
 	if info.Mode()&os.ModeSocket == 0 || info.Mode().Perm()&0o002 != 0 {
-		return errors.New("Unix socket has unsafe permissions or type")
+		return errors.New("unix socket has unsafe permissions or type")
 	}
 	return nil
 }
