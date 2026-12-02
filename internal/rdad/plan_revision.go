@@ -101,7 +101,7 @@ func (r *PlanRevision) packageSpec(base *Package) *Package {
 		return base
 	}
 	wp := *base
-	wp.Capabilities = make([]string, 0, len(base.Capabilities)+3)
+	wp.Capabilities = make([]string, 0, len(base.Capabilities))
 	for _, capability := range base.Capabilities {
 		if strings.HasPrefix(capability, "engine:") || strings.HasPrefix(capability, "worker:") || strings.HasPrefix(capability, "binary:") {
 			continue
