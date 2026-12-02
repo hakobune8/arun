@@ -309,52 +309,6 @@ func (s *Server) handleRepositoryAgents(w http.ResponseWriter, r *http.Request) 
 	_ = json.NewEncoder(w).Encode(repositoryAgentsResponse{Agents: defs}) //nolint:errcheck // best-effort
 }
 
-func (s *Server) handleOrchestrateTemplates(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	user, ok := s.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	var req orchestrateTemplatesRequest
-	if len(bytes.TrimSpace(body)) > 0 {
-		if err := json.Unmarshal(body, &req); err != nil {
-			http.Error(w, "parse body: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-	req.Repo = strings.TrimSpace(req.Repo)
-	req.BaseBranch = defaultBaseBranch(req.BaseBranch)
-	if !s.requireAutomationPermission(w, r, user, "orchestrate.templates.list", "repository", req.Repo, "") {
-		return
-	}
-
-	templates := builtInScenarioTemplates(s.agentReg)
-	if req.Repo != "" {
-		repoPath, err := resolveOrchestrateRepoWithToken(req.Repo, req.BaseBranch, userGitHubToken(user))
-		if err != nil {
-			slog.Warn("skip repository scenario templates", "repo", req.Repo, "error", err)
-		} else {
-			repoTemplates, err := loadRepositoryScenarioTemplates(repoPath, s.agentReg)
-			if err != nil {
-				slog.Warn("skip invalid repository scenario templates", "repo", req.Repo, "error", err)
-			} else {
-				templates = append(templates, repoTemplates...)
-			}
-		}
-	}
-	localizeScenarioTemplates(templates, req.UILanguage)
-	_ = json.NewEncoder(w).Encode(templates) //nolint:errcheck // best-effort
-}
-
 // --- Settings ---
 
 func (s *Server) handleLLMSettings(w http.ResponseWriter, r *http.Request) {
@@ -741,36 +695,6 @@ type orchestrateGitHubRequest struct {
 	PRTemplate        string `json:"prTemplate,omitempty"`
 }
 
-type orchestrateFromIssueRequest struct {
-	Repo              string   `json:"repo"`
-	BaseBranch        string   `json:"baseBranch"`
-	IssueNumber       int      `json:"issueNumber"`
-	IssueTitle        string   `json:"issueTitle"`
-	IssueBody         string   `json:"issueBody"`
-	IssueURL          string   `json:"issueUrl"`
-	Labels            []string `json:"labels,omitempty"`
-	TriggerID         string   `json:"triggerId,omitempty"`
-	OutputLanguage    string   `json:"outputLanguage,omitempty"`
-	LLMPreset         string   `json:"llmPreset,omitempty"`
-	Agents            []string `json:"agents,omitempty"`
-	Strategy          string   `json:"strategy,omitempty"`
-	CreatePullRequest *bool    `json:"createPullRequest,omitempty"`
-	ClosePolicy       string   `json:"closePolicy,omitempty"`
-	RequireApproval   *bool    `json:"requireApproval,omitempty"`
-}
-
-type orchestrateRecommendRequest struct {
-	Repo       string `json:"repo"`
-	BaseBranch string `json:"baseBranch"`
-	Task       string `json:"task"`
-}
-
-type orchestrateTemplatesRequest struct {
-	Repo       string `json:"repo"`
-	BaseBranch string `json:"baseBranch"`
-	UILanguage string `json:"uiLanguage"`
-}
-
 type scenarioTemplateSelection struct {
 	ID     string `json:"id"`
 	Name   string `json:"name,omitempty"`
@@ -809,16 +733,6 @@ type orchestrationStagePreset struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-type orchestrationRecommendation struct {
-	Preset            string   `json:"preset"`
-	Confidence        float64  `json:"confidence"`
-	Rationale         string   `json:"rationale"`
-	Agents            []string `json:"agents"`
-	Strategy          string   `json:"strategy"`
-	CreatePullRequest bool     `json:"createPullRequest"`
-	RequireApproval   bool     `json:"requireApproval"`
-}
-
 type orchestrationRecord struct {
 	ID                       string                                 `json:"id"`
 	Actor                    string                                 `json:"actor,omitempty"`
@@ -851,27 +765,6 @@ type orchestrationRecord struct {
 	GitHubToken              string                                 `json:"-"`
 	CreatedAt                time.Time                              `json:"createdAt"`
 	UpdatedAt                time.Time                              `json:"updatedAt"`
-}
-
-type orchestrationRecordSummary struct {
-	ID             string                     `json:"id"`
-	Actor          string                     `json:"actor,omitempty"`
-	Repo           string                     `json:"repo"`
-	BaseBranch     string                     `json:"baseBranch"`
-	Task           string                     `json:"task"`
-	Agents         []string                   `json:"agents,omitempty"`
-	Scenario       *scenarioTemplateSelection `json:"scenarioTemplate,omitempty"`
-	ScheduleID     string                     `json:"scheduleId,omitempty"`
-	Strategy       string                     `json:"strategy,omitempty"`
-	LLMPreset      string                     `json:"llmPreset,omitempty"`
-	OutputLanguage string                     `json:"outputLanguage,omitempty"`
-	Limits         governanceLimits           `json:"limits,omitempty"`
-	Usage          governanceUsage            `json:"usage,omitempty"`
-	Status         string                     `json:"status"`
-	Error          string                     `json:"error,omitempty"`
-	GitHub         *orchestrationGitHubState  `json:"github,omitempty"`
-	CreatedAt      time.Time                  `json:"createdAt"`
-	UpdatedAt      time.Time                  `json:"updatedAt"`
 }
 
 type orchestrationEvent struct {
@@ -920,11 +813,6 @@ type orchestrationSourceIssue struct {
 	ClosePolicy string
 }
 
-type orchestrationApprovalRequest struct {
-	Action string `json:"action"`
-	Reason string `json:"reason,omitempty"`
-}
-
 type orchestrationSubtaskState struct {
 	ID          string                      `json:"id"`
 	Description string                      `json:"description"`
@@ -933,121 +821,6 @@ type orchestrationSubtaskState struct {
 	StartedAt   *time.Time                  `json:"startedAt,omitempty"`
 	FinishedAt  *time.Time                  `json:"finishedAt,omitempty"`
 	Result      *orchestrator.SubtaskResult `json:"result,omitempty"`
-}
-
-func (s *Server) handleOrchestrateRecommend(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	user, ok := s.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	var req orchestrateRecommendRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "parse body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	req.Repo = strings.TrimSpace(req.Repo)
-	req.BaseBranch = defaultBaseBranch(req.BaseBranch)
-	req.Task = strings.TrimSpace(req.Task)
-	if req.Task == "" {
-		http.Error(w, "task is required", http.StatusBadRequest)
-		return
-	}
-	if !s.requireAutomationPermission(w, r, user, "orchestrate.recommend", "orchestration", req.Repo, "") {
-		return
-	}
-
-	recommendation := recommendOrchestration(req.Task, recommendRepoSignals(req.Repo, req.BaseBranch), s.agentReg)
-	_ = json.NewEncoder(w).Encode(recommendation) //nolint:errcheck // best-effort response
-}
-
-func (s *Server) handleOrchestrate(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	user, ok := s.requireAuth(w, r)
-	if !ok {
-		return
-	}
-
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	var req orchestrateRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		http.Error(w, "parse body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-
-	s.startOrchestration(w, r, user, &req, nil)
-}
-
-func (s *Server) handleOrchestrateFromIssue(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	user, ok := s.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	var importReq orchestrateFromIssueRequest
-	if err := json.Unmarshal(body, &importReq); err != nil {
-		http.Error(w, "parse body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	req, source, err := orchestrationRequestFromIssue(&importReq, s.agentReg)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if !s.auth.userCanAutomate(user) {
-		s.requireAutomationPermission(w, r, user, "orchestrate.create", "orchestration", req.Repo, "")
-		return
-	}
-	if existing, ok := findDuplicateIssueOrchestration(req.Repo, source); ok {
-		w.WriteHeader(http.StatusConflict)
-		_ = json.NewEncoder(w).Encode(existing) //nolint:errcheck // best-effort response
-		return
-	}
-	s.startOrchestration(w, r, user, req, source)
-}
-
-func (s *Server) startOrchestration(w http.ResponseWriter, r *http.Request, user *authUser, req *orchestrateRequest, source *orchestrationSourceIssue) {
-	if req != nil {
-		req.Repo = strings.TrimSpace(req.Repo)
-	}
-	if !s.requireAutomationPermission(w, r, user, "orchestrate.create", "orchestration", reqRepo(req), "") {
-		return
-	}
-	record, err := s.createOrchestration(req, orchestrationStartOptions{Source: source, Actor: actorLogin(user), GitHubToken: userGitHubToken(user)})
-	if err != nil {
-		http.Error(w, err.Error(), orchestrationStartStatus(err))
-		return
-	}
-	_ = json.NewEncoder(w).Encode(record) //nolint:errcheck // best-effort response
 }
 
 func (s *Server) createOrchestration(req *orchestrateRequest, opts orchestrationStartOptions) (*orchestrationRecord, error) {
@@ -1178,13 +951,6 @@ func (s *Server) createOrchestration(req *orchestrateRequest, opts orchestration
 	return record, nil
 }
 
-func reqRepo(req *orchestrateRequest) string {
-	if req == nil {
-		return ""
-	}
-	return strings.TrimSpace(req.Repo)
-}
-
 type orchestrationStagePresetRouting struct {
 	enabled bool
 	records []orchestrationStagePreset
@@ -1285,16 +1051,6 @@ func orchestrationPresetStageForAgent(agentName string) string {
 	default:
 		return "coding"
 	}
-}
-
-func orchestrationStartStatus(err error) int {
-	if err == nil {
-		return http.StatusOK
-	}
-	if strings.HasPrefix(err.Error(), "save orchestration:") {
-		return http.StatusInternalServerError
-	}
-	return http.StatusBadRequest
 }
 
 func (s *Server) runOrchestration(record *orchestrationRecord, agents map[string]runtime.Agent, llmClient llm.LLMClient) {
@@ -1494,163 +1250,6 @@ func (s *Server) runOrchestration(record *orchestrationRecord, agents map[string
 	if err := saveOrchestrationRecord(record); err != nil {
 		slog.Warn("save orchestration failed", "id", record.ID, "error", err)
 	}
-}
-
-func (s *Server) handleOrchestrates(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	if _, ok := s.requireAuth(w, r); !ok {
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
-		return
-	}
-
-	records, err := listOrchestrationRecords()
-	if err != nil {
-		http.Error(w, "list orchestrations: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	summaries := make([]orchestrationRecordSummary, 0, len(records))
-	for _, record := range records {
-		summaries = append(summaries, summarizeOrchestrationRecord(record))
-	}
-	_ = json.NewEncoder(w).Encode(summaries) //nolint:errcheck // best-effort response
-}
-
-func (s *Server) handleOrchestrateDetail(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	user, ok := s.requireAuth(w, r)
-	if !ok {
-		return
-	}
-	if strings.HasSuffix(r.URL.Path, "/cancel") {
-		s.handleOrchestrateCancel(w, r, user)
-		return
-	}
-	if strings.HasSuffix(r.URL.Path, "/approval") {
-		s.handleOrchestrateApproval(w, r, user)
-		return
-	}
-	if r.Method != http.MethodGet {
-		http.Error(w, "GET required", http.StatusMethodNotAllowed)
-		return
-	}
-
-	id := filepath.Base(r.URL.Path)
-	record, err := readOrchestrationRecord(id)
-	if err != nil {
-		http.Error(w, "orchestration not found: "+id, http.StatusNotFound)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(record) //nolint:errcheck // best-effort response
-}
-
-func (s *Server) handleOrchestrateApproval(w http.ResponseWriter, r *http.Request, user *authUser) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	id := filepath.Base(filepath.Dir(r.URL.Path))
-	if !s.requireAutomationPermission(w, r, user, "orchestrate.approval", "orchestration/"+id, "", id) {
-		return
-	}
-	var req orchestrationApprovalRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		http.Error(w, "parse body: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	req.Action = strings.ToLower(strings.TrimSpace(req.Action))
-	if req.Action != "approve" && req.Action != "reject" {
-		http.Error(w, "action must be approve or reject", http.StatusBadRequest)
-		return
-	}
-	record, err := readOrchestrationRecord(id)
-	if err != nil {
-		http.Error(w, "orchestration not found: "+id, http.StatusNotFound)
-		return
-	}
-	if record.GitHub == nil || record.GitHub.ApprovalStatus == "" {
-		http.Error(w, "orchestration does not require approval", http.StatusConflict)
-		return
-	}
-	if record.GitHub.ApprovalStatus == "approved" || record.GitHub.ApprovalStatus == "rejected" {
-		http.Error(w, "approval is already resolved", http.StatusConflict)
-		return
-	}
-
-	now := time.Now().UTC()
-	record.GitHub.ApprovalActor = actorLogin(user)
-	record.GitHub.ApprovalReason = strings.TrimSpace(req.Reason)
-	record.GitHub.ApprovedAt = now.Format(time.RFC3339)
-	if req.Action == "approve" {
-		record.GitHub.ApprovalStatus = "approved"
-		appendOrchestrationEvent(record, "approval.approved", "", "Approval granted")
-		if record.Status == "pending_approval" {
-			record.Status = "completed"
-		}
-		s.closeSourceIssueIfPolicyAllows(record)
-	} else {
-		record.GitHub.ApprovalStatus = "rejected"
-		record.Status = "approval_rejected"
-		appendOrchestrationEvent(record, "approval.rejected", "", approvalRejectionMessage(record.GitHub.ApprovalReason))
-	}
-	record.UpdatedAt = now
-	if err := saveOrchestrationRecord(record); err != nil {
-		http.Error(w, "save orchestration: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(record) //nolint:errcheck // best-effort response
-}
-
-func (s *Server) handleOrchestrateCancel(w http.ResponseWriter, r *http.Request, user *authUser) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST required", http.StatusMethodNotAllowed)
-		return
-	}
-	id := filepath.Base(filepath.Dir(r.URL.Path))
-	if !s.requireAutomationPermission(w, r, user, "orchestrate.cancel", "orchestration/"+id, "", id) {
-		return
-	}
-	record, err := readOrchestrationRecord(id)
-	if err != nil {
-		http.Error(w, "orchestration not found: "+id, http.StatusNotFound)
-		return
-	}
-	if record.Status != "planning" && record.Status != "running" {
-		http.Error(w, "orchestration is not running", http.StatusConflict)
-		return
-	}
-	cancelRun, ok := s.prepareCancelActiveOrchestration(id)
-	if !ok {
-		appendOrchestrationEvent(record, "cancel.requested", "", "Cancel requested for persisted orchestration that is not active on this server")
-		record.Status = "canceled"
-		record.Error = "canceled"
-		appendOrchestrationEvent(record, "canceled", "", "Persisted orchestration canceled without an active worker on this server")
-		record.UpdatedAt = time.Now().UTC()
-		updateGovernanceUsage(record)
-		if err := saveOrchestrationRecord(record); err != nil {
-			http.Error(w, "save orchestration: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
-		s.postSourceIssueFinalComment(record)
-		_ = json.NewEncoder(w).Encode(record) //nolint:errcheck // best-effort response
-		return
-	}
-	record.Status = "canceled"
-	record.Error = "canceled"
-	appendOrchestrationEvent(record, "cancel.requested", "", "Cancel requested")
-	appendOrchestrationEvent(record, "canceled", "", "Orchestration canceled")
-	record.UpdatedAt = time.Now().UTC()
-	updateGovernanceUsage(record)
-	if err := saveOrchestrationRecord(record); err != nil {
-		cancelRun()
-		http.Error(w, "save orchestration: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	s.postSourceIssueFinalComment(record)
-	cancelRun()
-	_ = json.NewEncoder(w).Encode(record) //nolint:errcheck // best-effort response
 }
 
 func (s *Server) registerActiveOrchestration(id string, cancel context.CancelFunc) {
@@ -2098,32 +1697,6 @@ func listOrchestrationRecords() ([]*orchestrationRecord, error) {
 	return records, nil
 }
 
-func summarizeOrchestrationRecord(record *orchestrationRecord) orchestrationRecordSummary {
-	if record == nil {
-		return orchestrationRecordSummary{}
-	}
-	return orchestrationRecordSummary{
-		ID:             record.ID,
-		Actor:          record.Actor,
-		Repo:           record.Repo,
-		BaseBranch:     record.BaseBranch,
-		Task:           record.Task,
-		Agents:         record.Agents,
-		Scenario:       record.Scenario,
-		ScheduleID:     record.ScheduleID,
-		Strategy:       record.Strategy,
-		LLMPreset:      record.LLMPreset,
-		OutputLanguage: record.OutputLanguage,
-		Limits:         record.Limits,
-		Usage:          record.Usage,
-		Status:         record.Status,
-		Error:          record.Error,
-		GitHub:         record.GitHub,
-		CreatedAt:      record.CreatedAt,
-		UpdatedAt:      record.UpdatedAt,
-	}
-}
-
 func normalizeRemoteRepo(repo string) (string, bool) {
 	repo = strings.TrimSpace(repo)
 	if repo == "" {
@@ -2359,183 +1932,6 @@ func truncateGitHubTitle(title string) string {
 	return string(runes[:limit]) + suffix
 }
 
-func orchestrationRequestFromIssue(importReq *orchestrateFromIssueRequest, reg *agent.Registry) (*orchestrateRequest, *orchestrationSourceIssue, error) {
-	if importReq == nil {
-		return nil, nil, fmt.Errorf("request is required")
-	}
-	repo := strings.TrimSpace(importReq.Repo)
-	if _, _, full, ok := githubRepoForAPI(repo); ok {
-		repo = full
-	} else {
-		return nil, nil, fmt.Errorf("repo must be a GitHub HTTPS URL or owner/repo")
-	}
-	if importReq.IssueNumber <= 0 {
-		return nil, nil, fmt.Errorf("issueNumber is required")
-	}
-	title := strings.TrimSpace(importReq.IssueTitle)
-	if title == "" {
-		return nil, nil, fmt.Errorf("issueTitle is required")
-	}
-
-	taskText := issueOrchestrationTask(importReq)
-	rec := recommendOrchestration(taskText, nil, reg)
-	controls := issueTriggerControls(importReq.Labels, importReq.IssueBody)
-
-	agents := sanitizeAgentNames(importReq.Agents)
-	if len(agents) == 0 {
-		agents = sanitizeAgentNames(controls.Agents)
-	}
-	if len(agents) == 0 {
-		agents = rec.Agents
-	}
-	strategy := strings.TrimSpace(importReq.Strategy)
-	if strategy == "" {
-		strategy = controls.Strategy
-	}
-	if strategy == "" {
-		strategy = rec.Strategy
-	}
-	createPullRequest := rec.CreatePullRequest
-	if controls.CreatePullRequest != nil {
-		createPullRequest = *controls.CreatePullRequest
-	}
-	if importReq.CreatePullRequest != nil {
-		createPullRequest = *importReq.CreatePullRequest
-	}
-	closePolicy := normalizeClosePolicy(importReq.ClosePolicy)
-	if closePolicy == "" {
-		closePolicy = controls.ClosePolicy
-	}
-	if closePolicy == "" {
-		closePolicy = defaultClosePolicy(&rec, createPullRequest)
-	}
-	requireApproval := closePolicy == "after_human_approval"
-	if controls.RequireApproval != nil {
-		requireApproval = *controls.RequireApproval
-	}
-	if importReq.RequireApproval != nil {
-		requireApproval = *importReq.RequireApproval
-	}
-	if requireApproval {
-		closePolicy = "after_human_approval"
-	}
-
-	req := &orchestrateRequest{
-		Agents:         agents,
-		Repo:           repo,
-		BaseBranch:     defaultBaseBranch(importReq.BaseBranch),
-		Task:           taskText,
-		Strategy:       strategy,
-		LLMPreset:      strings.TrimSpace(importReq.LLMPreset),
-		OutputLanguage: strings.TrimSpace(importReq.OutputLanguage),
-		GitHub: &orchestrateGitHubRequest{
-			CreatePullRequest: createPullRequest,
-			BranchName:        fmt.Sprintf("arun/issue-%d", importReq.IssueNumber),
-			PRBase:            defaultBaseBranch(importReq.BaseBranch),
-			PRTitle:           title,
-		},
-	}
-	source := &orchestrationSourceIssue{
-		Repo:        repo,
-		Number:      importReq.IssueNumber,
-		Title:       title,
-		URL:         strings.TrimSpace(importReq.IssueURL),
-		TriggerID:   strings.TrimSpace(importReq.TriggerID),
-		ClosePolicy: closePolicy,
-	}
-	return req, source, nil
-}
-
-type issueTriggerOptions struct {
-	Agents            []string
-	Strategy          string
-	CreatePullRequest *bool
-	ClosePolicy       string
-	RequireApproval   *bool
-}
-
-func issueTriggerControls(labels []string, text string) issueTriggerOptions {
-	var opts issueTriggerOptions
-	for _, label := range labels {
-		switch strings.ToLower(strings.TrimSpace(label)) {
-		case "arun:create-pr":
-			value := true
-			opts.CreatePullRequest = &value
-		case "arun:report-only":
-			value := false
-			opts.CreatePullRequest = &value
-		case "arun:parallel":
-			opts.Strategy = "parallel"
-		case "arun:sequential":
-			opts.Strategy = "sequential"
-		case "arun:close-never":
-			opts.ClosePolicy = "never"
-		case "arun:close-on-quality-gate-pass":
-			opts.ClosePolicy = "on_quality_gate_pass"
-		case "arun:close-on-pr-merge":
-			opts.ClosePolicy = "on_pr_merge"
-		case "arun:approval-required":
-			value := true
-			opts.RequireApproval = &value
-		}
-	}
-	if command, ok := parseARUNRunCommand(text); ok {
-		if command.Strategy != "" {
-			opts.Strategy = command.Strategy
-		}
-		if len(command.Agents) > 0 {
-			opts.Agents = command.Agents
-		}
-		if command.CreatePullRequest != nil {
-			opts.CreatePullRequest = command.CreatePullRequest
-		}
-		if command.ClosePolicy != "" {
-			opts.ClosePolicy = command.ClosePolicy
-		}
-		if command.RequireApproval != nil {
-			opts.RequireApproval = command.RequireApproval
-		}
-	}
-	return opts
-}
-
-func parseARUNRunCommand(text string) (issueTriggerOptions, bool) {
-	for _, line := range strings.Split(text, "\n") {
-		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "/arun run") {
-			continue
-		}
-		var opts issueTriggerOptions
-		for _, field := range strings.Fields(strings.TrimSpace(strings.TrimPrefix(line, "/arun run"))) {
-			key, value, ok := strings.Cut(field, "=")
-			if !ok {
-				continue
-			}
-			switch strings.ToLower(strings.TrimSpace(key)) {
-			case "agents":
-				opts.Agents = sanitizeAgentNames(strings.Split(value, ","))
-			case "strategy":
-				switch strings.ToLower(strings.TrimSpace(value)) {
-				case "parallel", "sequential":
-					opts.Strategy = strings.ToLower(strings.TrimSpace(value))
-				}
-			case "create_pr", "createpullrequest":
-				enabled := strings.EqualFold(value, "true") || value == "1" || strings.EqualFold(value, "yes")
-				opts.CreatePullRequest = &enabled
-			case "close_policy", "closepolicy":
-				if policy := normalizeClosePolicy(value); policy != "" {
-					opts.ClosePolicy = policy
-				}
-			case "approval", "require_approval", "requireapproval":
-				enabled := strings.EqualFold(value, "true") || value == "1" || strings.EqualFold(value, "yes")
-				opts.RequireApproval = &enabled
-			}
-		}
-		return opts, true
-	}
-	return issueTriggerOptions{}, false
-}
-
 func normalizeClosePolicy(policy string) string {
 	switch strings.ToLower(strings.TrimSpace(policy)) {
 	case "", "default":
@@ -2551,50 +1947,6 @@ func normalizeClosePolicy(policy string) string {
 	default:
 		return ""
 	}
-}
-
-func defaultClosePolicy(rec *orchestrationRecommendation, createPullRequest bool) string {
-	if rec != nil && rec.RequireApproval {
-		return "after_human_approval"
-	}
-	if createPullRequest {
-		return "on_pr_merge"
-	}
-	return "never"
-}
-
-func sanitizeAgentNames(values []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, value := range values {
-		name := strings.TrimSpace(value)
-		if name == "" || seen[name] {
-			continue
-		}
-		seen[name] = true
-		out = append(out, name)
-	}
-	return out
-}
-
-func issueOrchestrationTask(importReq *orchestrateFromIssueRequest) string {
-	if importReq == nil {
-		return ""
-	}
-	labels := sanitizeAgentNames(importReq.Labels)
-	var b strings.Builder
-	fmt.Fprintf(&b, "Address GitHub Issue #%d: %s\n\n", importReq.IssueNumber, strings.TrimSpace(importReq.IssueTitle))
-	if url := strings.TrimSpace(importReq.IssueURL); url != "" {
-		fmt.Fprintf(&b, "Source issue: %s\n\n", url)
-	}
-	body := strings.TrimSpace(importReq.IssueBody)
-	if body != "" {
-		fmt.Fprintf(&b, "Issue body:\n%s\n\n", body)
-	}
-	if len(labels) > 0 {
-		fmt.Fprintf(&b, "Labels: %s\n", strings.Join(labels, ", "))
-	}
-	return strings.TrimSpace(b.String())
 }
 
 func attachSourceIssue(state *orchestrationGitHubState, source *orchestrationSourceIssue) *orchestrationGitHubState {
@@ -2626,32 +1978,6 @@ func attachSourceIssue(state *orchestrationGitHubState, source *orchestrationSou
 	return state
 }
 
-func findDuplicateIssueOrchestration(repo string, source *orchestrationSourceIssue) (*orchestrationRecord, bool) {
-	if source == nil {
-		return nil, false
-	}
-	records, err := listOrchestrationRecords()
-	if err != nil {
-		return nil, false
-	}
-	for _, record := range records {
-		if record == nil || record.GitHub == nil {
-			continue
-		}
-		if source.TriggerID != "" && record.GitHub.SourceTriggerID == source.TriggerID {
-			return record, true
-		}
-		if record.GitHub.SourceIssueNumber == source.Number && sameRepo(record.GitHub.Repo, repo) && orchestrationInProgress(record.Status) {
-			return record, true
-		}
-	}
-	return nil, false
-}
-
-func sameRepo(a, b string) bool {
-	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
-}
-
 func orchestrationInProgress(status string) bool {
 	switch strings.ToLower(strings.TrimSpace(status)) {
 	case "planning", "running":
@@ -2666,13 +1992,6 @@ func actorLogin(user *authUser) string {
 		return "system"
 	}
 	return user.Login
-}
-
-func userGitHubToken(user *authUser) string {
-	if user == nil {
-		return ""
-	}
-	return strings.TrimSpace(user.AccessToken)
 }
 
 func githubClientForRecord(record *orchestrationRecord, owner, name string) *arungh.Client {
@@ -3329,14 +2648,6 @@ func orchestrationQualityGatePassed(record *orchestrationRecord) bool {
 	return true
 }
 
-func approvalRejectionMessage(reason string) string {
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return "Approval rejected"
-	}
-	return "Approval rejected: " + reason
-}
-
 func sourceIssueStartCommentBody(record *orchestrationRecord) string {
 	runRef := orchestrationRunReference(record)
 	return strings.TrimSpace(fmt.Sprintf(`ARUN orchestration started.
@@ -3762,209 +3073,6 @@ Expected output:
 	return templates
 }
 
-type localizedScenarioTemplate struct {
-	Name        string
-	Description string
-	Task        string
-}
-
-func localizeScenarioTemplates(templates []scenarioTemplate, language string) {
-	if strings.TrimSpace(language) != "ja" {
-		return
-	}
-	names := map[string]localizedScenarioTemplate{
-		"go-http-service-bootstrap": {
-			Name:        "Go HTTP サービス作成",
-			Description: "既存構成を保ちながら Go HTTP サービスを作成または拡張します。",
-			Task: `{{repo}} の {{baseBranch}} 上で Go HTTP サービスを作成または拡張してください。
-
-対象 package または module: {{packageName}}
-Endpoint または handler: {{endpoints}}
-
-既存の repository layout と conventions を維持してください。テストを追加または更新し、サービスの実行方法を文書化し、検証結果を要約してください。`,
-		},
-		"bug-fix-with-tests": {
-			Name:        "テスト付きバグ修正",
-			Description: "不具合を修正し、回帰テストを追加してレビューします。",
-			Task: `{{repo}} の {{baseBranch}} 上で bug を修正してください。
-
-Bug または issue: {{targetIssue}}
-期待される挙動: {{expectedBehavior}}
-関連 file または component: {{scope}}
-
-焦点を絞った regression test を追加し、変更を最小限に保ち、検証結果を含めてください。`,
-		},
-		"documentation-only-update": {
-			Name:        "ドキュメント更新のみ",
-			Description: "コード変更を最小限に抑え、README または docs を更新します。",
-			Task: `{{repo}} の {{baseBranch}} 上で documentation を更新してください。
-
-Documentation target: {{docTarget}}
-Audience または use case: {{audience}}
-必要な詳細: {{details}}
-
-既存 documentation style に合わせてください。コマンドは copy-paste 可能にし、無関係な code change は避けてください。`,
-		},
-		"ci-failure-fixer": {
-			Name:        "CI 失敗修正",
-			Description: "CI 失敗を診断し、ローカル検証付きで修正します。",
-			Task: `{{repo}} の {{baseBranch}} 上で CI failure を修正してください。
-
-Workflow または check: {{workflow}}
-Failure URL または log excerpt: {{failure}}
-
-既存 workflow の意図を維持し、可能な範囲で CI validation をローカルでも再現し、root cause を要約してください。`,
-		},
-		"security-remediation": {
-			Name:        "セキュリティ修正",
-			Description: "セキュリティまたはコードスキャンの指摘を検証付きで修正します。",
-			Task: `{{repo}} の {{baseBranch}} 上で security finding を修正してください。
-
-Finding: {{finding}}
-Affected area: {{scope}}
-必要な制約: {{constraints}}
-
-狭く防御的な修正を優先し、テストまたは manual verification notes を追加し、残存 risk を文書化してください。`,
-		},
-		"release-preparation": {
-			Name:        "リリース準備",
-			Description: "CHANGELOG、チェックリスト、リリース準備資料を更新します。",
-			Task: `{{repo}} の {{baseBranch}} 上で release material を準備してください。
-
-Release version: {{version}}
-Scope since: {{since}}
-必要な artifact: {{artifacts}}
-
-Repository conventions に従って changelog または release docs を更新してください。validation、known gaps、rollback considerations を含めてください。`,
-		},
-		"frontend-ui-change": {
-			Name:        "フロントエンド UI 変更",
-			Description: "レスポンシブとアクセシビリティを確認しながら UI 変更を実装します。",
-			Task: `{{repo}} の {{baseBranch}} 上で frontend UI change を実装してください。
-
-Screen または flow: {{screen}}
-依頼された変更: {{change}}
-Validation target: {{validation}}
-
-既存 frontend conventions に従い、text と controls が responsive に収まるようにし、browser または build verification notes を含めてください。`,
-		},
-		"three-sprint-agile-scrum": {
-			Name:        "3 スプリント Agile Scrum",
-			Description: "計画、実装、レビュー、スモーク、報告を含む 3 スプリントの scrum ワークフローを実行します。",
-			Task: `{{repo}} の {{baseBranch}} 上で 3 スプリントの agile scrum simulation を実行してください。
-
-Operating mode: report-first。破壊的な変更は行わないでください。Repository state が小さく安全な変更を明確に必要としていない限り、code change よりも Markdown report、sprint plan、review notes、smoke-test notes を優先してください。
-
-Sprint 1:
-- Repository context から狭い product increment を計画してください。
-- Acceptance criteria、likely files、risks、validation を特定してください。
-- 作業が low risk かつ明確に scoped されている場合のみ実装してください。
-- 結果を review し、軽量な smoke check を実行してください。
-
-Sprint 2:
-- Sprint 1 findings から継続してください。
-- Review と smoke-test evidence に基づいて scope を調整してください。
-- 安全な incremental changes のみ実装してください。
-- 再度 review と smoke test を行ってください。
-
-Sprint 3:
-- Outcome を安定化してください。
-- 何を作ったか、何を作らなかったか、validation results、risks、recommended backlog を要約してください。
-- 選択された output language または repository の通常言語で final stakeholder report を作成してください。
-
-Expected output:
-- Sprint 1、Sprint 2、Sprint 3 sections。
-- 各 sprint の planning、coding、review、smoke、reporting notes。
-- Repository changes がある場合は明確な list。
-- 次の human review step に向けた final recommendation。`,
-		},
-		"implementation-heavy-scrum": {
-			Name:        "実装重視 Scrum",
-			Description: "新規または sandbox リポジトリ向けに、アプリ、CI/CD、Kubernetes、レビュー、スモーク、報告成果物を作成します。",
-			Task: `{{repo}} の {{baseBranch}} 上で implementation-heavy agile scrum workflow を実行してください。
-
-Operating mode: 新規または sandbox repository 向けの build-first。安全な範囲で、review 可能な具体的 repository artifacts を作成してください。広く未完成な scaffold より、小さな vertical slice を優先してください。無関係な既存 work は書き換えないでください。Repository が完全に空、または commit がまだ無い場合は、拡張前に初期の minimal product scaffold を作成してください。
-
-新規 repository の target baseline:
-- Health endpoint、明確な startup/configuration、focused tests、小さな product API または static asset handler を持つ minimal Go HTTP server。
-- Repository goal に合う場合の minimal Web UI または static frontend slice。placeholder だけの画面ではなく、review 可能な primary user path を用意してください。
-- Dockerfile と local validation commands。
-- ARUN と同じ Kubernetes environment に deploy できる Helm chart と Kubernetes manifests。Chart は charts/<name>/ 配下で Chart.yaml, values.yaml, templates/ を自己完結させ、chart subdirectory の横に charts/values.yaml や charts/Chart.yaml のような孤立 chart 断片を残さないでください。Service、Deployment、selectors、labels、可能な範囲の probes、resource defaults を含めてください。Ingress は不要です。
-- Tests、lint または smoke checks、build validation を実行する GitHub Actions CI。
-- Setup、local run、product walkthrough、Kubernetes deploy notes、validation commands、known limitations、operational follow-up backlog を含む README documentation。Commands の列挙より先に、何を作ったか、主要な user experience、acceptance criteria、review points を説明してください。README は短い入口に保ち、詳細な運用手順は focused docs に分離してください。
-
-Quality bar:
-- Scaffold から始めず、product planning から始めてください。ユーザーが求める価値を、具体的な concept、対象 user、core loop または workflow、差別化される behavior、non-goals、acceptance criteria に分解してから実装してください。
-- Product concept は 1 つだけを source of truth にしてください。README、docs、UI labels、code の間で複数の product brief、別名の product name、矛盾した差別化 mechanic を作らないでください。
-- docs/artifact-contract.md を作成し、成果物同士の接続 contract としてください。少なくとも Primary route、Frontend、Backend、Deployment、Validation を含め、frontend entrypoint、local CSS/JS assets、Go module path、Go entrypoint、served routes、Docker/Helm packaging expectations、validation commands を明記してください。
-- 「新規性」「楽しい」「ポップ」「シンプル」「production-ready」のような定性的意図が含まれる場合は、それぞれを review 可能な observable criteria に変換し、QA で確認してください。
-- Game または UX-heavy app では、要求に固有の mechanic、interaction、content choice を少なくとも 1 つ実装してください。label を変えただけの generic shell は不十分です。
-- 実装前に sprint-level acceptance criteria を定義し、QA で確認してください。
-- 広い generated scaffold より、cohesive で reviewer が追いやすい変更を優先してください。
-- 生成 code は単純、idiomatic、fresh checkout から runnable にしてください。
-- 既存 convention が明確に違わない限り、frontend、backend、deployment、documentation の関心を repository layout 上で分離してください。新規 repository では browser assets は client/、Go HTTP server と backend logic は server/、product/validation docs は docs/、deployment artifacts は charts/ または k8s/ を優先してください。Browser assets、Go server code、Helm charts、説明 docs を 1 つの flat directory に混在させることは避けてください。
-- local build outputs が review noise にならないよう、repository .gitignore に server/server, tmp/, dist/, node_modules/ などを含めてください。
-- 人間が作成 PR をそのまま review/merge して継続改善に移れる状態を目指してください。charts/ 配下の生成 file は完全な chart directory に属している必要があり、存在しない artifact を README/docs/CI/validation command で参照してはいけません。
-- Backend は将来の機能追加を見据え、必要に応じて HTTP handler と domain/application logic を分けられる clean architecture 寄りの構成にしてください。ただし小さな vertical slice では過剰な抽象化を避け、読みやすさを優先してください。
-- Main application path から primary user-facing experience を提供してください。実際の UI が別場所にあるのに Go root handler が placeholder text を返す構成や、接続されていない別 frontend tree は避けてください。
-- 重複 documentation を避けてください。README は短い入口として使い、testing、deployment、operations、sprint reports は focused docs へ link してください。
-- 成果物側の documentation は product-centered にしてください。実装された behavior、user journey、重要な implementation decisions、validation evidence、残っている product gaps を説明し、generic process narration、command list の繰り返し、実装されていない別 concept、存在しない file への link で埋めないでください。
-- 親タスク全文、prompt text、ARUN run workspace、generated archive、compiled binary を target repository にコピーしないでください。Requirements は要約し、source、configuration、tests、docs、意図した assets のみ commit してください。
-- 実行した validation commands と outcomes を正確に記録し、skip した check は理由を書いてください。
-- 壊れた tests、startup 手順不足、render できない UI、無効な Helm/Kubernetes output、planning/docs/code 間の concept drift、接続されていない別 UI、壊れた docs link、不明瞭な next steps は release-blocking gaps として扱ってください。
-
-Sprint 1:
-- Repository state を調査し、最小で一貫した product increment を選んでください。
-- 実装前に concise な product/design brief を作成してください。対象 user、core loop または workflow、差別化 behavior、acceptance criteria、non-goals、要求された価値を QA がどう判定するかを含めてください。この brief を後続 implementation/documentation の唯一の source of truth にしてください。
-- docs/artifact-contract.md を作成し、product brief を実装へ接続する source of truth にしてください。Backend と frontend はこの contract に従い、QA は contract と実ファイル、served routes、local asset references、module path、validation commands を照合してください。
-- 空 repository の場合は、外部 service なしで開いて review/validation でき、main app route から提供される minimal Go server と lightweight frontend または static response から始めてください。
-- Repository evidence から primary implementation path を決め、最初の user-visible slice の acceptance criteria を定義してください。Backend、frontend、documentation、またはその組み合わせは repository に合う場合のみ使ってください。
-- Setup または usage documentation を含む minimal working slice を実装し、backend/server code、frontend/client assets、charts/manifests、docs が区別しやすい repository layout にしてください。
-- Slice を review し、smoke test してください。visible product title、README、source behavior、acceptance criteria が同じ concept を指しているかも確認してください。
-
-Sprint 2:
-- Slice に意味のある capability、test、CI check、containerization、または Kubernetes integration を 1 つ追加してください。
-- 変更を cohesive で review しやすく保ってください。
-- Documentation を更新し、validation を実行してください。
-- Risks、gaps、follow-up work を review してください。QA が明示的に無効と判定していない限り Sprint 1 product concept を維持してください。
-
-Sprint 3:
-- Result を安定化し、developer ergonomics を改善し、Helm/Kubernetes deploy artifacts を追加または調整し、明らかな rough edges を取り除いてください。
-- README または docs で実行方法と検証方法を説明し、同じ長い手順を複数 file に繰り返さないでください。
-- Fresh checkout の reviewer perspective で final result を確認してください。README、docs、served UI、source files、tests、deployment artifacts が product として一貫しているかも確認してください。
-- 選択された output language または repository の通常言語で final review、smoke-test notes、stakeholder report を作成してください。
-
-Expected output:
-- Concrete file changes、または安全な implementation が不可能だった理由の明確な explanation。
-- Sprint 1、Sprint 2、Sprint 3 sections。
-- Product/design brief と acceptance criteria status。定性的要求をどう observable にしたかを含めてください。
-- Artifact contract status。Primary route、frontend/backend file layout、served asset paths、module path、validation commands が実際の repository artifacts と一致しているかを含めてください。
-- Implementation、documentation、review、smoke、CI/CD、Kubernetes、release-readiness notes。
-- 実行した commands と validation results。
-- Acceptance criteria status、residual risks、known limitations。
-- Backend、frontend、deployment、docs がどこにあるかを示す repository layout summary。
-- Product coherence status: single concept、app title、primary served path、differentiating mechanic、docs が一致していることを確認してください。
-- 次の human-led sprint の final backlog。`,
-		},
-	}
-	const japaneseOutputInstruction = "\n\n出力言語: 日本語。Repository conventions が別言語を明確に要求しない限り、生成する reports、issue/PR bodies、user-facing summaries、stakeholder notes は日本語で書いてください。"
-	for i := range templates {
-		if localized, ok := names[templates[i].ID]; ok && templates[i].Source == "built-in" {
-			templates[i].Name = localized.Name
-			templates[i].Description = localized.Description
-			if localized.Task != "" {
-				templates[i].TaskTemplate = localized.Task
-			}
-			if !strings.Contains(templates[i].TaskTemplate, "出力言語: 日本語。") {
-				templates[i].TaskTemplate += japaneseOutputInstruction
-			}
-		}
-		if strings.TrimSpace(templates[i].OutputLanguage) == "" {
-			templates[i].OutputLanguage = "ja"
-		}
-	}
-}
-
 func availableAgentNames(registry *agent.Registry, names ...string) []string {
 	var available []string
 	for _, name := range names {
@@ -4266,168 +3374,6 @@ func customAgentMetadata(def *agent.Definition) orchestrator.AgentMetadata {
 		TriggerKeywords:      triggers,
 		ArchitectureGuidance: def.Spec.Guidance.Architecture,
 		OutputExpectations:   def.Spec.Guidance.OutputExpectations,
-	}
-}
-
-func recommendRepoSignals(repo, baseBranch string) []string {
-	repo = strings.TrimSpace(repo)
-	var repoPath string
-	if repo == "" || repo == "." {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil
-		}
-		repoPath = wd
-	} else {
-		resolved, err := resolveOrchestrateRepo(repo, defaultBaseBranch(baseBranch))
-		if err != nil {
-			return nil
-		}
-		repoPath = resolved
-	}
-	checks := map[string]string{
-		"package.json":        "frontend",
-		"vite.config.ts":      "frontend",
-		"vite.config.js":      "frontend",
-		"next.config.js":      "frontend",
-		"next.config.mjs":     "frontend",
-		"nuxt.config.ts":      "frontend",
-		"svelte.config.js":    "frontend",
-		"tailwind.config.js":  "frontend",
-		"index.html":          "frontend",
-		"go.mod":              "backend",
-		"Dockerfile":          "ops",
-		"docker-compose.yaml": "ops",
-		"charts":              "ops",
-		".github/workflows":   "ci",
-		"README.md":           "docs",
-		"SECURITY.md":         "security",
-		"go.sum":              "dependency",
-		"package-lock.json":   "dependency",
-		"pnpm-lock.yaml":      "dependency",
-		"yarn.lock":           "dependency",
-	}
-	seen := map[string]bool{}
-	for path, signal := range checks {
-		if _, err := os.Stat(filepath.Join(repoPath, path)); err == nil {
-			seen[signal] = true
-		}
-	}
-	signals := make([]string, 0, len(seen))
-	for signal := range seen {
-		signals = append(signals, signal)
-	}
-	sort.Strings(signals)
-	return signals
-}
-
-func recommendOrchestration(task string, repoSignals []string, registry *agent.Registry) orchestrationRecommendation {
-	taskText := strings.ToLower(task)
-	preset, confidence, rationale := classifyOrchestrationTask(taskText)
-	if preset == "general" {
-		text := strings.ToLower(task + " " + strings.Join(repoSignals, " "))
-		preset, confidence, rationale = classifyOrchestrationTask(text)
-	}
-	rec := orchestrationRecommendation{
-		Preset:            preset,
-		Confidence:        confidence,
-		Rationale:         rationale,
-		Agents:            recommendAgentsForPreset(preset, registry),
-		Strategy:          recommendStrategyForPreset(preset),
-		CreatePullRequest: recommendCreatePullRequest(preset),
-		RequireApproval:   recommendApprovalForPreset(preset),
-	}
-	if len(rec.Agents) == 0 && registry != nil {
-		infos := registry.List()
-		for i := range infos {
-			rec.Agents = append(rec.Agents, infos[i].Name)
-			break
-		}
-	}
-	return rec
-}
-
-func classifyOrchestrationTask(text string) (preset string, confidence float64, rationale string) {
-	rules := []struct {
-		preset     string
-		confidence float64
-		rationale  string
-		keywords   []string
-	}{
-		{"security", 0.88, "Security-related terms were detected.", []string{"security", "vulnerability", "cve", "secret", "xss", "csrf", "sql injection", "permission", "authz"}},
-		{"release", 0.87, "Release preparation terms were detected.", []string{"release", "changelog", "version bump", "release tag", "release notes", "rollback"}},
-		{"ci-fix", 0.86, "CI or workflow failure terms were detected.", []string{"github actions", "continuous integration", "workflow", "check failed", "failing test", "lint", "build failure"}},
-		{"qa", 0.85, "QA or verification terms were detected.", []string{"qa", "quality assurance", "smoke test", "scenario test", "regression test", "manual verification"}},
-		{"ops", 0.84, "Docker, Helm, Kubernetes, or deployment terms were detected.", []string{"docker", "helm", "kubernetes", "k8s", "deployment", "ingress", "container", "cluster", "ops"}},
-		{"frontend", 0.82, "Frontend UI terms or frontend repository files were detected.", []string{"frontend", "react", "tailwind", "css", "responsive", "browser", "vite"}},
-		{"docs", 0.80, "Documentation terms were detected.", []string{"docs", "documentation", "readme", "guide", "manual", "changelog"}},
-		{"dependency", 0.78, "Dependency update terms or lockfiles were detected.", []string{"dependency", "dependencies", "upgrade", "bump", "go.sum", "package-lock", "pnpm-lock", "yarn.lock"}},
-		{"reporting", 0.76, "Investigation or report-only terms were detected.", []string{"investigate", "analysis", "report", "summarize", "research", "audit"}},
-		{"backend", 0.74, "Backend service terms or Go repository files were detected.", []string{"backend", "api", "server", "handler", "endpoint", "database", "go.mod"}},
-		{"bugfix", 0.72, "Bug or regression terms were detected.", []string{"bug", "fix", "regression", "error", "panic", "crash", "broken"}},
-	}
-	for _, rule := range rules {
-		for _, keyword := range rule.keywords {
-			if strings.Contains(text, keyword) {
-				return rule.preset, rule.confidence, rule.rationale
-			}
-		}
-	}
-	return "general", 0.55, "No strong task-specific signal was detected; using the general implementation preset."
-}
-
-func recommendAgentsForPreset(preset string, registry *agent.Registry) []string {
-	candidates := map[string][]string{
-		"security":   {"security", "reviewer"},
-		"ci-fix":     {"ci-fixer", "reviewer"},
-		"ops":        {"devops", "docker", "helm", "kubernetes", "release-manager", "security", "qa", "reviewer"},
-		"frontend":   {"frontend", "frontend-app", "qa", "reviewer"},
-		"docs":       {"docs", "reviewer"},
-		"dependency": {"dependency-updater", "ci-fixer", "reviewer"},
-		"reporting":  {"docs", "reviewer"},
-		"release":    {"release-manager", "docs", "qa", "reviewer"},
-		"qa":         {"qa", "reviewer"},
-		"backend":    {"go-backend", "reviewer"},
-		"bugfix":     {"go-backend", "reviewer"},
-		"general":    {"go-backend", "reviewer"},
-	}
-	names := candidates[preset]
-	if len(names) == 0 {
-		names = candidates["general"]
-	}
-	agents := make([]string, 0, len(names))
-	for _, name := range names {
-		if registry == nil || registry.Has(name) {
-			agents = append(agents, name)
-		}
-	}
-	return agents
-}
-
-func recommendStrategyForPreset(preset string) string {
-	switch preset {
-	case "reporting", "docs":
-		return "sequential"
-	default:
-		return "sequential"
-	}
-}
-
-func recommendCreatePullRequest(preset string) bool {
-	switch preset {
-	case "reporting":
-		return false
-	default:
-		return true
-	}
-}
-
-func recommendApprovalForPreset(preset string) bool {
-	switch preset {
-	case "security", "ops", "dependency", "release":
-		return true
-	default:
-		return false
 	}
 }
 
