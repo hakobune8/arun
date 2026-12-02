@@ -1,15 +1,17 @@
+import { projectSignInURL } from './authNavigation'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
 import ArtifactPreview from './ArtifactPreview'
 import ExecutionPlan from './ExecutionPlan'
+import ExecutionStop from './ExecutionStop'
 import useDeadlineClock from './useDeadlineClock'
 import ProposalReviewPanel from './ProposalReviewPanel'
 
 import WorkRecovery from './WorkRecovery'
 import { evidenceRecoveryStep, executionLink, proposalLink, proposalOutcome, proposalTarget, recoveryReason, revisionLinkLabel, revisionPending, waitingForAgent } from './recoveryState'
 import type { PlanRevision, ProposalAction, RecoveryFields, RevisionLink } from './recoveryState'
-import { ApiError, explain, read } from './rdadApi'
+import { ApiError, explain, read, shortCommit } from './rdadApi'
 import type { Language, T } from './rdadApi'
 type Action = 'approve' | 'return' | 'reject'
 type Target = {
@@ -24,17 +26,17 @@ type Gate = {
   id: string; wp: string; target: Target; state: string; expires: string; owner: string
   allowedDecisions?: Action[]; decision?: Decision
 }
-type Condition = { id: string; path: string; status: string; expected_sha256: string; artifact_sha256?: string; reason?: string }
+type Condition = { id: string; path: string; status: string; reason?: string }
 type Verification = {
   status: string; manifest_sha256?: string; reason?: string
   manifest: {
     commit: string; contract_version: string; contract_sha256: string
     actual_os: string; target_os: string; arch: string; retry: boolean; conditions?: Condition[]; observed_at: string
-    outputs?: { path: string; sha256: string }[]
+    outputs?: { path: string }[]
   }
 }
 type Attempt = {
-  id: string; number: number; state: string; baseSHA: string; candidateSHA?: string
+  id: string; number: number; generation?: number; terminated?: boolean; state: string; baseSHA: string; candidateSHA?: string
   verification?: Verification; rechecks?: Verification[]
 }
 type Check = { attempt: Attempt; recheck: number; result: Verification }
@@ -49,9 +51,9 @@ type Work = RecoveryFields & {
   recovery?: { owner: string; targetOS: string }
 }
 type BrowserObservation = {
-  commit: string; artifactSHA256: string; image: string; verifierSHA256: string
-  os: string; arch: string; browser: string; browserVersion: string; status: string; receiptSHA256: string
-  executionID?: string; manifestSHA256?: string; checks: { name: string; status: string }[]
+  commit: string; image: string
+  os: string; arch: string; browser: string; browserVersion: string; status: string
+  executionID?: string; checks: { name: string; status: string }[]
 }
 type Comparison = { initial?: BrowserObservation; candidate?: BrowserObservation }
 type Phase = {
@@ -88,7 +90,7 @@ function Item({ name, children }: { name: string; children: ReactNode }) {
 
 function PublicationConflict({ operation, record, t }: { operation: string; record: Publication; t: T }) {
   const absent = '0000000000000000000000000000000000000000'
-  const commit = (value?: string) => value === absent ? t('Ref absent', 'ref なし') : value || t('Unavailable', '記録なし')
+  const commit = (value?: string) => value === absent ? t('Ref absent', 'ref なし') : value ? shortCommit(value) : t('Unavailable', '記録なし')
   const condition = record.recovery?.resumeCondition
   const standardCondition = 'Review the remote ref and reconcile the competing change. Authorize a new publication grant with the reviewed ref and expected old commit before publishing again.'
   return <section data-testid="rdad-publication-conflict" className="min-w-0 rounded-os border border-amber-os p-3">
@@ -98,7 +100,7 @@ function PublicationConflict({ operation, record, t }: { operation: string; reco
       <Item name={t('Target ref', '対象 ref')}><code>{record.ref}</code></Item>
       <Item name={t('Expected old commit', '公開前の想定コミット')}><code>{commit(record.expectedOld)}</code></Item>
       <Item name={t('Observed remote commit', '競合時に観測したコミット')}><code>{commit(record.observedSHA)}</code></Item>
-      <Item name={t('Candidate commit', '候補コミット')}><code>{record.candidateSHA}</code></Item>
+      <Item name={t('Candidate commit', '候補コミット')}><code>{shortCommit(record.candidateSHA)}</code></Item>
       <Item name={t('Publication operation', '公開操作')}><code>{operation}</code></Item>
       <Item name={t('Recovery owner', '再開担当者')}>{record.recovery?.owner || t('Unavailable', '記録なし')}</Item>
       <Item name={t('Resume condition', '再開条件')}>{condition === standardCondition
@@ -108,15 +110,13 @@ function PublicationConflict({ operation, record, t }: { operation: string; reco
   </section>
 }
 
-function TargetView({ target, t }: { target: Target; t: T }) {
+function TargetView({ target, t, showArtifacts = true }: { target: Target; t: T; showArtifacts?: boolean }) {
   return <dl data-testid="rdad-target" className="grid min-w-0 gap-3 rounded-os border border-line bg-void p-3 sm:grid-cols-2">
     <Item name={t('Contract version', '契約版')}>{target.contractVersion}</Item>
-    <Item name={t('Candidate commit', '候補 commit')}><code>{target.candidateSHA}</code></Item>
-    <Item name="Contract SHA-256"><code>{target.contractSHA256}</code></Item>
-    <Item name="Manifest SHA-256"><code>{target.manifestSHA256}</code></Item>
-    <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-soft">{t('Artifacts', '成果物')}</dt>
-      {(target.artifacts ?? []).map(a => <dd key={a.path + a.sha256} className="mt-2 grid gap-1 break-all text-sm"><span>{a.path}</span><code>{a.sha256}</code></dd>)}
-    </div>
+    <Item name={t('Candidate commit', '候補 commit')}><code>{shortCommit(target.candidateSHA)}</code></Item>
+    {showArtifacts && !!target.artifacts?.length && <div className="min-w-0 sm:col-span-2"><dt className="text-xs text-soft">{t('Artifacts', '成果物')}</dt>
+      {target.artifacts.map(a => <dd key={a.path + a.sha256} className="mt-2 [overflow-wrap:anywhere] text-sm">{a.path}</dd>)}
+    </div>}
   </dl>
 }
 
@@ -193,47 +193,50 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
   }
 
   return <section id={requestElementId(request.id)} tabIndex={-1} data-testid="rdad-request" className="grid min-w-0 gap-3 border-t border-line pt-4">
-    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Review the artifact and decide', '成果物を確認して判断') : t('Review this change', '変更の判断')}</h3>
-      <span className="text-sm text-amber-os">{decision ? actionName(decision.action, t) :
-        stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span></div>
-    {stopped && <p className="text-sm">{t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')}</p>}
+    <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="font-semibold">{path ? t('Artifact', '成果物') : t('Review this change', '変更の判断')}</h3>
+      {!decision && (!path || request.state !== 'pending') && <span className="text-sm text-amber-os">{stopped ? t('Acceptance on hold', '受入判断は停止中') : request.state === 'pending' ? t('Awaiting a decision', '判断待ち') : request.state}</span>}</div>
+    {stopped && <p className="text-sm">{t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')}</p>}
     {path && <div className="grid gap-1 text-sm">
-      <p className="break-words font-semibold">{projectName} · {request.wp}</p>
-      <p>{t('Candidate', '候補')} <code>{request.target.candidateSHA.slice(0, 12)}</code> · {request.target.contractVersion}</p>
+      <div className="rdad-meta font-semibold"><span>{projectName}</span><span className="text-soft">{request.wp}</span></div>
+      <p className="text-soft">{t('Candidate', '候補')} <code className="text-ink">{shortCommit(request.target.candidateSHA)}</code></p>
       {request.target.artifacts.map(a => request.state === 'pending' && current?.result.status === 'Pass'
         ? <ArtifactPreview key={a.path + a.sha256} api={path} request={request.id} manifest={request.target.manifestSHA256} artifact={a} t={t} />
-        : <p key={a.path} className="break-words">{t('Artifact', '成果物')} · {a.path}</p>)}
-      <p>{current?.result.status === 'Pass' ? t('Independent verification passed.', '独立検証に合格しました。')
+        : <p key={a.path} className="break-words">{a.path}</p>)}
+      <p>{current?.result.status === 'Pass' ? t('Independently verified', '独立検証に合格')
         : t('Matching independent verification is unavailable.', 'この候補の独立検証結果を確認できません。')}</p>
-      <p className="text-soft">{decisionExpires ? t('Your decision deadline', '自分の回答期限') : t('Decision deadline', '判断期限')} · {when(decisionExpires ?? request.expires)}</p>
+      {!decision && <dl className="rdad-facts mt-2"><div>
+        <dt>{decisionExpires ? t('Your deadline', '回答期限') : t('Decision deadline', '判断期限')}</dt>
+        <dd><time dateTime={decisionExpires ?? request.expires}>{when(decisionExpires ?? request.expires)}</time></dd>
+      </div></dl>}
     </div>}
     <details open={path ? undefined : true}>
-      <summary className="cursor-pointer text-sm text-cyan-os">{t('Review evidence and identifiers', '検証の根拠と識別子を確認')}</summary>
+      <summary className="cursor-pointer text-sm text-cyan-os">{t('Verification details', '検証の詳細')}</summary>
       <dl className="my-3 grid gap-3 sm:grid-cols-3">
         <Item name={t('Request ID', '要求 ID')}>{request.id}</Item>
         <Item name={t('Decision owner', '判断責任者')}>{request.owner}</Item>
         <Item name={t('Decision deadline', '判断期限')}>{when(request.expires)}</Item>
       </dl>
-      <TargetView target={request.target} t={t} />
+      {granted && !decision && <dl data-testid="rdad-wp-permissions" className="rdad-facts mb-2 text-sm"><div>
+        <dt>{t('Allowed decisions', '判断権限')}</dt>
+        <dd className="rdad-meta">{allowed.map(action => <span key={action}>{actionName(action, t)}</span>)}</dd>
+      </div></dl>}
+      {(!path || !current) && <TargetView target={request.target} showArtifacts={!path} t={t} />}
       <div data-testid="rdad-current-verification" data-manifest-sha256={current?.result.manifest_sha256} className="mt-3 grid gap-2">
-        <h4 className="text-sm font-semibold">{t('Verification for this decision', 'この判断対象の検証結果')}</h4>
+        <h4 className="text-sm font-semibold">{t('Verification result', '検証結果')}</h4>
         {current ? <CheckDetails check={current} t={t} /> : <p role="alert" className="text-sm text-amber-os">
-          {t('The matching verification is unavailable. Refresh to review this request.', '対象の manifest と一致する検証結果がありません。更新して確認してください。')}</p>}
+          {t('No matching verification. Refresh to check.', '検証結果が候補と一致しません。更新してください。')}</p>}
       </div>
     </details>
     {decision ? <div role="status" className="break-words rounded-os border border-line p-3 text-sm">
-      <strong>{actionName(decision.action, t)}</strong> · {decision.actor} · {when(decision.at)}
+      <strong>{actionName(decision.action, t)}</strong>
+      <div className="rdad-meta text-soft"><span>{decision.actor}</span><time dateTime={decision.at}>{when(decision.at)}</time></div>
       {decision.reason && <p className="mt-1 whitespace-pre-wrap">{decision.reason}</p>}
-      {saved && <p className="mt-2 text-soft">{t('Refresh to view the updated phase.', '更新すると判断後の Phase を確認できます。')}</p>}
+      {saved && !path && <p className="mt-2 text-soft">{t('Refresh to view the updated phase.', '更新すると判断後の Phase を確認できます。')}</p>}
     </div> : request.state === 'pending' && <>
       {expired && <p role="status" className="text-sm text-amber-os">{t('Decision deadline passed.', '判断期限を過ぎています。')}</p>}
-      <p data-testid="rdad-wp-permissions" className="text-sm text-soft">{granted
-        ? t('Your decisions for this WP', 'この WP で可能な判断') + ' · ' + allowed.map(action => actionName(action, t)).join(', ')
-        : t('You have read-only access to this WP request.', 'この WP の判断要求は閲覧のみです。')}</p>
-      {canDecide && <p className="text-sm text-soft">{t('Approve accepts this candidate. Return requests changes. Reject declines this candidate.',
-        '承認でこの候補を受け入れます。差戻しは修正を求め、却下はこの候補を退けます。')}</p>}
+      {!granted && <p data-testid="rdad-wp-permissions" className="text-sm text-soft">{t('Read-only access', '閲覧のみ')}</p>}
       <label className="grid gap-1.5 text-sm">{path
-        ? t('Reason (optional for approval, required for return or rejection)', '判断理由（承認は任意、差戻し・却下は必須）')
+        ? t('Reason (required for return or rejection)', '理由（差戻しまたは却下の場合は必須）')
         : t('Decision reason', '判断理由')}
         <textarea data-testid="rdad-reason" rows={2} maxLength={2048} value={reason} disabled={!canDecide || sending || !!retry}
           onChange={e => setReason(e.target.value)} className="w-full resize-y rounded-os border border-line bg-void p-2 text-ink focus:border-cyan-os" /></label>
@@ -244,7 +247,7 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
       {retry && <button type="button" disabled={sending || !canDecide} className={button} onClick={() => void submit(retry)}>{t('Resend the same decision', '同じ判断を再送')}</button>}
     </>}
     {error && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{error}</p>}
-    {needsLogin && <a className="text-sm text-cyan-os underline" href="/auth/login">{t('Sign in', 'サインイン')}</a>}
+    {needsLogin && <a className="text-sm text-cyan-os underline" href={projectSignInURL()}>{t('Sign in', 'サインイン')}</a>}
   </section>
 }
 
@@ -258,32 +261,36 @@ function checksFor(attempts: Attempt[]): Check[] {
 function CheckDetails({ check, t }: { check: Check; t: T }) {
   const { attempt, recheck, result } = check
   const manifest = result.manifest
+  const files = new Map<string, Condition[]>((manifest.outputs ?? []).map(output => [output.path, []]))
+  for (const condition of manifest.conditions ?? []) {
+    const checks = files.get(condition.path) ?? []
+    checks.push(condition)
+    files.set(condition.path, checks)
+  }
   return <div className="grid gap-2 rounded-os border border-line p-3">
-    <p className="break-all text-sm font-medium">
-      {t('Attempt', '試行')} #{attempt.number} · {recheck ? t('Reverification', '再検証') + ' #' + recheck : t('Initial verification', '初回検証')} · {result.status}
-    </p>
+    <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm">
+      <p className="font-medium">{recheck ? t('Reverification', '再検証') + ' #' + recheck : t('Initial verification', '初回検証')} <span className="text-soft">({t('Attempt', '試行')} #{attempt.number})</span></p>
+      <strong>{result.status}</strong>
+    </div>
     <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
       <Item name={t('Attempt ID', '試行 ID')}>{attempt.id}</Item>
-      <Item name={t('Candidate commit', '候補 commit')}><code>{manifest.commit}</code></Item>
+      <Item name={t('Candidate commit', '候補 commit')}><code>{shortCommit(manifest.commit)}</code></Item>
       <Item name={t('Contract version', '契約版')}>{manifest.contract_version}</Item>
-      <Item name="Manifest SHA-256"><code>{result.manifest_sha256 ?? '—'}</code></Item>
       <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{manifest.actual_os} / {manifest.arch}</Item>
       <Item name={t('Target OS', '対象 OS')}>{manifest.target_os}</Item>
       <Item name={t('Verified at', '検証日時')}>{when(manifest.observed_at)}</Item>
     </dl>
     {result.reason && <p className="break-words text-sm">{result.reason}</p>}
-    {!!manifest.outputs?.length && <dl data-testid="rdad-verified-outputs" className="grid min-w-0 gap-2 rounded-os bg-void p-2">
-      <dt className="text-xs text-soft">{t('Verified build outputs', '検証済みビルド成果物')}</dt>
-      {manifest.outputs.map(output => <dd key={output.path} className="grid min-w-0 gap-1 break-all text-sm">
-        <span>{output.path}</span><code>{output.sha256}</code></dd>)}
-    </dl>}
-    {(manifest.conditions ?? []).map(c => <div key={c.id} className="grid min-w-0 gap-2 rounded-os bg-void p-2">
-      <p className="break-all text-sm">{c.id} · {c.path} · {c.status}</p>
-      <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <Item name={t('Expected SHA-256', '期待 SHA-256')}><code>{c.expected_sha256}</code></Item>
-        <Item name={t('Observed SHA-256', '実測 SHA-256')}><code>{c.artifact_sha256 ?? '—'}</code></Item>
-      </dl>{c.reason && <p className="break-words text-xs text-soft">{c.reason}</p>}
-    </div>)}
+    {files.size > 0 && <section data-testid="rdad-verified-outputs" className="grid min-w-0 gap-2">
+      <h5 className="text-xs text-soft">{t('Verification by file', '成果物別の検証')}</h5>
+      <ul className="grid min-w-0 gap-2">{[...files].map(([file, checks]) => <li key={file} className="grid min-w-0 gap-1 rounded-os bg-void p-2">
+        <code className="[overflow-wrap:anywhere] text-sm">{file}</code>
+        {checks.length > 0 && <dl className="grid gap-1">{checks.map(c => <div key={c.id} className="grid grid-cols-[minmax(0,1fr)_auto] gap-1 text-sm">
+          <dt className="[overflow-wrap:anywhere]">{c.id}</dt><dd className="font-semibold">{c.status}</dd>
+          {c.reason && <dd className="col-span-2 break-words text-xs text-soft">{c.reason}</dd>}
+        </div>)}</dl>}
+      </li>)}</ul>
+    </section>}
   </div>
 }
 
@@ -318,37 +325,35 @@ function ExecutionEvidence({ work, plan, phase, overview, projectName, path, rev
   if (decision) {
     if (decision.action === 'approve') {
       label = t('Candidate accepted', '成果物は受入済み')
-      next = t('The acceptance decision for this candidate is complete.', 'この候補の受入判断は完了しました。')
     } else if (decision.action === 'return') {
       label = t('Candidate returned for changes', '成果物は差戻し済み')
-      next = t('The decision is recorded. The project owner reviews the requested changes.', 'この候補への判断は完了しました。案件オーナーが差戻し理由を確認します。')
+      next = t('The owner reviews the requested changes.', 'オーナーが差戻し理由を確認します。')
     } else {
       label = t('Candidate rejected', '成果物は却下済み')
-      next = t('The decision is recorded. The project owner reviews the rejection reason.', 'この候補への判断は完了しました。案件オーナーが却下理由を確認します。')
+      next = t('The owner reviews the rejection reason.', 'オーナーが却下理由を確認します。')
     }
   } else if (gate && work.state === 'awaiting_acceptance' && acceptanceStopped(gate, overview, now)) {
     label = t('Acceptance on hold', '受入判断は停止中')
-    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+    next = t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')
   } else if (eligible) {
-    label = t('Result verified · candidate acceptance pending', '検証結果が届きました・成果物の受入判断待ち')
-    next = changed && myGrant ? t('The candidate has changed. Open the latest result before deciding.', '判断対象が変わりました。最新の候補を開いて、成果物を確認してください。')
-      : myGrant ? t('Read the artifact and record your decision below.', '下の成果物を読み、受入・差戻し・却下を判断してください。')
-      : t('Waiting for ' + gate!.owner + ' or an authorized reviewer to decide. You can read the result below.',
-        gate!.owner + ' または判断権限を持つ担当者が回答します。あなたは下の成果物と検証結果を確認できます。')
+    label = t('Awaiting artifact review', '成果物の受入判断待ち')
+    next = changed && myGrant ? t('The candidate has changed.', '判断対象が変わりました。')
+      : myGrant ? t('Review the artifact below.', '成果物を確認してください。')
+      : t('Waiting for ' + gate!.owner + ' or an authorized reviewer to decide.',
+        gate!.owner + ' または判断権限を持つ担当者が回答します。')
   } else if (pending && currentPlan) {
     label = t('Acceptance on hold', '受入判断は停止中')
-    next = t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
+    next = t('The owner checks decision rights and the deadline.', 'オーナーが判断権限と期限を確認します。')
   } else if (work.state === 'verified' && check?.result.status === 'Pass') {
     label = t('Verification complete', '検証完了')
-    next = t('This work has finished its required checks.', 'この作業の必須検査は完了しています。')
   } else {
-    next = t('For the current work and its next step, open project work.', '次の対応は「案件の作業を表示」で確認できます。')
+    next = t('See project work for the next step.', '次の対応は作業一覧で確認できます。')
   }
   return <section className="grid min-w-0 gap-2">
     <strong role="status" data-testid="execution-plan-status" data-status="resumed">{label}</strong>
-    <p className="text-sm">{next}</p>
+    {next && <p className="text-sm">{next}</p>}
     {decision && <div data-testid="execution-result-decision" className="grid gap-1 text-sm">
-      <p>{decision.actor} · {when(decision.at)}</p>{decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.reason}</p>}</div>}
+      <p className="rdad-meta text-soft"><span>{decision.actor}</span><time dateTime={decision.at}>{when(decision.at)}</time></p>{decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{decision.reason}</p>}</div>}
     {changed && target && myGrant ? <button data-testid="execution-review-current" type="button" className={button + ' justify-self-start'}
       onClick={() => onReviewTarget(target)}>{t('Review the current candidate', '最新の候補を確認')}</button>
       : gate && myGrant && target === reviewedTarget ? <DecisionForm key={target} request={gate} overview={overview}
@@ -372,15 +377,11 @@ function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) 
           {observation ? <>
             <dl className="grid min-w-0 gap-2">
               <Item name={t('Result', '検証結果')}>{observation.status}</Item>
-              <Item name="Commit"><code>{observation.commit}</code></Item>
-              <Item name={t('Distribution artifact SHA-256', '配布物 SHA-256')}><code>{observation.artifactSHA256}</code></Item>
+              <Item name="Commit"><code>{shortCommit(observation.commit)}</code></Item>
               <Item name={t('Browser', 'ブラウザ')}>{observation.browser} {observation.browserVersion}</Item>
               <Item name={t('Actual OS / architecture', '実行 OS / アーキテクチャ')}>{observation.os} / {observation.arch}</Item>
-              <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image}</code></Item>
-              <Item name={t('Verifier SHA-256', '検証器 SHA-256')}><code>{observation.verifierSHA256}</code></Item>
-              <Item name={t('Verification receipt SHA-256', '検証記録 SHA-256')}><code>{observation.receiptSHA256}</code></Item>
+              <Item name={t('Worker image', 'ワーカーイメージ')}><code>{observation.image.split('@sha256:')[0]}</code></Item>
               {observation.executionID && <Item name={t('Execution ID', '実行 ID')}><code>{observation.executionID}</code></Item>}
-              {observation.manifestSHA256 && <Item name={t('Verification manifest SHA-256', '検証マニフェスト SHA-256')}><code>{observation.manifestSHA256}</code></Item>}
             </dl>
             <h5 className="text-xs text-soft">{t('Checks', '条件別結果')}</h5>
             <dl className="grid min-w-0 gap-1">{observation.checks.map(check =>
@@ -396,7 +397,7 @@ function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[
   return <details data-testid="rdad-verification-history" className="min-w-0 rounded-os border border-line p-3">
     <summary className="cursor-pointer text-sm font-medium">{t('Verification history', '検証履歴')} ({checks.length})</summary>
     {attempts.filter(a => !a.verification && !a.rechecks?.length).map(a => <p key={a.id} className="mt-2 break-all text-sm">
-      {t('Attempt', '試行')} #{a.number} · {a.id} · {a.state}</p>)}
+      <span>{t('Attempt', '試行')} #{a.number}</span> <span className="text-soft">({a.state})</span><code className="block text-xs">{a.id}</code></p>)}
     {checks.map(check => <div key={check.attempt.id + '/' + check.recheck} className="mt-2" data-testid="rdad-verification-record"
       data-manifest-sha256={check.result.manifest_sha256} data-kind={check.recheck ? 'recheck' : 'initial'}>
       <CheckDetails check={check} t={t} />
@@ -422,7 +423,7 @@ function workLabel(state: string, t: T) {
     case 'rejected': return t('Rejected', '却下')
     case 'changes_requested': return t('Changes requested', '差戻し')
     case 'pending': return t('Queued', '待機中')
-    case 'awaiting_proposal': return t('Awaiting a proposal', '提案待ち')
+    case 'awaiting_proposal': return t('Preparing a change', '変更案を準備中')
     case 'indeterminate': return t('Awaiting reconciliation', '結果の確認待ち')
     case 'verifying': return t('Verifying', '検証中')
     case 'building': return t('In progress', '進行中')
@@ -481,28 +482,28 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   return <section className={panel}>
     <h2 className="mb-3 font-semibold">{t('Grant and upcoming gates', '委譲権限と判断予定')}</h2>
     <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-      <Item name={t('Signed in as', 'ログイン中の主体')}>{overview.actor} · {overview.role}</Item>
+      <Item name={t('Signed in as', 'ログイン中')}><span className="rdad-meta"><span>{overview.actor}</span><span className="text-soft">{overview.role}</span></span></Item>
       <Item name={t('Grant owner', '委譲元')}>{overview.owner}</Item>
       <Item name={t('Plan version', '計画版')}>{overview.planVersion}</Item>
-      <Item name={t('Grant expires', '委譲期限')}>{when(overview.expires)}{overview.revoked && ' · ' + t('Revoked', '取消済み')}</Item>
-      <Item name={t('Operations across visible WPs', '閲覧可能な WP 全体の許可操作')}>{overview.operations?.join(', ') || '—'}</Item>
+      <Item name={t('Grant expires', '委譲期限')}>{when(overview.expires)}{overview.revoked && <span className="block text-amber-os">{t('Revoked', '取消済み')}</span>}</Item>
+      <Item name={t('Permitted operations across WPs', 'WP 全体の許可操作')}>{overview.operations?.join(', ') || '—'}</Item>
     </dl>
     <div className="my-4 grid grid-cols-2 gap-2 rounded-os bg-void p-3 text-sm sm:grid-cols-4">
       {[[t('Budget', '総予算'), budget.total], [t('Reserved', '予約済み'), budget.reserved], [t('Spent', '消費済み'), budget.spent], [t('Remaining', '残予算'), budget.remaining]].map(([name, value]) =>
         <div key={name}><div className="text-xs text-soft">{name}</div><div>{value}</div></div>)}
     </div>
-    <h3 className="text-sm font-medium">{t('Scheduled human decisions', '予定された人間の判断')}</h3>
+    <h3 className="text-sm font-medium">{t('Scheduled decisions', '判断予定')}</h3>
     {overview.gates?.length ? <ul className="mt-2 grid gap-2">{overview.gates.map(g =>
       <li key={g.wp} className="flex flex-wrap gap-x-3 gap-y-1 break-all text-sm"><ScheduledDecision gate={g} snapshot={snapshot} onReview={onReview} />
-        <span>{triggers[g.trigger] ?? g.trigger}</span><span>{t('Judge', '判断者')} · {g.judge}</span>
-        {g.expires && <span>{t('Due', '期限')} · {when(g.expires)}</span>}</li>)}</ul> :
-      <p className="mt-1 text-sm text-soft">{t('No human decisions scheduled.', '予定された人間の判断はありません。')}</p>}
+        <span>{triggers[g.trigger] ?? g.trigger}</span><span>{t('Judge', '判断者')} {g.judge}</span>
+        {g.expires && <span>{t('Due', '期限')} <time dateTime={g.expires}>{when(g.expires)}</time></span>}</li>)}</ul> :
+      <p className="mt-1 text-sm text-soft">{t('None scheduled.', '予定なし')}</p>}
     {overview.notice && <p className="mt-2 break-words text-sm text-amber-os">{overview.notice}</p>}
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, owner, myDecisions, onProjectRefresh }: {
-  language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; owner?: string
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, remoteHistoryOnly, owner, myDecisions, onProjectRefresh }: {
+  language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; remoteHistoryOnly?: boolean; owner?: string
   initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; executionWP?: string; selectedRevision?: string; proposalReviews?: string[]
   revisionLinks?: RevisionLink[]; myDecisions?: { wp: string; requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
@@ -567,11 +568,12 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision])
 
   useEffect(() => {
-    if (!projectId) return
     const visible = Object.values(snapshot?.phase?.work ?? {})
+    if (!projectId && !visible.some(work => work.state === 'cancel_requested')) return
     const pending = visible.some(work => {
       if (executionWP && work.id !== executionWP) return false
       if (initialProposalWP && (work.id !== initialProposalWP || initialProposalTarget !== proposalTarget(work.recoveryRequest))) return false
+      if (work.state === 'cancel_requested') return true
       const plan = work.planRevision
       if (selectedRevision && plan?.revisionDigest !== selectedRevision) return false
       if (plan?.status === 'ready') return true
@@ -650,14 +652,21 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       owner={overview.owner} login={overview.actor} revision={selectedRevision} source={source} authorized={authorized} grantExpiry={overview.expires}
       onRefresh={onProjectRefresh} t={t}>
       {plan.status === 'resumed' && <><ExecutionEvidence work={work} plan={plan} phase={phase} overview={overview} projectName={projectName || projectId}
-        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><p className="text-sm">{t('Current project budget · spent / reserved / remaining', '現在の案件予算 · 消費 / 予約中 / 残額')} · {overview.budget.spent} / {overview.budget.reserved} / {overview.budget.remaining}</p></>}
+        path={path} revisionLinks={revisionLinks} myDecisions={myDecisions} reviewedTarget={reviewedExecutionTarget} onReviewTarget={setReviewedExecutionTarget} onRefresh={onProjectRefresh} t={t} /><div className="grid gap-2 rounded-os border border-line p-3 text-sm">
+          <h2 className="font-semibold">{t('Project budget', 'プロジェクトの予算')}</h2>
+          <dl className="rdad-facts grid-cols-3 gap-x-3">
+            <Item name={t('Spent', '消費')}>{overview.budget.spent}</Item>
+            <Item name={t('Reserved', '予約中')}>{overview.budget.reserved}</Item>
+            <Item name={t('Remaining', '残額')}>{overview.budget.remaining}</Item>
+          </dl>
+        </div></>}
     </ExecutionPlan>
   }
   if (projectId && executionWP && snapshot) {
     const work = phase?.work[executionWP]
     return <div className="grid min-w-0 gap-3">
       {work?.planRevision && executionPanel(work, work.planRevision) ||
-        <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。案件の現在の作業を確認してください。')}</p>}
+        <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。プロジェクトの現在の作業を確認してください。')}</p>}
     </div>
   }
   if (projectId && initialProposalWP && snapshot && onProjectRefresh) {
@@ -682,55 +691,82 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         hasExecutionPlan={work?.planRevision?.requestId === selected.id} currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
         expires={overview.expires} onRefresh={onProjectRefresh} t={t} />
         : <p role="status" className="text-sm">{t('The selected proposal is no longer available. Check the project’s current work.',
-          '選んだ変更案を取得できません。案件の現在の作業を確認してください。')}</p>}
+          '選んだ変更案を取得できません。プロジェクトの現在の作業を確認してください。')}</p>}
       {actionable && current !== selected && <a className={button + ' justify-self-start'} href={proposalLink(projectId, initialProposalWP, current)}>
         {t('Review the current proposal', '最新の変更案を確認して判断')}</a>}
     </div>
   }
+  const linkedRequest = initialRequestId ? phase?.requests?.[initialRequestId] : undefined
+  const linkedRequestStatus = linkedRequest?.decision
+    ? t('This request already has a decision.', 'この依頼は判断済みです。')
+    : linkedRequest && (linkedRequest.state === 'expired' || Date.parse(linkedRequest.expires) <= Date.now())
+      ? t('The request has expired.', 'この依頼は期限切れです。')
+      : linkedRequest?.state === 'superseded' ? t('This request has been replaced.', 'この依頼は新しい版に更新されました。') : ''
+  const linkedWork = linkedRequest && phase?.work[linkedRequest.wp]
+  const showLinkedDecision = linkedWork?.requestId === initialRequestId && linkedRequest &&
+    (linkedRequest.decision || (linkedRequest.state === 'pending' && !linkedRequestStatus))
+  if (projectId && initialRequestId && snapshot && !showLinkedDecision) {
+    return <section className={panel + ' grid justify-items-start gap-3'}>
+      <p role="status">{linkedRequestStatus || t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
+      <a className={button} href={'#projects/' + encodeURIComponent(projectId)}>{t('Open project', 'プロジェクトを開く')}</a>
+    </section>
+  }
+  const status = !linkedRequest?.decision && (linkedRequestStatus || (selectionChanged
+    ? t('This decision is no longer current. Check the schedule.', '判断要求が更新または終了しました。判断予定を確認してください。') : ''))
   const Title = projectId ? 'h2' : 'h1'
   return <div className="grid min-w-0 gap-4">
     <header className="flex min-w-0 flex-wrap items-center justify-between gap-3">
       <div className="min-w-0"><Title className="break-all text-xl font-semibold">{phase?.phase ?? t('RDAD phase', 'RDAD Phase')}</Title>
-        {phase && <p className="break-all text-sm text-soft">{phase.goal} · {phase.planVersion}</p>}</div>
+        {phase && <p className="rdad-meta text-sm text-soft"><span>{phase.goal}</span><span>{phase.planVersion}</span></p>}</div>
       <button type="button" data-testid="rdad-refresh" className={button} onClick={() => projectId ? onProjectRefresh?.('') : refresh()}>
         <RefreshCw className="size-4" />{t('Refresh', '更新')}</button>
     </header>
     {failure && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{explain(failure.error, t)}</p>}
-    {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href="/auth/login">{t('Sign in', 'サインイン')}</a>}
+    {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href={projectSignInURL()}>{t('Sign in', 'サインイン')}</a>}
     {!snapshot && !failure && <p role="status" className="text-sm text-soft">{t('Loading phase…', 'Phase を読み込み中…')}</p>}
     {snapshot && <>
       {projectId ? <details className={panel}>
         <summary className="cursor-pointer text-sm">{t('Permissions and scheduled decisions', '権限と判断予定')}</summary>
         <Grant snapshot={snapshot} onReview={refresh} t={t} />
       </details> : <Grant snapshot={snapshot} onReview={refresh} t={t} />}
-      {selectionChanged && <p role="status" className="text-sm text-amber-os">
-        {t('This decision is no longer current. Review the updated schedule.', '選んだ判断要求は更新または終了しました。最新の判断予定を確認してください。')}
-      </p>}
-      {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{t('This phase has not started.', 'この Phase は開始前です。')}</p>
-        {projectId && (canStart
+      {status && <p role="status" className="text-sm text-amber-os">{status}</p>}
+      {!phase && <div className={panel + ' grid justify-items-start gap-3'}><p>{remoteHistoryOnly
+        ? t('Previous registration. Open the linked repository to view the source issues.', '以前の登録履歴です。起点 Issue は紐付け先のリポジトリで確認できます。')
+        : t('Phase not started.', 'Phase 開始前')}</p>
+        {!remoteHistoryOnly && projectId && (canStart
           ? <button data-testid="project-start" type="button" className={button} onClick={() => void start()} disabled={starting}>{t('Start phase', 'Phase を開始')}</button>
-          : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', '案件オーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
+          : <p className="text-sm text-soft">{t('Waiting for the project owner to start.', 'プロジェクトオーナーの開始を待っています。')} {owner || snapshot.overview.owner}</p>)}
         {startError != null && <p role="alert">{explain(startError, t)}</p>}
       </div>}
-      {phase && Object.values(phase.work).map(work => {
+      {phase && Object.values(phase.work).filter(work => !initialRequestId || work.requestId === initialRequestId).map(work => {
         const request = work.requestId ? phase.requests?.[work.requestId] : undefined
         const evidenceHeld = work.blockedKind === 'signed_evidence'
         const stoppedGate = work.state === 'awaiting_acceptance' && request && acceptanceStopped(request, snapshot.overview, Date.now())
+        const myDecision = work.state === 'awaiting_acceptance' && request?.state === 'pending' &&
+          myDecisions?.some(item => item.requestId === request.id)
         const comparison = phase.comparisons?.[work.id]
         const earlierProposals = work.recoveryHistory?.filter(record => record.proposalDigest) ?? []
         const attempts = work.attempts ?? []
+        const execution = attempts.at(-1)
+        const canStop = execution?.generation && !execution.terminated && ['building','verifying','reconciling'].includes(work.state) &&
+          snapshot.overview.role === 'owner' && snapshot.overview.operations.includes('cancel') &&
+          !snapshot.overview.revoked && Date.now() < Date.parse(snapshot.overview.expires)
         const checks = checksFor(attempts)
         const current = request && matchingCheck(request, checks)
         const revisionLink = revisionLinks?.find(link => link.wp === work.id && link.revisionDigest === work.planRevision?.revisionDigest)
         const prior = Object.values(phase.requests ?? {}).filter(r => r.wp === work.id && r.id !== request?.id)
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
-            <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') : workLabel(work.state, t)}</span></div>
-          {(work.state === 'verified' || work.state === 'awaiting_acceptance') && <p className="text-sm text-soft">
-            {stoppedGate ? t('The project owner checks the decision authority and deadline.', '案件オーナーが判断権限と期限を確認します。')
-              : work.state === 'awaiting_acceptance' ? t('Contract verified. Awaiting a human decision for this candidate.', '契約検証に合格しました。この候補は人による受入判断を待っています。')
-              : t('Contract verified. This package finished its required checks.', '契約検証に合格しました。この WP の必須検査は完了しています。')}</p>}
-          {work.state === 'accepted' && <p className="text-sm text-green-os">{t('Human acceptance recorded for this candidate.', 'この候補に対する受入判断が記録されています。')}</p>}
+            <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') :
+              myDecision ? t('Your decision needed', 'あなたの判断待ち') : work.state === 'awaiting_proposal' && work.stopId
+                ? t('Stopped', '停止') : workLabel(work.state, t)}</span></div>
+          {work.state === 'awaiting_proposal' && !work.stopId && <p className="text-sm">{t('ARUN is working.', 'ARUN が作業中です。')}</p>}
+          {canStop && execution && <ExecutionStop key={execution.id} target={work.id + ' / ' + execution.id}
+            save={async (reason, key) => {
+              await read(path + 'cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({key, wp: work.id, executionId: execution.id, generation: execution.generation, reason, activeOnly: true})})
+              setRevision(value => value + 1)
+            }} t={t} />}
           {work.state === 'blocked' && work.reason && /^(no worker for required OS|missing capability|isolated Native worker unavailable)/.test(work.reason) &&
             <p className="text-sm text-amber-os">{t('Target unverified. A compatible execution environment is required.', '対象は未検証です。実行要件を満たす環境が必要です。')}</p>}
           {work.reason && <p className="break-words text-sm text-amber-os">{recoveryReason(work.reason, t)}</p>}
@@ -740,16 +776,15 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {projectId && work.recoveryRequest?.proposalDigest && (!work.planRevision?.approvedAt || work.planRevision.requestId !== work.recoveryRequest.id) && <a className={button + ' justify-self-start'}
             href={proposalLink(projectId, work.id, work.recoveryRequest)}>
             {proposalReviews?.includes(work.id) && !work.recoveryRequest.review
-              ? t('Review and decide on the proposal', '変更案を確認して判断') : t('View proposal record', '変更案の記録を表示')}</a>}
+              ? t('Review proposal', '変更案を確認') : t('Proposal record', '変更案の記録')}</a>}
           {projectId && earlierProposals.length > 0 && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier plan proposals', '過去の変更案')} ({earlierProposals.length})</summary>
             <ul className="mt-2 grid gap-2 text-sm">{earlierProposals.map(record =>
               <li key={record.id}><a className="text-cyan-os underline" href={proposalLink(projectId, work.id, record)}>
                 {record.review ? proposalOutcome(record.review.action, t) : t('View previous proposal', '過去の変更案を表示')}
-                {record.requestedAt && <> · {when(record.requestedAt)}</>}
-              </a></li>)}</ul></details>}
+              </a>{record.requestedAt && <time className="ml-2 text-soft" dateTime={record.requestedAt}>{when(record.requestedAt)}</time>}</li>)}</ul></details>}
           {projectId && work.planRevision && !work.planRevision.approvedAt && <a className={button + ' justify-self-start'} href={executionLink(projectId, work.id, work.planRevision.revisionDigest)}>
-            {t('Read the execution plan and status', '再開する実行計画と結果を確認')}</a>}
+            {t('Restart plan', '再開計画')}</a>}
           {projectId && revisionLink && revisionLink.status !== 'result' && <a className={button + ' justify-self-start'}
             href={executionLink(projectId, work.id, revisionLink.revisionDigest)}>{revisionLinkLabel(revisionLink.status, t)}</a>}
           {work.state === 'blocked' && work.recovery && !work.stopId && !work.recoveryRequest && <>
@@ -758,7 +793,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
               <Item name={t('Target OS', '対象 OS')}>{work.recovery.targetOS}</Item>
             </dl>
             {work.blockedKind === 'preflight' && <p className="text-sm text-soft">
-              {t('The owner can recheck dispatch once the approved execution requirements are met.', '計画の実行条件がそろった後、オーナーが実行担当に依頼できるか再確認できます。')}
+              {t('Once the execution requirements are met, the owner can check whether work can restart.', '実行条件が整ったら、オーナーが再開できるか確認します。')}
             </p>}
           </>}
           {Object.entries(work.publications ?? {}).filter(([, record]) => record.status === 'conflict').map(([operation, record]) =>
@@ -767,28 +802,32 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           <Attempts attempts={attempts} checks={checks} t={t} />
           {request && !evidenceHeld && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
             ? <div className="grid justify-items-start gap-2 text-sm">
-              <p>{t('The candidate for this work has changed.', 'この作業の判断候補が更新されました。')}</p>
+              <p>{t('Candidate updated.', '候補が更新されました。')}</p>
               <button type="button" className={button} onClick={() => refresh(request)}>{t('Review the current candidate', '最新の候補を確認')}</button>
             </div> : <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} path={path} projectName={projectName} decisionExpires={myDecisions?.find(item => item.requestId === request.id)?.expires} onRefresh={message => onProjectRefresh?.(message)} t={t} />)}
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier gate requests', '過去の判断要求')} ({prior.length})</summary>
             {prior.map(r => <div key={r.id} className="mt-3 grid min-w-0 gap-2">
-              <p className="break-all text-sm">{r.id} · {r.state}</p><TargetView target={r.target} t={t} />
-              {r.decision && <p className="whitespace-pre-wrap break-words text-sm">{actionName(r.decision.action, t)} · {r.decision.actor} · {when(r.decision.at)}{r.decision.reason && <> · {r.decision.reason}</>}</p>}
+              <p className="rdad-meta text-sm"><code>{r.id}</code><span className="text-soft">{r.state}</span></p><TargetView target={r.target} t={t} />
+              {r.decision && <div className="grid gap-1 text-sm">
+                <p className="rdad-meta"><strong>{actionName(r.decision.action, t)}</strong><span>{r.decision.actor}</span><time dateTime={r.decision.at}>{when(r.decision.at)}</time></p>
+                {r.decision.reason && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{r.decision.reason}</p>}
+              </div>}
             </div>)}</details>}
         </article>
       })}
       {!!phase?.events?.length && <details className={panel}>
         <summary className="cursor-pointer font-medium">{t('Phase history', 'Phase 履歴')} ({phase.events.length})</summary>
         <ol className="mt-3 grid gap-2">{phase.events.map(e => <li key={e.sequence} className="grid gap-1 border-t border-line pt-2 text-sm">
-          <p className="break-all">{when(e.at)} · {e.actor} · {e.wp} · {e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action === 'plan_revision_approved' ? t('Revised execution plan approved', '改訂した実行計画を承認') : e.action}</p>
+          <p className="font-medium">{e.action === 'recovery_proposal_reviewed' ? t('Plan proposal decision recorded', '変更案への判断を記録') : e.action === 'plan_revision_approved' ? t('Revised execution plan approved', '改訂した実行計画を承認') : e.action}</p>
+          <p className="rdad-meta text-soft"><time dateTime={e.at}>{when(e.at)}</time><span>{e.actor}</span>{e.wp && <span>{e.wp}</span>}</p>
           {projectId && e.action === 'plan_revision_approved' && e.wp && e.targetSHA256 && phase.work[e.wp]?.planRevision?.revisionDigest === e.targetSHA256 &&
             <a data-testid="execution-plan-record" className="justify-self-start text-cyan-os underline" href={executionLink(projectId, e.wp, e.targetSHA256)}>{t('View the approved plan and result', '承認済みの計画と実行記録を見る')}</a>}
-          {e.requestId && <p className="break-all text-xs text-soft">{t('Request ID', '要求 ID')} · {e.requestId}
-            {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
-              ? <> · {proposalOutcome(e.decision, t)}</> : <>{e.decision && e.decision !== 'decline' && <> · {actionName(e.decision, t)}</>}{e.outcome && <> · {e.outcome}</>}</>}
-          </p>}
-          {e.targetSHA256 && <p className="break-all text-xs text-soft">Target SHA-256 · <code>{e.targetSHA256}</code></p>}
+          {e.requestId && <dl className="rdad-facts text-xs"><div><dt>{t('Request ID', '要求 ID')}</dt>
+            <dd className="rdad-meta"><code>{e.requestId}</code>
+              {e.action === 'recovery_proposal_reviewed' && (e.decision === 'approve' || e.decision === 'decline')
+                ? <span>{proposalOutcome(e.decision, t)}</span> : <>{e.decision && e.decision !== 'decline' && <span>{actionName(e.decision, t)}</span>}{e.outcome && <span>{e.outcome}</span>}</>}
+            </dd></div></dl>}
           {e.reason && <p className="whitespace-pre-wrap break-words text-soft">{e.reason}</p>}
         </li>)}</ol></details>}
     </>}

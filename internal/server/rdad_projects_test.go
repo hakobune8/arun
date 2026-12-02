@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -41,6 +42,10 @@ func TestRDADProjectRegistrationAndVisibility(t *testing.T) {
 	b, pathB := recoveryConfig(t)
 	a.StartKey = ""
 	b.StartKey = ""
+	later := a.Plan.Packages[0]
+	later.ID = "later"
+	later.DependsOn = []string{recoveryWP}
+	a.Plan.Packages = append(a.Plan.Packages, later)
 	a.Plan.Delegates = []rdad.Delegation{{Actor: "reader", WP: recoveryWP, Operations: []string{"view"}, Expires: time.Now().Add(time.Hour)}}
 	saveRecoveryJSON(t, pathA, &a)
 	saveRecoveryJSON(t, pathB, &b)
@@ -103,6 +108,8 @@ func TestRDADProjectRegistrationAndVisibility(t *testing.T) {
 	}
 	if rows := list("reader").Projects; len(rows) != 1 || rows[0].ID != "a" || rows[0].CanStart || rows[0].Status != "not_started" {
 		t.Fatalf("reader view: %+v", rows)
+	} else if !slices.Equal(rows[0].Work, []projectWork{{ID: recoveryWP, Status: "not_started"}}) || rows[0].Total != 1 {
+		t.Fatalf("reader plan scope: %+v", rows[0])
 	}
 	call("GET", "/a/overview", "", "reader", 200)
 	call("GET", "/b/overview", "", "reader", 404)
@@ -112,6 +119,8 @@ func TestRDADProjectRegistrationAndVisibility(t *testing.T) {
 	s = makeServer()
 	if rows := list("owner").Projects; len(rows) != 2 || !rows[0].CanStart || !rows[1].CanStart {
 		t.Fatalf("restart lost projects: %+v", rows)
+	} else if !slices.Equal(rows[0].Work, []projectWork{{ID: recoveryWP, Status: "not_started"}, {ID: later.ID, Status: "not_started"}}) {
+		t.Fatalf("owner plan order: %+v", rows[0])
 	}
 	// Corruption affects only the authorized project. Unavailable content must
 	// not turn other projects into failures or expose a hidden project's name.
@@ -182,6 +191,9 @@ func TestRDADProjectDecisionSummary(t *testing.T) {
 		row.summarize(st, &p, user)
 		if row.Completed != 1 || row.Total != 2 || row.CurrentWP != "W2" || row.Status != "stopped" || row.NextActor != "owner" || len(row.Decisions) != 0 || row.Reason != reason {
 			t.Fatalf("summary %+v", row)
+		}
+		if !slices.Equal(row.Work, []projectWork{{ID: "W1", Status: "complete"}, {ID: "W2", Status: "stopped"}}) {
+			t.Fatalf("work progress: %+v", row.Work)
 		}
 		if gate := plannedGate(&p, &p.Packages[1], st, now); gate.Trigger != "blocked" || gate.RequestID != "" || gate.Expires != nil {
 			t.Fatalf("overview presents unavailable request: %+v", gate)

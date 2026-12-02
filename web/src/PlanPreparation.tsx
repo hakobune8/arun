@@ -15,68 +15,65 @@ export default function PlanPreparation({ request, owner, login, current, compac
   let next: string
   switch (status) {
     case 'pending':
-      heading = t('Preparing the draft request', '改訂案の作成依頼を準備中')
-      next = t('ARUN is checking this approval and arranging the drafting task for ' + agent + '. You can wait here.',
-        'ARUN がこの承認を確認し、' + agent + ' への下書き依頼を準備します。画面は自動で更新されます。')
+      heading = t('Preparing draft request', '改訂案の依頼を準備中')
+      next = t('ARUN will confirm approval and ask ' + agent + ' to draft the plan.',
+        'ARUN が承認を確認し、' + agent + ' に作成を依頼します。')
       break
     case 'accepted':
-      heading = t('Draft request queued · awaiting receipt', '改訂案の作成依頼を受付済み・受領待ち')
+      heading = t('Draft request queued', '改訂案の依頼を受付済み')
       next = preparation?.detail
-        ? mine ? t('Check that ' + agent + ' can read the draft request. ARUN will check for a signed receipt.',
-          agent + ' が依頼を読み込める状態か確認してください。ARUN が署名付き受領記録を再確認します。')
-          : t(owner + ' checks whether the registered agent can receive the request.', owner + ' が登録済みのエージェントの稼働を確認します。')
-        : t('ARUN is waiting for a signed receipt from ' + agent + '. You can wait here.',
-          'ARUN が ' + agent + ' の署名付き受領記録を待っています。今は対応不要です。')
+        ? mine ? t('Check that ' + agent + ' can read the request. ARUN will recheck the signed receipt.',
+          agent + ' が依頼を読めるか確認してください。ARUN が署名付きの受領記録を再確認します。')
+          : t(owner + ' checks whether the agent can receive the request.', owner + ' がエージェントの受領状況を確認します。')
+        : t('Awaiting a signed receipt from ' + agent + '.', agent + ' の署名付き受領記録を待っています。')
       break
     case 'received':
-      heading = t('Drafting agent received the request', 'エージェントが改訂案の作成依頼を受領済み')
+      heading = t('Draft request received', '改訂案の依頼を受領済み')
       next = preparation?.detail
-        ? mine ? t('Check the agent and its response for this drafting task. ARUN is verifying the result.',
-          '登録したエージェントと、この下書き依頼への応答を確認してください。ARUN が結果を照合します。')
-          : t(owner + ' checks the agent’s response. Wait for ARUN to confirm the result.', owner + ' がエージェントの応答を確認します。照合結果をお待ちください。')
-        : t(agent + ' received the task and is responsible for the draft. Wait for its result.',
-          agent + ' が依頼を受領しました。改訂案の下書きが届くのをお待ちください。')
+        ? mine ? t('Check the agent’s status and response. ARUN will verify the result.',
+          'エージェントの稼働と応答を確認してください。ARUN が結果を照合します。')
+          : t(owner + ' checks the agent’s response.', owner + ' がエージェントの応答を確認します。')
+        : t('Awaiting the draft from ' + agent + '.', agent + ' からの改訂案を待っています。')
       break
     case 'undelivered':
-      heading = t('Draft request not delivered', '改訂案の作成依頼は未送達')
-      next = mine ? t('Check that the authorized agent is running and can access its inbox. ARUN will retry delivery.',
-        '許可済みの復旧エージェントが稼働し、依頼を読み込めるか確認してください。ARUN が送達を再試行します。')
-        : t(owner + ' checks the authorized agent’s availability. You can wait for delivery.', owner + ' が登録先の稼働を確認します。送達をお待ちください。')
+      heading = t('Draft request undelivered', '改訂案の依頼は未送達')
+      next = mine ? t('Check that ' + agent + ' is running and can read requests. ARUN will retry.',
+        agent + ' の稼働と読取権限を確認してください。ARUN が再送します。')
+        : t(owner + ' checks the agent before ARUN retries.', owner + ' が稼働を確認し、ARUN が再送します。')
       break
     case 'blocked':
       heading = t('Plan drafting is blocked', '改訂案の作成が停止')
-      next = mine ? t('Review the reason reported by the agent and check the conditions needed to prepare this draft.', 'エージェントが報告した停止理由と、下書きを用意するための条件を確認してください。')
-        : t(owner + ' will review the conditions needed to prepare this draft.', owner + ' が改訂案を用意するための条件を確認します。')
+      next = mine ? t('Check the reported reason and drafting requirements.', '停止理由と作成条件を確認してください。')
+        : t(owner + ' checks the drafting requirements.', owner + ' が作成条件を確認します。')
       break
     case 'stale':
-      heading = t('Previous draft request closed', '以前の改訂案の作成依頼は終了')
-      next = t('The target or its authorization changed. Check the current work and its permissions.',
-        '対象または権限が変わりました。案件の現在の作業と権限を確認してください。')
+      heading = t('Previous draft request closed', '以前の改訂依頼は終了')
+      next = t('The scope or permissions changed. Check the current work and grant.', '対象か権限が変わりました。現在の作業と権限を確認してください。')
       break
     case 'draft':
-      heading = ready ? t('Revised plan draft ready', '改訂計画の下書きが届きました') : t('Draft content unavailable', '改訂案の本文を確認できません')
-      next = !ready ? t('Refresh the project to check the complete draft.', '案件を更新し、改訂案の全文を確認してください。')
-        : hasExecutionPlan ? t('This signed draft is the basis for the execution plan.', 'この署名済みの下書きは実行計画の根拠として保存されています。')
-        : !current ? t('This is the draft for an earlier stop.', '以前の停止時点の改訂案です。')
-        : mine ? t('Review the changes and their scope. Execution requires a separately approved plan.', 'あなたが変更内容と対象範囲を確認してください。実行には改訂計画の別途承認が必要です。')
-        : t(owner + ' reviews the changes and their scope. Execution requires separate plan authorization.', owner + ' が変更内容と対象範囲を確認します。実行には改訂計画の別途承認が必要です。')
+      heading = ready ? t('Revised draft received', '改訂案が届きました') : t('Draft unavailable', '改訂案の本文を取得できません')
+      next = !ready ? t('Reload to view the full draft.', '再読み込みして全文を確認してください。')
+        : hasExecutionPlan ? t('The execution plan is based on this signed draft.', 'この署名済み改訂案が実行計画の根拠です。')
+        : !current ? t('This draft belongs to an earlier stop.', '以前の停止時点の改訂案です。')
+        : mine ? t('Review the changes and scope. Execution needs separate approval.', '変更内容と範囲を確認してください。実行には別途承認が必要です。')
+        : t(owner + ' reviews the changes and scope. Execution needs separate approval.', owner + ' が変更内容と範囲を確認します。実行には別途承認が必要です。')
       break
   }
 
   if (!current && (!preparation || ['accepted', 'received', 'undelivered'].includes(status))) {
-    next = t('This is a record of an earlier stop. Check the current work for its next step.', '以前の停止時点の記録です。次の対応は案件の現在の作業で確認してください。')
-    if (!preparation) heading = t('No draft request recorded at this stop', 'この停止に対する改訂案の依頼記録はありません')
+    next = t('Past stop. Check the current work for your next step.', '以前の停止記録です。次の対応は現在の作業で確認してください。')
+    if (!preparation) heading = t('No draft request recorded', '改訂依頼の記録なし')
   }
   const detail = preparation?.result?.detail || (preparation?.detail && recoveryReason(preparation.detail, t))
   return <section className="grid min-w-0 gap-2 rounded-os border border-line bg-void p-3 text-sm" aria-label={t('Revised plan draft', '改訂計画の下書き')}>
     <strong role="status" data-testid="plan-draft-status" data-status={status}>{heading}</strong>
     <p>{next}</p>
-    {preparation?.receivedAt && <p className="break-words text-xs text-soft">{t('Signed receipt', '署名付き受領記録')} · {agent} · <time dateTime={preparation.receivedAt}>{new Date(preparation.receivedAt).toLocaleString()}</time></p>}
+    {preparation?.receivedAt && <dl className="rdad-facts text-xs"><div><dt>{t('Signed receipt', '署名付き受領記録')}</dt><dd className="rdad-meta"><span>{agent}</span><time dateTime={preparation.receivedAt}>{new Date(preparation.receivedAt).toLocaleString()}</time></dd></div></dl>}
     {detail && (!ready || !compact) && <p className="whitespace-pre-wrap [overflow-wrap:anywhere] text-soft">{detail}</p>}
     {compact && !ready && <a data-testid="project-plan-preparation" href={proposalLink(request.projectId, request.wp, request, true)} className="justify-self-start text-cyan-os underline">
-      {t('View draft request', '改訂案の依頼記録を表示')} · {request.wp}</a>}
+      {t('View draft request', '改訂依頼の記録')} ({request.wp})</a>}
     {!compact && ready && draft && <div className="grid min-w-0 gap-3 border-t border-line pt-3">
-        <p className="break-words text-xs text-soft">{t('Draft scope', '下書きの対象')} · {request.projectId} · {request.wp} · {agent}</p>
+        <dl className="rdad-facts text-xs"><div><dt>{t('Draft scope', '下書きの対象')}</dt><dd className="rdad-meta"><span>{request.projectId}</span><span>{request.wp}</span><span>{agent}</span></dd></div></dl>
         <dl className="grid min-w-0 gap-3">{[
           ['before', t('Current plan', '変更前の計画'), draft.before],
           ['after', t('Proposed revision', '変更後の案'), draft.after],

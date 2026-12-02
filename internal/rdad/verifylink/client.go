@@ -88,13 +88,17 @@ func (c *Client) pack(ctx context.Context, commit string) ([]byte, error) {
 }
 
 func (c *Client) authenticate(j *Job, raw []byte) (Payload, error) {
+	if err := c.Config.Validate(); err != nil {
+		return Payload{}, err
+	}
+	return authenticateReceipt(c.Config.PublicKey, c.Config.TargetOS, j, raw)
+}
+
+func authenticateReceipt(publicKey, targetOS string, j *Job, raw []byte) (Payload, error) {
 	var env Envelope
 	var p Payload
-	if err := c.Config.Validate(); err != nil {
-		return p, err
-	}
-	pub, _ := hex.DecodeString(c.Config.PublicKey)
-	if len(raw) > MaxFrameBytes || json.Unmarshal(raw, &env) != nil || !ed25519.Verify(pub, env.Payload, env.Signature) {
+	pub, err := hex.DecodeString(publicKey)
+	if err != nil || len(pub) != ed25519.PublicKeySize || len(raw) > MaxFrameBytes || json.Unmarshal(raw, &env) != nil || !ed25519.Verify(pub, env.Payload, env.Signature) {
 		return p, errors.New("independent verifier signature unavailable")
 	}
 	id, err := JobID(j)
@@ -116,7 +120,7 @@ func (c *Client) authenticate(j *Job, raw []byte) (Payload, error) {
 	}
 	digest, err := verify.ContractDigest(j.Contract)
 	m := p.Result.Manifest
-	if err != nil || m.Request != j.Request || m.ContractSHA256 != digest || m.ContractVersion != j.Contract.Version || m.ActualOS != c.Config.TargetOS || m.TargetOS != j.Contract.TargetOS || m.ActualOS != m.TargetOS || m.Status != p.Result.Status {
+	if err != nil || m.Request != j.Request || m.ContractSHA256 != digest || m.ContractVersion != j.Contract.Version || m.ActualOS != targetOS || m.TargetOS != j.Contract.TargetOS || m.ActualOS != m.TargetOS || m.Status != p.Result.Status {
 		return p, errors.New("independent verifier receipt binding mismatch")
 	}
 	return p, nil

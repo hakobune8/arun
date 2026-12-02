@@ -1,5 +1,6 @@
 // Driven by TestProjectBrowser. Each run owns its real server, Git repos and grants.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { access, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -129,6 +130,53 @@ async function readArtifactPreview(page, proof, project, req, expectedText) {
   return artifact
 }
 
+async function readVerifiedImage(page, api, project, req) {
+  const proof = page.getByTestId('rdad-request')
+  const artifact = req.target.artifacts.find(item => item.path === 'contact-sheet.png')
+  assert.ok(artifact)
+  const url = artifactURL(project, req, artifact.sha256)
+  const original = url + '&view=image'
+  assert.deepEqual(await json(api, url), {format:'image', digest:artifact.sha256})
+  const [response] = await Promise.all([
+    page.waitForResponse(r => r.url() === original),
+    proof.getByTestId('rdad-artifact-preview').filter({hasText:artifact.path}).click(),
+  ])
+  assert.equal(response.status(), 200)
+  const headers = response.headers()
+  assert.equal(headers['content-type'], 'image/png')
+  assert.equal(headers['x-content-type-options'], 'nosniff')
+  assert.equal(headers['cache-control'], 'no-store')
+  assert.equal(headers['cross-origin-resource-policy'], 'same-origin')
+  const bytes = await response.body()
+  assert.ok(bytes.length > 64 * 1024)
+  assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256)
+  const image = proof.getByRole('img', {name:artifact.path})
+  assert.deepEqual(await image.evaluate(async element => {
+    await element.decode()
+    return [element.naturalWidth, element.naturalHeight]
+  }), [320, 200])
+  const [fullSize] = await Promise.all([
+    page.waitForEvent('popup'),
+    proof.getByRole('link', {name:'画像を原寸で開く'}).click(),
+  ])
+  await fullSize.waitForURL(original)
+  await fullSize.close()
+
+  const signedVector = req.target.artifacts.find(item => item.path === 'diagram.svg')
+  assert.ok(signedVector)
+  assert.equal((await api.get(artifactURL(project, req, signedVector.sha256) + '&view=image')).status(), 415)
+  const staleURL = new URL(original)
+  staleURL.searchParams.set('manifest', '0'.repeat(64))
+  assert.equal((await api.get(staleURL.href)).status(), 409)
+  const unauthenticated = await browser.newContext()
+  try {
+    assert.equal((await unauthenticated.request.get(original)).status(), 401)
+  } finally {
+    await unauthenticated.close()
+  }
+  return artifact
+}
+
 async function registerAndStart({ page, api }, ids) {
   const { candidates } = await json(api, projectsURL)
   assert.deepEqual(candidates.filter(row => ids.includes(row.id)).map(row => row.id).sort(), [...ids].sort())
@@ -182,6 +230,10 @@ async function verifyBrowsers({ page, api }) {
   assert.deepEqual(rows.map(row => [row.id, row.completed, row.total, row.decisions.length]), [['a', 0, 1, 0], ['b', 0, 1, 1]])
   await page.reload()
   await card(page, 'b').getByTestId('project-decision').waitFor()
+  await card(page, 'b').getByRole('link', { name: /^(成果物を確認|Review artifact) [(]/ }).waitFor()
+  const mine = /^(あなたの判断待ち|Your decision needed)$/
+  await card(page, 'b').getByText(mine).waitFor()
+  assert.equal(await card(page, 'a').getByText(mine).count(), 0)
   assert.equal(await card(page, 'a').getByTestId('project-decision').count(), 0)
   assert.equal(await page.getByTestId('my-decision-count').innerText(), '1')
   await checkLayout(page)
@@ -214,13 +266,18 @@ async function verifyBrowsers({ page, api }) {
   await card(page, 'b').getByTestId('project-decision').click()
   const detail = page.getByTestId('project-detail')
   await detail.getByTestId('rdad-request').waitFor()
+  await detail.getByTestId('rdad-request').getByRole('heading', { name: /^(成果物|Artifact)$/ }).waitFor()
+  assert.equal(await detail.getByText(mine).filter({ visible: true }).count(), 1)
+  assert.equal(await detail.getByText(/^(判断待ち|Awaiting a decision)$/).filter({ visible: true }).count(), 0)
   assert.equal(await detail.getAttribute('data-project-id'), 'b')
   const artifact = await readVerifiedArtifact(page, 'b', reqB, 'Project B\n')
+  const imageArtifact = await readVerifiedImage(page, api, 'b', reqB)
   for (const url of [artifactURL('a', reqB, artifact.sha256), artifactURL('b', reqB, reqA.target.artifacts[0].sha256)]) {
     const response = await api.get(url)
     assert.ok([400, 403, 404, 409].includes(response.status()), 'unbound artifact returned ' + response.status())
     assert.doesNotMatch(await response.text(), /Project [AB]/)
   }
+  assert.ok([403, 404, 409].includes((await api.get(artifactURL('a', reqB, imageArtifact.sha256) + '&view=image')).status()))
   await checkLayout(page)
   const field = detail.getByTestId('rdad-reason')
   const approve = detail.getByTestId('rdad-approve')
@@ -295,6 +352,9 @@ async function requestFromCard(owner, id, status) {
   const url = projectURL(id, 'recovery')
   const row = card(owner.page, id)
   await owner.page.reload()
+  if (reason === 'registered worker registration unavailable') {
+    await row.getByText(/^(実行環境の登録情報を読み取れません。|The execution environment registration could not be read\.)$/).waitFor()
+  }
   const response = await clickAndRead(owner.page, row.getByTestId('recovery-request'), url)
   assert.deepEqual(response.request().postDataJSON(), { wp, stopId })
   const request = await response.json()
@@ -317,7 +377,14 @@ async function requestFromCard(owner, id, status) {
 async function recoveryStatus(owner, id, status) {
   const state = await waitForWork(owner.api, id, status, w => w.recoveryRequest?.status === status)
   await owner.page.reload()
-  await card(owner.page, id).locator('[data-testid="recovery-status"][data-status="' + status + '"]').waitFor()
+  const row = card(owner.page, id)
+  if (state.work[wp].stopId === state.work[wp].recoveryRequest.stopId) {
+    await row.locator('[data-testid="recovery-status"][data-status="' + status + '"]').waitFor()
+  } else {
+    await row.getByText('以前の停止への依頼', { exact: true }).click()
+    await row.locator('[data-testid="recovery-history-status"][data-status="' + status + '"]').waitFor()
+    assert.equal(await row.getByTestId('recovery-status').count(), 0)
+  }
   await checkLayout(owner.page)
   return state
 }
@@ -362,7 +429,8 @@ async function reviewReturnedProposal(owner, reviewer, proposed) {
   assert.match(await form.innerText(), /uninstalled/)
   assert.match(await form.innerText(), /recovery-worker/)
   await form.locator('summary').click()
-  await form.getByText(data.proposalDigest, { exact: true }).waitFor()
+  await form.getByText(request.id, { exact: true }).waitFor()
+  assert.ok(!(await form.innerText()).includes(data.proposalDigest))
   assert.equal(await detail.getAttribute('data-project-id'), 'c')
   assert.equal(await detail.getByTestId('rdad-approve').count(), 0)
   await checkLayout(page)
@@ -522,6 +590,7 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   assert.equal(plan.reserve, 1)
   assert.ok(plan.remaining >= plan.reserve)
   await page.reload()
+  await page.getByTestId('account-menu').click()
   await page.getByRole('combobox', { name: /UI language|表示言語/ }).selectOption('ja')
   const row = card(page, 'c')
   const panel = page.getByTestId('execution-plan')
@@ -544,15 +613,18 @@ async function verifyRevisedExecution(owner, reviewer, otherProject) {
   }
   await panel.getByTestId('execution-plan-details').click()
   const conditions = await panel.innerText()
-  const budget = [plan.reserve, plan.remaining, plan.budget].join(' / ')
-  for (const value of [plan.environmentId, plan.worker, plan.fromEngine, plan.toEngine, plan.contract.target_os,
-    budget, plan.oldPlanSHA256, plan.newPlanSHA256, plan.revisionDigest, ...plan.files]) {
+  for (const [label, amount] of [['必要な予約額', plan.reserve], ['残予算', plan.remaining], ['総予算', plan.budget]]) {
+    assert.equal(await panel.getByText(label, { exact: true }).locator('..').locator('dd').innerText(), String(amount))
+  }
+  for (const value of [plan.environmentId, plan.worker, plan.fromEngine, plan.toEngine, plan.contract.target_os, ...plan.files]) {
     assert.ok(conditions.includes(value), 'Missing execution condition: ' + value)
   }
   for (const condition of plan.contract.conditions) {
-    for (const value of [condition.id, condition.path, condition.sha256]) {
-      assert.ok(conditions.includes(value), 'Missing signed verification condition: ' + value)
-    }
+    assert.ok(conditions.includes(condition.id) && conditions.includes(condition.path))
+    assert.ok(!conditions.includes(condition.sha256))
+  }
+  for (const digest of [plan.oldPlanSHA256, plan.newPlanSHA256, plan.revisionDigest]) {
+    assert.ok(!conditions.includes(digest))
   }
   assert.ok(await panel.locator('time').evaluateAll((times, expires) => times.some(t => t.dateTime === expires), plan.expires))
   await checkLayout(page)
@@ -651,7 +723,8 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   }
   await card(reviewer.page, 'c').getByTestId('project-plan-result').click()
   const result = reviewer.page.getByTestId('execution-plan')
-  assert.equal(await result.getByTestId('execution-plan-manifest').innerText(), plan.manifestSHA256)
+  await result.getByTestId('execution-plan-identifiers').click()
+  assert.ok(!(await result.innerText()).includes(plan.manifestSHA256))
   await readArtifactPreview(reviewer.page, result, 'c', gate, 'Proposal\n')
   assert.equal(await result.getByTestId('rdad-approve').count(), 0)
 
@@ -687,8 +760,9 @@ async function verifyResumedDecision(owner, reviewer, plan, gate) {
   await owner.page.locator('summary').filter({ hasText: 'Phase 履歴' }).click()
   await owner.page.getByTestId('execution-plan-record').click()
   const history = owner.page.getByTestId('execution-plan')
-  assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA)
-  assert.equal(await history.getByTestId('execution-plan-manifest').innerText(), gate.target.manifestSHA256)
+  await history.getByTestId('execution-plan-identifiers').click()
+  assert.equal(await history.getByTestId('execution-plan-candidate').innerText(), gate.target.candidateSHA.slice(0, 7))
+  assert.ok(!(await history.innerText()).includes(gate.target.manifestSHA256))
   assert.equal(await history.getByTestId('execution-plan-status').innerText(), '成果物は受入済み')
   assert.match(await history.getByTestId('execution-result-decision').innerText(), new RegExp(decided.requests[gate.id].decision.actor))
 }
@@ -768,11 +842,11 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.deepEqual(await readFile(grantPath), original)
   const declined = await declineDraftPreparation(owner)
 
-  const undelivered = await requestFromCard(owner, 'e', 'undelivered')
-  const missing = await recoveryStatus(owner, 'e', 'undelivered')
-  assert.equal(missing.work[wp].recoveryRequest.receivedAt, undefined)
-  assert.equal(missing.events.filter(e => e.requestId === undelivered.id && e.action === 'recovery_requested').length, 1)
-  assert.match(await card(page, 'e').getByTestId('recovery-detail').innerText(), /登録|registered/i)
+  const missing = await state('e')
+  assert.equal(missing.work[wp].recoverySetupRequired, true)
+  assert.equal(missing.work[wp].recoveryRequest, undefined)
+  assert.equal(await card(page, 'e').getByTestId('recovery-request').count(), 0)
+  assert.match(await card(page, 'e').getByTestId('work-recovery').innerText(), /登録|registration/i)
 
   const resumedRequest = await requestFromCard(owner, 'd', 'accepted')
   await signalAgent('d', 'received')
@@ -829,7 +903,7 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.equal((await api.post(projectURL('d', 'recovery'), { data: { wp, stopId: resumedRequest.stopId } })).status(), 409)
   await checkRecoveryRecords('d', resumedRequest, resumed)
   if (recoveryTargets.c.revision) await verifyRevisedExecution(owner, reviewer, verified)
-  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, undelivered: undelivered.id,
+  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, missingRegistration: true,
     resumed: resumedRequest.id, execution: attempt.id, candidate: attempt.candidateSHA, manifest: resumedGate.target.manifestSHA256,
     spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery and plan draft, three real server restarts, one verified execution' }))
 }
@@ -845,10 +919,11 @@ async function prepareObservation(bootstrap, candidates) {
   const pending = rows.find(row => row.decisions.length)
   const state = await json(owner.api, projectURL(pending.id, 'state'))
   await owner.page.reload()
+  await owner.page.getByTestId('account-menu').click()
   await owner.page.getByRole('combobox', { name: /UI language|表示言語/ }).selectOption('ja')
   const stoppedCard = card(owner.page, stopped.id)
   await stoppedCard.getByTestId('recovery-request').waitFor()
-  assert.match(await stoppedCard.innerText(), /AIエージェントに再開を依頼/)
+  await stoppedCard.getByRole('button', { name: '再開を依頼', exact: true }).waitFor()
   await card(owner.page, pending.id).getByTestId('project-decision').click()
   await readVerifiedArtifact(owner.page, pending.id, state.requests[pending.decisions[0].requestId], pending.name + '\n')
 }

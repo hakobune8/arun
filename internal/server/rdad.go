@@ -572,6 +572,27 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	}}, nil
 }
 
+// RunRegisteredNativeQueue can start with the control plane, before a human
+// authorizes the first project binding. Missing registration is an idle state.
+func RunRegisteredNativeQueue(ctx context.Context, grant, worker, binarySHA, socket string, timeout time.Duration) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		receiver, err := NativeReceiver(grant, worker, binarySHA)
+		if err == nil {
+			return receiver.RunNativeQueue(ctx, socket, timeout)
+		}
+		if !errors.Is(err, errProjectNotRegistered) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // Only an unopened phase may initialize its native handle store. After a restart
 // an unreadable store leaves outstanding work indeterminate.
 func startRDAD(ctx context.Context, cfg *rdadConfig, c *rdad.Controller, key string) (*rdad.State, error) {
@@ -596,17 +617,26 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if s.recoveryWorkers != nil {
+		s.recoveryWorkers.Add(1)
+	}
 	go func() {
-		_, err := c.Snapshot()
-		if cfg.StartKey != "" && errors.Is(err, rdad.ErrNotStarted) {
-			_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
-		} else if err == nil && c.ProjectID != "" {
-			if err = c.DriveRecovery(ctx); err == nil {
-				err = c.DriveGranted(ctx)
-			}
-		} else {
-			_, err = c.Pump(ctx)
+		if s.recoveryWorkers != nil {
+			defer s.recoveryWorkers.Done()
 		}
+		err := s.withLegacyDriver(func(allowStart bool) error {
+			_, err := c.Snapshot()
+			if errors.Is(err, rdad.ErrNotStarted) && cfg.StartKey != "" && allowStart {
+				_, err = startRDAD(ctx, &cfg, c, cfg.StartKey)
+			} else if err == nil && c.ProjectID != "" {
+				if err = c.DriveRecovery(ctx); err == nil {
+					err = c.DriveGranted(ctx)
+				}
+			} else {
+				_, err = c.Pump(ctx)
+			}
+			return err
+		})
 		if err != nil && !errors.Is(err, rdad.ErrNotStarted) && !errors.Is(err, rdad.ErrBusy) && ctx.Err() == nil {
 			slog.Warn("RDAD recovery held", "error", err)
 		}
@@ -618,14 +648,16 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				var recoveryErr error
-				if c.ProjectID != "" {
-					recoveryErr = c.DriveRecovery(ctx)
-				}
-				err := c.DriveGranted(ctx)
-				if err == nil {
-					err = recoveryErr
-				}
+				err := s.withLegacyDriver(func(_ bool) error {
+					var recoveryErr error
+					if c.ProjectID != "" {
+						recoveryErr = c.DriveRecovery(ctx)
+					}
+					if err := c.DriveGranted(ctx); err != nil {
+						return err
+					}
+					return recoveryErr
+				})
 				if err == nil || errors.Is(err, rdad.ErrNotStarted) || errors.Is(err, rdad.ErrBusy) {
 					last = ""
 					continue
@@ -670,12 +702,13 @@ func rdadSameOrigin(r *http.Request) bool {
 		return r.Header.Get("Sec-Fetch-Site") != "cross-site"
 	}
 	origin, err := url.Parse(raw)
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
+	if err != nil || origin.User != nil || origin.Path != "" || origin.RawQuery != "" || origin.ForceQuery || origin.Fragment != "" {
+		return false
 	}
-	return err == nil && origin.Scheme == scheme && strings.EqualFold(origin.Host, r.Host) &&
-		origin.User == nil && origin.Path == "" && origin.RawQuery == "" && origin.Fragment == ""
+	if r.TLS != nil {
+		return origin.Scheme == "https" && sameHTTPSAuthority(origin.Host, r.Host)
+	}
+	return origin.Scheme == "http" && strings.EqualFold(origin.Host, r.Host)
 }
 
 func rdadJSON(r *http.Request, w http.ResponseWriter, body any) error {
@@ -850,16 +883,21 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 			ExecutionID string `json:"executionId,omitempty"`
 			Generation  int    `json:"generation,omitempty"`
 			Reason      string `json:"reason"`
+			ActiveOnly  bool   `json:"activeOnly,omitempty"`
 		}
 		if err := rdadJSON(r, w, &body); err != nil || body.Key == "" || body.WP == "" || strings.TrimSpace(body.Reason) == "" ||
 			(path != "resume" && (body.ExecutionID == "" || body.Generation < 1)) ||
-			(path == "resume" && (body.ExecutionID != "" || body.Generation != 0)) {
+			(path == "resume" && (body.ExecutionID != "" || body.Generation != 0)) || (path != "cancel" && body.ActiveOnly) {
 			rdadFailure(w, 400, "invalid execution control request")
 			return
 		}
 		switch path {
 		case "cancel":
-			state, err = c.CancelExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			if body.ActiveOnly {
+				state, err = c.CancelActiveExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			} else {
+				state, err = c.CancelExecution(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
+			}
 		case "reassign":
 			state, err = c.Reassign(s.rdadContext, body.Key, body.WP, body.ExecutionID, body.Generation, body.Reason)
 		case "resume":

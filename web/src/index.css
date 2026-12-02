@@ -48,3 +48,70 @@ pre,
 code {
   font-family: "SFMono-Regular", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
+
+.project-card {
+  display: grid;
+  align-content: start;
+  row-gap: .75rem;
+}
+
+.project-card > :empty {
+  display: none;
+}
+
+.project-card-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .75rem;
+}
+
+.project-card-heading > h2 {
+  flex: 1 1 auto;
+  max-inline-size: 100%;
+}
+
+.project-card-heading > span {
+  max-inline-size: 100%;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 48rem) {
+  .project-grid > .project-card {
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+  }
+
+  .project-card > :nth-child(2) {
+    grid-row: 2;
+  }
+
+  .project-card > :nth-child(3) {
+    grid-row: 3;
+  }
+}
+
+.rdad-meta {
+  display: flex;
+  min-width: 0;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: .875rem;
+  row-gap: .25rem;
+  overflow-wrap: anywhere;
+}
+
+.rdad-facts {
+  display: grid;
+  row-gap: .5rem;
+}
+
+.rdad-facts dt {
+  color: var(--color-soft);
+  font-size: .75rem;
+}
+
+.rdad-facts dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

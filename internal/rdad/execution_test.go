@@ -35,7 +35,7 @@ func TestCancelDuringBuildAndResumeUncertainTermination(t *testing.T) {
 	go func() { _, err := runner.Start(ctx, "start"); returned <- err }()
 	req := <-started
 	admin := fixtureController(t, dir, &p, fixtureBuild, passVerify)
-	st, err := admin.CancelExecution(ctx, "cancel", "first", req.ExecutionID, 1, "operator canceled")
+	st, err := admin.CancelActiveExecution(ctx, "cancel", "first", req.ExecutionID, 1, "operator canceled")
 	if err != nil || st.Work["first"].State != "cancel_requested" || st.Ledger.Reserved != 3 {
 		t.Fatalf("cancel was not durably accepted during execution: %v %+v", err, st)
 	}
@@ -63,6 +63,12 @@ func TestCancelDuringBuildAndResumeUncertainTermination(t *testing.T) {
 	}
 	if count != 1 || st.Work["first"].State != "canceled" || st.Ledger.Reserved != 0 || st.Ledger.Spent != 2 || len(st.Work["second"].Attempts) != 0 {
 		t.Fatal("termination and settlement missing")
+	}
+	if _, err := reboot.CancelActiveExecution(ctx, "cancel", "first", req.ExecutionID, 1, "operator canceled"); err != nil {
+		t.Fatalf("stop replay: %v", err)
+	}
+	if _, err := reboot.CancelActiveExecution(ctx, "late", "first", req.ExecutionID, 1, "stale stop"); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale active-only stop was accepted: %v", err)
 	}
 	if err = reboot.WithPublicationFence(ctx, "first", req.ExecutionID, 1, strings.Repeat("c", 40), func() error { t.Fatal("published canceled worker"); return nil }); !errors.Is(err, ErrConflict) {
 		t.Fatalf("cancel fence: %v", err)

@@ -33,28 +33,39 @@ type projectRevisionLink struct {
 	RequestID      string `json:"requestId,omitempty"`
 }
 
+type projectWork struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+}
+
 type projectProgress struct {
+	Notification  *notificationStatus   `json:"notification,omitempty"`
 	PlanRevision  *rdad.PlanRevision    `json:"planRevision,omitempty"`
 	PlanApprovals []projectPlanApproval `json:"planApprovals,omitempty"`
 	RevisedPlans  []string              `json:"revisedPlans,omitempty"`
 	RevisionLinks []projectRevisionLink `json:"revisionLinks,omitempty"`
 	projectName
-	Owner              string                `json:"owner"`
-	Phase              string                `json:"phase"`
-	Status             string                `json:"status"`
-	CurrentWP          string                `json:"currentWP"`
-	Reason             string                `json:"reason"`
-	NextActor          string                `json:"nextActor"`
-	Total              int                   `json:"total"`
-	Completed          int                   `json:"completed"`
-	Decisions          []projectDecision     `json:"decisions"`
-	HasPendingRecovery bool                  `json:"hasPendingRecovery,omitempty"`
-	PreparedPlans      []string              `json:"preparedPlans,omitempty"`
-	ProposalReviews    []string              `json:"proposalReviews,omitempty"`
-	CanStart           bool                  `json:"canStart"`
-	StopID             string                `json:"stopId,omitempty"`
-	CanRequestRecovery bool                  `json:"canRequestRecovery"`
-	RecoveryRequest    *rdad.RecoveryRequest `json:"recoveryRequest,omitempty"`
+	Owner                 string                `json:"owner"`
+	Phase                 string                `json:"phase"`
+	Status                string                `json:"status"`
+	CurrentWP             string                `json:"currentWP"`
+	Reason                string                `json:"reason"`
+	NextActor             string                `json:"nextActor"`
+	Total                 int                   `json:"total"`
+	Completed             int                   `json:"completed"`
+	Work                  []projectWork         `json:"work,omitempty"`
+	Decisions             []projectDecision     `json:"decisions"`
+	HasPendingRecovery    bool                  `json:"hasPendingRecovery,omitempty"`
+	HasPendingProposal    bool                  `json:"hasPendingProposal,omitempty"`
+	PreparingProposal     bool                  `json:"preparingProposal,omitempty"`
+	PreparedPlans         []string              `json:"preparedPlans,omitempty"`
+	ProposalReviews       []string              `json:"proposalReviews,omitempty"`
+	RemoteHistoryOnly     bool                  `json:"remoteHistoryOnly,omitempty"`
+	CanStart              bool                  `json:"canStart"`
+	StopID                string                `json:"stopId,omitempty"`
+	CanRequestRecovery    bool                  `json:"canRequestRecovery"`
+	RecoverySetupRequired bool                  `json:"recoverySetupRequired,omitempty"`
+	RecoveryRequest       *rdad.RecoveryRequest `json:"recoveryRequest,omitempty"`
 }
 
 type projectList struct {
@@ -66,6 +77,9 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 	list := projectList{Projects: []projectProgress{}, Candidates: []projectName{}}
 	for i := range s.projects.Projects {
 		p := &s.projects.Projects[i]
+		if p.PlanningOnly && !s.initialPhaseVisible(p.ID) {
+			continue
+		}
 		binding, err := s.projects.registered(p)
 		if errors.Is(err, os.ErrNotExist) && s.projects.canRegister(user.Login) {
 			list.Candidates = append(list.Candidates, p.projectName)
@@ -86,7 +100,11 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			}
 			cfg = grant
 		}
-		row := projectProgress{projectName: p.projectName, Owner: cfg.Plan.Owner, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable"}
+		notice, validIdentity := s.legacyProjectNotification(p.ID, user)
+		if !validIdentity {
+			continue
+		}
+		row := projectProgress{projectName: p.projectName, Owner: cfg.Plan.Owner, Phase: cfg.Plan.Phase, Decisions: []projectDecision{}, Status: "unavailable", Notification: notice}
 		row.Total = countVisiblePackages(&cfg.Plan, user.Login)
 		if row.Total == 0 {
 			continue
@@ -107,7 +125,15 @@ func (s *Server) listProjects(ctx context.Context, user *authUser) projectList {
 			case errors.Is(err, rdad.ErrNotStarted):
 				row.Status = "not_started"
 				row.NextActor = cfg.Plan.Owner
-				row.CanStart = strings.EqualFold(user.Login, cfg.Plan.Owner) && !cfg.Plan.Revoked && time.Now().Before(cfg.Plan.Expires)
+				for i := range cfg.Plan.Packages {
+					wp := &cfg.Plan.Packages[i]
+					if cfg.Plan.CanViewWP(user.Login, wp.ID) {
+						row.Work = append(row.Work, projectWork{ID: wp.ID, Status: "not_started"})
+					}
+				}
+				_, mapped, mapErr := s.legacyMapping(p.ID)
+				row.RemoteHistoryOnly = mapped
+				row.CanStart = mapErr == nil && !mapped && strings.EqualFold(user.Login, cfg.Plan.Owner) && !cfg.Plan.Revoked && time.Now().Before(cfg.Plan.Expires)
 			}
 		}
 		list.Projects = append(list.Projects, row)
@@ -139,6 +165,9 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		if w == nil {
 			continue
 		}
+		if w.State == "awaiting_proposal" {
+			row.HasPendingProposal = true
+		}
 		if r := w.RecoveryRequest; r != nil {
 			if latestRecovery == nil || r.RequestedAt.After(latestRecovery.RequestedAt) {
 				latestRecovery = r
@@ -158,6 +187,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 		case "accepted", "verified":
 			if w.State == "accepted" || !rdad.HumanGateRequired(p, wp.ID) {
 				row.Completed++
+				row.Work = append(row.Work, projectWork{ID: wp.ID, Status: "complete"})
 				continue
 			}
 		case "awaiting_acceptance":
@@ -176,7 +206,14 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 					}
 				}
 			}
-		case "blocked", "failed", "rejected", "changes_requested", "canceled", "awaiting_proposal", "indeterminate":
+		case "cancel_requested":
+			status, actor, rank = "stopping", "ARUN", 2
+			row.HasPendingRecovery = true
+		case "awaiting_proposal":
+			if w.StopID != "" {
+				status, actor, rank = "stopped", p.Owner, 2
+			}
+		case "blocked", "failed", "rejected", "changes_requested", "canceled", "indeterminate":
 			status, actor, rank = "stopped", p.Owner, 2
 		}
 		if r := w.RecoveryRequest; status == "stopped" && w.BlockedKind != rdad.SignedEvidenceHold && r != nil && r.StopID == w.StopID {
@@ -207,7 +244,7 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
-		if rev != nil && w.BlockedKind != rdad.SignedEvidenceHold {
+		if rev != nil && w.State != "cancel_requested" && w.BlockedKind != rdad.SignedEvidenceHold {
 			link := currentRevisionLink(st.ActivePlanSHA256, w, pending)
 			if link != nil {
 				row.RevisionLinks = append(row.RevisionLinks, *link)
@@ -238,10 +275,19 @@ func (row *projectProgress) summarize(st *rdad.State, p *rdad.Plan, user *authUs
 				}
 			}
 		}
+		workStatus := status
+		preparingProposal := w.State == "awaiting_proposal" && w.StopID == "" && status == "in_progress"
+		if w.State == "pending" && status == "in_progress" {
+			workStatus = "pending"
+		} else if preparingProposal {
+			workStatus = "awaiting_proposal"
+		}
+		row.Work = append(row.Work, projectWork{ID: wp.ID, Status: workStatus})
 		if rank > priority {
 			row.PlanRevision = rev
 			priority = rank
 			row.CurrentWP, row.Status, row.NextActor, row.Reason = wp.ID, status, actor, reason
+			row.PreparingProposal, row.RecoverySetupRequired = preparingProposal, w.RecoverySetupRequired
 			row.StopID, row.CanRequestRecovery, row.RecoveryRequest = w.StopID, w.CanRequestRecovery, w.RecoveryRequest
 		}
 	}

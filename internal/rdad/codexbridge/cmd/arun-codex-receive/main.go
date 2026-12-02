@@ -1,7 +1,7 @@
 // Copyright 2026 ARUN Authors
 // SPDX-License-Identifier: Apache-2.0
 
-// arun-codex-receive exchanges one approved job with a local stdio transport.
+// arun-codex-receive exchanges approved jobs with local stdio transports.
 // It emits a JSON dispatch with base64 job bytes, reads a normalized CLI result
 // on stdin and emits a final receipt. A completed replay emits only the receipt.
 package main
@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/codexbridge"
@@ -31,7 +32,8 @@ func run() error {
 	version := flag.String("cli-version", "", "approved CLI version banner")
 	id := flag.String("execution", "", "approved execution ID")
 	timeout := flag.Duration("timeout", 2*time.Minute, "maximum transport duration")
-	mode := flag.String("mode", "receive", "receive, recover, serve, profile, gateway, or gateway-exception")
+	mode := flag.String("mode", "receive", "receive, native-queue, recover, serve, profile, gateway, or gateway-exception")
+	nativeSocket := flag.String("native-socket", "", "absolute path to this project's Native worker socket")
 	review := flag.String("review-sha256", "", "operator-reviewed digest of the exact evidence packet on stdin")
 	port := flag.Uint("port", 0, "TLS loopback port for the pinned CLI")
 	cert := flag.String("cert", "", "trusted loopback TLS certificate")
@@ -58,8 +60,14 @@ func run() error {
 		_, err = fmt.Fprintln(os.Stdout, d)
 		return err
 	}
-	parent, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	parent, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *mode == "native-queue" {
+		if *engine != "native" || *id != "" {
+			return errors.New("native queue requires a Native project without an execution ID")
+		}
+		return server.RunRegisteredNativeQueue(parent, *grant, *worker, *sha, *nativeSocket, *timeout)
+	}
 	ctx, cancel := context.WithTimeout(parent, *timeout)
 	defer cancel()
 	var r codexbridge.Receiver

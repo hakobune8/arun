@@ -6,6 +6,9 @@ package server
 import (
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +26,7 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
+	ExecutionEnvironment     string                                `json:"executionEnvironment,omitempty"`
 	PlanRevisionEnvironments []planRevisionEnvironment             `json:"planRevisionEnvironments,omitempty"`
 	RecoveryAgent            *recoveryAgentConfig                  `json:"recoveryAgent,omitempty"`
 	WorkerLifecycle          map[string]*codexbridge.LifecycleTool `json:"workerLifecycle,omitempty"`
@@ -51,25 +55,30 @@ func rdadRealPath(path string) (string, error) {
 }
 
 func readRDADConfig(path string) (rdadConfig, error) {
+	config, _, err := readRDADConfigSnapshot(path)
+	return config, err
+}
+
+// Read and identify exactly the bytes from which the runtime grant is parsed.
+func readRDADConfigSnapshot(path string) (rdadConfig, string, error) {
 	var config rdadConfig
-	path, err := rdadRealPath(path)
+	resolved, err := rdadRealPath(path)
 	if err != nil {
-		return config, err
+		return config, "", err
 	}
-	file, err := os.Open(path)
+	raw, err := readWorkerRecord(resolved, 8<<20)
 	if err != nil {
-		return config, err
+		return config, "", err
 	}
-	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return config, err
-	}
-	const maxBytes = 8 << 20
-	if !info.Mode().IsRegular() || !protectedfs.WriteProtected(path, info) || info.Size() > maxBytes {
-		return config, errors.New("RDAD grant must be a protected regular file within the size limit")
-	}
-	decode := json.NewDecoder(io.LimitReader(file, maxBytes+1))
+	config, err = decodeRDADConfig(resolved, raw)
+	sum := sha256.Sum256(raw)
+	return config, hex.EncodeToString(sum[:]), err
+}
+
+func decodeRDADConfig(path string, raw []byte) (rdadConfig, error) {
+	var config rdadConfig
+	var err error
+	decode := json.NewDecoder(bytes.NewReader(raw))
 	decode.DisallowUnknownFields()
 	if err := decode.Decode(&config); err != nil {
 		return config, fmt.Errorf("read RDAD grant: %w", err)

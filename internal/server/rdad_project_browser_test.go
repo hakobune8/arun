@@ -10,6 +10,10 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"io"
 	"net"
 	"net/http"
@@ -111,6 +115,9 @@ func runProjectBrowser(t *testing.T, observe bool, width int) {
 		role := []string{"view"}
 		if i == 1 {
 			role = append(role, "decide")
+			if !observe {
+				addBrowserReviewAssets(t, cfg.Repository, wp)
+			}
 		}
 		cfg.Plan.Delegates = []rdad.Delegation{{Actor: "reviewer", WP: recoveryWP, Operations: role, Expires: cfg.Plan.Expires}}
 		if !observe && i == 2 {
@@ -287,6 +294,39 @@ waitBrowser:
 			}
 		}
 	}
+}
+
+func addBrowserReviewAssets(t *testing.T, repo string, wp *rdad.Package) {
+	t.Helper()
+	const pngPath = "contact-sheet.png"
+	const svgPath = "diagram.svg"
+	demo := image.NewRGBA(image.Rect(0, 0, 320, 200))
+	draw.Draw(demo, demo.Bounds(), &image.Uniform{C: color.RGBA{R: 15, G: 24, B: 35, A: 255}}, image.Point{}, draw.Src)
+	for _, rect := range []image.Rectangle{image.Rect(14, 18, 306, 42), image.Rect(14, 52, 148, 186), image.Rect(160, 52, 306, 186)} {
+		draw.Draw(demo, rect, &image.Uniform{C: color.RGBA{R: 40, G: 108, B: 145, A: 255}}, image.Point{}, draw.Src)
+	}
+	var raster bytes.Buffer
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&raster, demo); err != nil {
+		t.Fatal(err)
+	}
+	vector := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`)
+	for _, asset := range []struct {
+		path string
+		data []byte
+	}{{pngPath, raster.Bytes()}, {svgPath, vector}} {
+		if err := os.WriteFile(filepath.Join(repo, asset.path), asset.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		condition := wp.Contract.Conditions[0]
+		condition.ID = asset.path
+		condition.Path = asset.path
+		condition.SHA256 = fmt.Sprintf("%x", sha256.Sum256(asset.data))
+		wp.Contract.Conditions = append(wp.Contract.Conditions, condition)
+	}
+	selfGit(t, repo, "add", "--", pngPath, svgPath)
+	selfGit(t, repo, "commit", "-qm", "Version verified review images")
+	wp.BaseSHA = selfGit(t, repo, "rev-parse", "HEAD")
 }
 
 // The fixture replaces only the remote OAuth provider. ARUN handles its

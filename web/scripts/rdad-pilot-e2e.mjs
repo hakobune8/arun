@@ -56,7 +56,7 @@ try {
   await action.click()
   await page.waitForFunction(() => document.activeElement?.matches('[data-testid="rdad-request"]'))
   assert.ok(overviewReads > before)
-  assert.match(await detail.getByTestId('rdad-target').innerText(), /1{40}/)
+  assert.match(await detail.getByTestId('rdad-target').innerText(), /\b1{7}\b/)
   assert.equal(await detail.getByTestId('rdad-current-verification').getAttribute('data-manifest-sha256'), '1'.repeat(64))
 
   generation++

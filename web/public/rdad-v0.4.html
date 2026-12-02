@@ -1,0 +1,829 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="rdad-source-revision" content="d9eafbbbbf86c76a125555b9c2eb214dbbe736f2">
+  <meta name="rdad-source-sha256" content="d82dd950293d6063e05691b67c4e96719089fceb92c327ae7e3c9511b354b0e5">
+  <title>RDAD v0.4 — Behavior-Preserving, Review-Ready, and Reproducible
+Development | ARUN</title>
+  <style>
+    * { box-sizing: border-box }
+    :root { --text: #e6edf7; --muted: #a9b7c8; --border: #2c3d50; --link: #70d3fc }
+    html { scroll-padding-top: 1rem }
+    body { margin: 0; background: #0a1018; color: var(--text); font: 1rem/1.75 system-ui, sans-serif }
+    a { color: var(--link); text-underline-offset: .2em }
+    a:focus-visible { outline: 2px solid var(--link); outline-offset: 3px }
+    .wrap { width: min(100% - 2rem, 70rem); margin-inline: auto }
+    .masthead { border-bottom: 1px solid var(--border) }
+    .masthead .wrap { padding-block: .75rem; display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 1rem; font-size: .875rem }
+    .intro { margin-block: 2rem 1.5rem }
+    .intro p { margin-block: .5rem 0; color: var(--muted) }
+    h1, h2, h3, h4 { line-height: 1.4; text-wrap: balance }
+    h1 { font-size: clamp(1.65rem, 4vw, 2.6rem); margin: 0 }
+    h2 { font-size: 1.4rem; margin-block: 2.5rem .75rem; padding-top: .75rem; border-top: 1px solid var(--border) }
+    h3 { font-size: 1.2rem; margin-block: 1.75rem .6rem }
+    h4 { font-size: 1.05rem; margin-block: 1.5rem .5rem }
+    p { margin-block: .75rem }
+    .layout { display: grid; grid-template-columns: minmax(0, 14rem) minmax(0, 49rem); align-items: start; gap: clamp(1.25rem, 4vw, 3rem); padding-bottom: 3rem }
+    .toc { position: sticky; top: 1rem; max-height: calc(100dvh - 2rem); overflow-y: auto; border: 1px solid var(--border); border-radius: .5rem; background: #101923; padding: .75rem; font-size: .9rem }
+    .toc h2 { font-size: 1rem; margin: 0 .4rem .25rem; border: 0; padding: 0 }
+    .toc ul { margin: 0; padding: 0; list-style: none }
+    .toc a { display: block; padding: .2rem .4rem; text-decoration: none; overflow-wrap: anywhere }
+    .toc a:hover { text-decoration: underline }
+    article { min-width: 0; overflow-wrap: anywhere }
+    article ul, article ol { padding-inline-start: 1.45rem }
+    li + li { margin-top: .25rem }
+    pre, table { display: block; max-width: 100%; overflow-x: auto }
+    pre, blockquote { margin: 1rem 0; padding: .65rem 1rem; background: #101923; border-radius: .35rem }
+    blockquote { border-inline-start: 3px solid var(--border); color: var(--muted) }
+    th, td { border: 1px solid var(--border); padding: .4rem .65rem; text-align: start; vertical-align: top }
+    th:first-child, td:first-child { min-width: 6rem }
+    table { border-collapse: collapse }
+    @media (max-width: 46rem) {
+      .layout { grid-template-columns: minmax(0, 1fr) }
+      .toc { position: static; max-height: none }
+      .toc ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)) }
+    }
+  </style>
+</head>
+<body>
+  <header class="masthead"><div class="wrap">
+    <a href="/#projects">ARUN に戻る</a>
+    <a href="https://gist.github.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2#file-rdad-v0-4-practice-template-md">最小実践テンプレート</a>
+    <a href="https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/RDAD-v0.4.md">固定版の原文を開く</a>
+  </div></header>
+  <main class="wrap">
+    <header class="intro">
+      <h1>RDAD v0.4 — Behavior-Preserving, Review-Ready, and
+Reproducible Development</h1>
+      <p>ARUN 2.0 の適用規範。2026年12月2日 正式採択。<a href="https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/RDAD-v0.4.md"><code>d9eafbb</code></a></p>
+    </header>
+    <div class="layout">
+      <nav class="toc" aria-labelledby="reference-toc">
+        <h2 id="reference-toc">目次</h2>
+        <ul>
+        <li><a href="#0-purpose--目的" id="toc-0-purpose--目的">0.
+        Purpose / 目的</a></li>
+        <li><a href="#1-six-core-principles--6つの基本原則"
+        id="toc-1-six-core-principles--6つの基本原則">1. Six Core
+        Principles / 6つの基本原則</a></li>
+        <li><a href="#2-workflow--開発フロー"
+        id="toc-2-workflow--開発フロー">2. Workflow /
+        開発フロー</a></li>
+        <li><a href="#3-test-strategy--テスト戦略"
+        id="toc-3-test-strategy--テスト戦略">3. Test Strategy /
+        テスト戦略</a></li>
+        <li><a href="#4-complexity-budget--複雑性の予算"
+        id="toc-4-complexity-budget--複雑性の予算">4. Complexity Budget
+        / 複雑性の予算</a></li>
+        <li><a href="#5-bounded-iteration--不具合修正の収束性"
+        id="toc-5-bounded-iteration--不具合修正の収束性">5. Bounded
+        Iteration / 不具合修正の収束性</a></li>
+        <li><a href="#6-tracking-issue--completion--進捗と完了"
+        id="toc-6-tracking-issue--completion--進捗と完了">6. Tracking
+        Issue &amp; Completion / 進捗と完了</a></li>
+        <li><a href="#7-decision-order--判断の優先順位"
+        id="toc-7-decision-order--判断の優先順位">7. Decision Order /
+        判断の優先順位</a></li>
+        <li><a href="#8-security-integration--セキュリティの組み込み"
+        id="toc-8-security-integration--セキュリティの組み込み">8.
+        Security Integration / セキュリティの組み込み</a></li>
+        <li><a href="#9-evaluation--運用の評価"
+        id="toc-9-evaluation--運用の評価">9. Evaluation /
+        運用の評価</a></li>
+        <li><a href="#10-versioning--評価と導入"
+        id="toc-10-versioning--評価と導入">10. Versioning /
+        評価と導入</a></li>
+        <li><a
+        href="#11-autonomous-workflow--lifecycle--自律進行とライフサイクル"
+        id="toc-11-autonomous-workflow--lifecycle--自律進行とライフサイクル">11.
+        Autonomous Workflow &amp; Lifecycle /
+        自律進行とライフサイクル</a></li>
+        <li><a href="#agent-reminder--最終確認"
+        id="toc-agent-reminder--最終確認">Agent Reminder /
+        最終確認</a></li>
+        </ul>
+      </nav>
+      <article aria-label="RDAD 本文">
+        <p><strong>RFC駆動型エージェント開発 — Coding Agent Development
+        Principles</strong><br />
+        <strong>Version:</strong> 0.4<br />
+        <strong>Updated:</strong> 2026-12-02<br />
+        <strong>Adopted:</strong> 2026-12-02<br />
+        <strong>Status:</strong> Final / 正式採択<br />
+        <strong>Baseline:</strong> <a
+        href="https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/e5126b8a27037dea1e148bee8009efe7a93d993e/RDAD-v0.3.md">RDAD
+        v0.3 正式仕様</a></p>
+        <blockquote>
+        <p>既存の振る舞いを保護し、人間が判断できる根拠を揃え、成果物と検証を再現できる形で引き渡す。手戻りとレビュー負荷への効果は適用後に評価する。</p>
+        </blockquote>
+        <blockquote>
+        <p><strong>Think at boundaries. Build simply. Verify by risk.
+        Finish predictably.</strong><br />
+        境界は深く考え、実装はシンプルに、検証はリスクに応じて、確実に完成させる。</p>
+        </blockquote>
+        <h2 id="0-purpose--目的">0. Purpose / 目的</h2>
+        <p>RDADは、コーディングエージェントがRFCを起点として設計・実装・検証を自律的に進めるための開発原則である。</p>
+        <p>目的は「最大限に作り込むこと」でも「できるだけテストを増やすこと」でもない。<strong>要求された振る舞いを、必要十分な設計・実装・検証によって、手戻りを抑えて完成させること</strong>である。</p>
+        <p>RDADの <em>RFC</em> は <strong>Request for Comments</strong>
+        を意味する。仕様・方針を提案し、レビュー可能な形で合意するための文書であり、ITサービス管理でいう
+        <em>Request for Change</em> とは区別する。</p>
+        <p>本原則はCodex、OpenCode、その他のコーディングエージェントに依存しない。モデルの種類や推論強度は本原則と別に設定する。</p>
+        <p>RDADは、<strong>新規開発（Greenfield）と既存改修（Brownfield）の両方</strong>を扱う。特に、既存システムでは「新しい契約を定義すること」より先に「現在の契約を証拠から理解すること」が必要になる。</p>
+        <p>セキュリティは別工程として後付けせず、既存の6原則を通じてリスクに応じて扱う。RDADはNIST
+        SSDFなどのセキュリティ標準や専門家レビューの代替ではない。</p>
+        <p>v0.3では、承認された権限内で複数工程を進める方法、Phase間の引き継ぎ、Gitと検証証拠の対応を§11で定める。</p>
+        <p>v0.4は§11の自律進行と権限を継承し、既存改修の振る舞い（§2.2）、検証証拠（§3）、判断の準備（§11.2）、Phaseの整理と統合（§11.4–11.5）を具体化する。</p>
+        <h3 id="規範レベルと文書の役割">規範レベルと文書の役割</h3>
+        <p>本文の「必須」「する」「してはならない」は、対象に該当する場合の要件（MUST／MUST
+        NOT）を示す。「標準・推奨」は通常の選択（SHOULD）とし、例外は該当条件とリスクに従う。「任意」「できる」は許容する選択（MAY）を示す。「検討する」が求めるのは適否の判断であり、候補手段の採用は条件に従う。定義・説明・適用例・評価用の指標は、その記述だけで新しい義務や権限を生じない。v0.3の規定に付されていた条件と規範レベルは引き継ぐ。</p>
+        <p>Core
+        Specificationは満たすべき結果と責任境界を定める。Practice
+        Templateは記録方法や例を示す。等価な記録で要件を満たせる場合は既存成果物を参照する。実行基盤への割当、実装方法、運用アダプターは個別プロジェクトの責任とする。</p>
+        <h2 id="1-six-core-principles--6つの基本原則">1. Six Core
+        Principles / 6つの基本原則</h2>
+        <ol type="1">
+        <li><strong>Contract First</strong> —
+        コンポーネント間の責務・入出力・異常系・状態遷移を、内部実装より先に合意する。</li>
+        <li><strong>Minimal Sufficient Implementation</strong> —
+        RFCの受入条件を満たす最も単純で保守可能な実装を優先する。</li>
+        <li><strong>Risk-Based Verification</strong> —
+        テスト数の最大化ではなく、失敗した場合の影響が大きい振る舞いを優先して検証する。</li>
+        <li><strong>Complexity Budget</strong> —
+        新しい抽象化・汎用化・Fixture基盤には、必要性と利益の説明を要求する。</li>
+        <li><strong>Bounded Iteration</strong> —
+        不具合修正と再テストを無制限に繰り返さず、原因分析・設計見直し・停止判断を行う。</li>
+        <li><strong>Evidence-Based Completion</strong> —
+        完了を「気が済むまで改善した状態」ではなく、受入条件と検証結果で判断する。</li>
+        </ol>
+        <h2 id="2-workflow--開発フロー">2. Workflow / 開発フロー</h2>
+        <p><strong>適用モードの選択</strong></p>
+        <ul>
+        <li><strong>Greenfield:</strong>
+        RFCで目標・受入条件を定め、必要なコンポーネント契約を設計する。</li>
+        <li><strong>Brownfield:</strong>
+        RFCと並行して既存コード・設定・実テスト・データの契約を発見し、変更前後の差分を特定する。</li>
+        <li><strong>小規模修正:</strong>
+        既存契約や重要な信頼境界を変更しない局所修正なら、軽量Issue＋検証条件でもよい。</li>
+        </ul>
+        <pre class="text"><code>RFC (What &amp; Why)
+    ↓
+Preliminary Design (As-Is → To-Be → Contract Delta)
+    ↓  [Contract Gate / Security Boundary Check]
+Implementation Plan (How to build and verify incrementally)
+    ↓  [Plan Gate / 実装開始権限の確認]
+Implementation + Incremental Verification
+    ↓
+Integration / E2E Acceptance
+    ↓
+Evidence-Based Completion</code></pre>
+        <p>Phaseごとに原則一つのTracking
+        Issueを設け、要求・設計・計画・実装・検証を一貫して追跡する（§11.3）。追加改善は原則としてFollow-upへ記録し、受入条件の変更は合意と変更履歴を伴って行う。既存改修では、受入条件に<strong>新たな振る舞いの成立</strong>と<strong>維持すべき既存機能の非退行</strong>を区別して含める。</p>
+        <h3 id="21-rfc--要求と受入条件を定める">2.1 RFC —
+        要求と受入条件を定める</h3>
+        <p>RFCでは最低限、目的、対象範囲・対象外、機能要件、重要な非機能要件、主要シナリオ、受入条件、制約を記載する。</p>
+        <p>既存改修では、維持する機能・外部契約・データ互換性、変更により影響する利用者や運用を明示する。情報資産や信頼境界に影響する場合は、必要な認証・認可・機密性・完全性・可用性の要件も明記する。</p>
+        <ul>
+        <li>要求外の機能をエージェントの判断だけで追加しない。</li>
+        <li>設計上のリスクや不足を発見した場合、事実と提案を明示する。</li>
+        <li>追加要望は原則として別RFCまたはFollow-up
+        Issueに記録する。</li>
+        </ul>
+        <p><strong>軽微な変更に必ずRFCを要求しない。</strong>
+        既存契約を変えない局所的な修正は、Issueと検証条件だけで進めてよい。複数コンポーネントにまたがる変更、公開契約の変更、重要な状態遷移・データ整合性への影響がある変更ではRFCを基本とする。</p>
+        <h4 id="受入条件の変更管理">受入条件の変更管理</h4>
+        <p>受入条件を変更する場合は、変更理由、変更前後の条件、判断者と承認記録、未完了範囲、検証への影響をTracking
+        Issueに記録する。受入条件には版または更新時点を付け、検証結果を対応する条件へ結び付ける。</p>
+        <p>エージェントは変更案と影響を提示し、権限を持つ判断者の承認後に計画と検証対象を更新する。判断者には、合意済みの委任範囲で判断する者を含む。</p>
+        <p>完了は承認された変更後の範囲について判断する。延期項目は理由・残存リスク・対応責任とともに後続Issueへ引き継ぎ、元の未達項目と過去の検証結果を履歴に残す。必須の安全性・データ保護・整合性要件への影響も確認する。</p>
+        <h3 id="22-preliminary-design--契約を確定する">2.2 Preliminary
+        Design — 契約を確定する</h3>
+        <p>複数コンポーネントにまたがる開発では、このフェーズを最も重視する。</p>
+        <ul>
+        <li><strong>責務</strong>：各コンポーネントが何を保証し、何を保証しないか。</li>
+        <li><strong>契約</strong>：API、イベント、入出力スキーマ、バージョン、前提条件、事後条件。</li>
+        <li><strong>状態</strong>：データの所有者、状態遷移、処理順序、整合性。</li>
+        <li><strong>異常系</strong>：タイムアウト、部分失敗、再試行、重複処理、障害復旧。</li>
+        <li><strong>検証</strong>：契約テストの方法と、重要な統合・E2E受入シナリオ。</li>
+        </ul>
+        <p>既存コンポーネントの契約は、ドキュメントだけでなく実際のコード・既存テスト・インターフェースを確認する。<strong>推測した契約を確定事項として扱わない。</strong></p>
+        <h4
+        id="brownfield-contract-discovery--既存改修の事前調査">Brownfield
+        Contract Discovery — 既存改修の事前調査</h4>
+        <p>既存実装に対する複数コンポーネント変更では、少なくとも以下を整理する。</p>
+        <ol type="1">
+        <li><strong>As-Is Contract:</strong>
+        現在の呼び出し関係、データ所有権、状態遷移、異常系、暗黙の互換性を実コード・テスト・ログ等で確認する。</li>
+        <li><strong>To-Be Contract:</strong>
+        変更後に成立させる契約と、意図して変えない振る舞いを定義する。</li>
+        <li><strong>Contract Delta:</strong>
+        As-IsからTo-Beへの差分と、移行・互換性・データ変換に必要な対応を記録する。</li>
+        <li><strong>Impact Map:</strong>
+        呼び出し元・提供側・利用側、関連コンポーネント、テスト、Fixture、スキーマ、運用手順への波及を確認する。</li>
+        <li><strong>Confidence:</strong>
+        契約の根拠を「実コード／実テスト／実観測／資料／推測」に区別する。重要な推測は実装前に検証する。</li>
+        </ol>
+        <p>現在の既存実装が誤っている可能性もある。既存テストやFixtureを絶対的な正解とみなさず、RFCの要求・実際の振る舞い・安全性を照合する。</p>
+        <h4
+        id="behavioral-contract--変更と維持を同じ契約で扱う">Behavioral
+        Contract — 変更と維持を同じ契約で扱う</h4>
+        <p>既存改修では、影響する観測可能な振る舞いについて、意図した変更と維持すべき範囲を受入条件へ結び付ける。Behavioral
+        ContractはBrownfield Contract
+        Discoveryで発見した契約の一部とし、次をリスクに応じた粒度で記録する。</p>
+        <table>
+        <thead>
+        <tr>
+        <th>項目</th>
+        <th>記録する内容</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>Current Behavior</td>
+        <td>利用者、呼出側、運用者から見える現状と成立条件。観測した結果と推測を区別する。</td>
+        </tr>
+        <tr>
+        <td>Expected Behavior</td>
+        <td>変更後の期待結果、主要な異常系、変更を適用する条件。</td>
+        </tr>
+        <tr>
+        <td>Preserved Behavior / Invariants</td>
+        <td>維持するシナリオ、互換性、データや信頼境界など、変更の前後を通じて守る制約。</td>
+        </tr>
+        <tr>
+        <td>Intentional Changes / Non-goals</td>
+        <td>意図した差分、修正する既存不具合、互換性を破る場合の影響と移行、対象外。</td>
+        </tr>
+        <tr>
+        <td>Verification / Baseline Evidence</td>
+        <td>対応する受入条件の版、確認方法、変更前のコード・環境・入力を特定できる観測や実テストへの参照。根拠不足と検証への影響も示す。</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>リファクタリング、UI/UX変更、アーキテクチャ変更、依存更新、横断変更、既存機能を伴う追加では、公開APIだけでなく、状態遷移、保存データ、失敗時の結果、利用経路や運用手順のうち実際に影響するものを調べる。維持の対象は契約に合意した範囲とし、既存の誤動作を仕様として固定する必要はない。意図的な仕様変更や互換性破壊は差分と影響を明記し、重要契約や受入条件を変える場合は§2.1・§11.2に従う。</p>
+        <p>重要な経路で既存テストの裏付けが不足する場合は、変更前に振る舞いを観測し、Characterization
+        Testなどの再現可能な方法を検討する。既存不具合を含む観測はベースラインに残し、修正後に成立すべき条件と区別する。変更前の実行ができない場合は入手できる根拠、取得できなかった証拠、確かさを明記する。重要な推測と不足する必須証拠は既存のContract
+        Gate・Human Gateで扱う。</p>
+        <p>小規模な修正ではIssue上に「変更すること／維持すること／確認方法」と根拠への参照を短く記せばよい。複数コンポーネントの改修ではAs-Is／To-Be／Delta／Impact
+        Mapを正本として参照し、同じ情報を転記する必要はない。</p>
+        <h4
+        id="security-boundary-check--セキュリティを契約の一部として扱う">Security
+        Boundary Check — セキュリティを契約の一部として扱う</h4>
+        <p>変更に関係する範囲で、外部入力、権限境界、秘密情報・個人情報、第三者サービス、操作・監査ログを確認する。認証・認可の責任、データアクセス範囲、信頼できない入力の処理、権限昇格の有無を明確にする。</p>
+        <p>すべての機能に包括的な脅威モデリングを要求するのではない。リスクが大きい境界のみ、想定攻撃・防御・検証方法を短く記録する。</p>
+        <h4 id="contract-gate--実装計画へ進む条件">Contract Gate —
+        実装計画へ進む条件</h4>
+        <p>複数コンポーネントにまたがる変更は、次の条件を満たしてから実装計画を確定する。</p>
+        <ul class="task-list">
+        <li><label><input
+        type="checkbox" />各コンポーネントの責務・所有データが明確である。</label></li>
+        <li><label><input
+        type="checkbox" />主要な入出力、状態遷移、成功・失敗の条件が定義されている。</label></li>
+        <li><label><input
+        type="checkbox" />重要な異常系の検出・再試行・復旧の責任が決まっている。</label></li>
+        <li><label><input
+        type="checkbox" />契約を検証する方法が具体的である。</label></li>
+        <li><label><input
+        type="checkbox" />最低限のE2E受入シナリオが定義されている。</label></li>
+        <li><label><input
+        type="checkbox" />不要な拡張機構・抽象化・過剰な互換性維持が含まれていない。</label></li>
+        <li><label><input type="checkbox" />（既存改修）As-Is / To-Be /
+        Deltaと、既存テスト・Fixtureを含む影響範囲に根拠がある。</label></li>
+        <li><label><input type="checkbox" />（既存改修）Behavioral
+        Contractの変更・維持範囲、ベースライン証拠、受入条件への対応が確認できる。</label></li>
+        <li><label><input
+        type="checkbox" />（必要時）信頼境界、認証・認可、データ保護に関する契約と検証方法が明確である。</label></li>
+        </ul>
+        <p>Contract
+        Gateは、あり得る例外をすべて列挙するためのものではない。<strong>RFCの成立に必要で、失敗時の影響が大きい境界を明確にするためのもの</strong>である。</p>
+        <h3 id="23-implementation-plan--小さくつくり早く結合する">2.3
+        Implementation Plan — 小さくつくり、早く結合する</h3>
+        <p>作業を「コンポーネント別の大量実装」だけで分割せず、可能な限り<strong>動作を検証できる縦断的な機能単位</strong>に分割する。</p>
+        <p>各作業には実装範囲、依存関係、契約テスト、結合確認、完了条件を定義する。</p>
+        <ul>
+        <li>依存先の契約が不明なまま大規模実装しない。</li>
+        <li>コンポーネントの実装と契約テストをセットで進める。</li>
+        <li>重要な接続点は、全コンポーネント完成前に実体を使って結合確認する。</li>
+        <li>最終統合テストを「初めて全体を動かす場」にしない。</li>
+        </ul>
+        <h4
+        id="day-0-verification-baseline--最初の変更前に検証経路を作る">Day
+        0 Verification Baseline — 最初の変更前に検証経路を作る</h4>
+        <p><strong>Day
+        0は暦上の初日ではなく、その変更に本格着手する時点</strong>を意味する。既存システムなら、現在あるCIとテスト資産を調べ、欠けている最小の検証経路を補う。</p>
+        <ul>
+        <li>最低限、ビルド・静的チェック・再現可能なスモークテスト等のうち、変更の失敗を検知できるものを選ぶ。</li>
+        <li>依存ライブラリ・秘密情報・設定・権限にリスクがある場合は、利用可能な既存ツールによるセキュリティ検査を検討する。</li>
+        <li>変更対象の契約テスト、主要な異常系、隣接コンポーネントの結合確認を実装順序に組み込む。</li>
+        <li>過去からある不具合や既知の脆弱性は新規導入分と分けて記録し、リスクに応じて対応する。既存不具合を隠すためにチェックを無効化しない。</li>
+        <li>CIに失敗した場合は理由・未実施項目を報告する。CI緑を無条件の安全宣言にしない。</li>
+        <li>デプロイ（CD）は別の権限・承認境界であり、初日から本番自動反映を要求しない。</li>
+        </ul>
+        <p>目的は<strong>CIを初日に完成させることではなく、初日から検証を育て始めること</strong>である。小変更に重いパイプラインを強制しない。</p>
+        <p>承認済みの検証経路・判定基準の変更は§11.2のGate
+        Integrityに従う。</p>
+        <h3 id="24-implementation--最小十分に実装する">2.4
+        Implementation — 最小十分に実装する</h3>
+        <ul>
+        <li>RFCと合意済みの契約に従う。</li>
+        <li>既存のコード、パターン、ライブラリを優先して活用する。</li>
+        <li>将来使うかもしれない機能・設定・拡張点を先行実装しない。</li>
+        <li>単一用途のための汎用フレームワークや互換性レイヤーを安易に作らない。</li>
+        <li>契約変更が必要なときは、関連コンポーネントとテストへの影響を確認して設計を更新する。</li>
+        <li>実装途中の発見事項がRFCの範囲外なら、原則としてFollow-upに切り出す。</li>
+        <li>変更箇所に加え、As-Isとの互換性・関連Fixture・CI結果を確認する。</li>
+        <li>セキュリティ境界の変更や不明な設計判断を黙って承認・リリースしない。</li>
+        </ul>
+        <p><strong>シンプルさを理由に、セキュリティ・データ保護・整合性・受入条件を省略してはならない。</strong></p>
+        <h2 id="3-test-strategy--テスト戦略">3. Test Strategy /
+        テスト戦略</h2>
+        <blockquote>
+        <p><strong>コンポーネント間の契約は厳密に。コンポーネント内部のFixtureは必要十分に。</strong></p>
+        </blockquote>
+        <table>
+        <thead>
+        <tr>
+        <th>レイヤー</th>
+        <th>主な目的</th>
+        <th>方針</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>Unit</td>
+        <td>局所的なロジックの正しさ</td>
+        <td>主要正常系、重要な境界・代表的異常系</td>
+        </tr>
+        <tr>
+        <td>Fixture / Mock</td>
+        <td>安定した再現と依存の制御</td>
+        <td>最小構成。内部実装に過剰依存しない</td>
+        </tr>
+        <tr>
+        <td>Contract</td>
+        <td>提供側と利用側の約束の成立</td>
+        <td>スキーマ、状態遷移、エラー、再試行等を重点確認</td>
+        </tr>
+        <tr>
+        <td>Integration</td>
+        <td>実コンポーネントの接続と協調動作</td>
+        <td>主要な接続点を早期に検証</td>
+        </tr>
+        <tr>
+        <td>E2E</td>
+        <td>RFCの受入条件の成立</td>
+        <td>重要シナリオを中心に絞る</td>
+        </tr>
+        </tbody>
+        </table>
+        <h3
+        id="統合検証前の入力契約確認">統合検証前の入力・契約確認</h3>
+        <p>重要な統合検証の前に、実行するコード、入力、Fixture、設定、環境、提供側と利用側の契約の組み合わせを確認する。対象範囲に応じて、再現に必要な版・識別子またはハッシュを記録する。</p>
+        <p>確認した組み合わせを一つの検査窓として扱う。途中で入力・Fixture・契約・設定などを変更した場合は、変更と再実行を記録し、変更前の初回結果を保持する。新しい条件による検査窓には、その開始理由と以前の検査窓への参照を付ける。</p>
+        <h3 id="fixture--mock-の原則">Fixture / Mock の原則</h3>
+        <ul>
+        <li>必要な状態だけを構築する<strong>小さなFixture</strong>を使う。</li>
+        <li>巨大な共通Fixtureや独自のFixtureフレームワークを安易に導入しない。</li>
+        <li>Mockは外部境界や制御困難な依存関係を中心に使用する。</li>
+        <li>内部の関数呼び出し回数や順序を、不必要に仕様として固定しない。</li>
+        <li>リファクタリングだけで大量のFixture修正が必要になるテストを避ける。</li>
+        <li>Mock上の成功を、実コンポーネント間の契約成立と取り違えない。</li>
+        <li>同じ振る舞いを複数層で無意味に重複検証しない。</li>
+        </ul>
+        <p>ただし、認証・権限・個人情報・データ損失・冪等性など重大なリスクに直結する領域では、必要な異常系と防御動作を十分に検証する。</p>
+        <p><strong>Brownfieldでの追加確認:</strong>
+        Fixtureを変更した場合、同じ契約を参照する他言語・他サービスのテスト、読取側と書込側、スキーマと生成物を横断確認する。Mockだけの合格と、実ランタイム／実データ／独立readerでの検証を区別する。</p>
+        <p><strong>検証記録:</strong>
+        開発全期間と最終形式の検査窓を分け、対象・入力・環境・集計単位・初回結果・修正後結果を記録する。第9節の共通項目を使い、同じ条件を再現できる根拠を残す。</p>
+        <h3
+        id="risk-adaptive-visual-evidence--リスクに応じた視覚的証拠">Risk-Adaptive
+        Visual Evidence — リスクに応じた視覚的証拠</h3>
+        <p>IPでは、契約の理解や実装結果の確認に視覚化が役立つかを変更の性質とリスクに応じて判断する。システム構成、コンポーネント、データフロー、シーケンス、状態遷移、UI設計、画面遷移のうち、責務や境界、状態、受入条件を確認できるものを必要に応じて選ぶ。既存図や同等に判断できるログ・テスト結果を参照できる。</p>
+        <p>設計図やモックアップは設計上の主張を示す。実行の検証証拠には、実行した条件、ビルドまたはコミット、該当する受入条件を対応付ける。配置・操作経路・表示状態に関わる変更では、主要画面と正常・異常状態の実スクリーンショット、必要時の変更前後の比較、複数状態をまとめたコンタクトシートを推奨する。画面・シナリオ、状態、環境・画面サイズ、対象版、受入条件、元画像への参照を付けて確認可能にする。</p>
+        <p>非UIの局所修正などは再現ログや自動テストで十分な場合がある。高リスクの変更では図や画像に加え、契約・データ・異常系を適切な実行検証で確かめる。計画した証拠が得られない場合は代替証拠、残る不確かさ、受入への影響を記録する。必須証拠やその変更は既存の受入・承認境界に従う。</p>
+        <p>画面や図を取得する前に、公開先と閲覧者に適したデータを使う。機密情報・個人情報・資格情報が含まれる画像はアクセスを制限し、必要ならマスク済みの派生版を使う。派生版には加工範囲と元証拠との関係を記録する。</p>
+        <h2 id="4-complexity-budget--複雑性の予算">4. Complexity Budget
+        / 複雑性の予算</h2>
+        <p>新たな抽象化、共通ライブラリ、拡張機構、設定項目、Fixture基盤を追加する前に問い直す。</p>
+        <ol type="1">
+        <li>それがなければRFCの受入条件、主要な契約、安全性を満たせないか。</li>
+        <li>既存の仕組みでより単純に実現できないか。</li>
+        <li>増える複雑性に対して、現在の具体的な便益があるか。</li>
+        <li>実装・テスト・運用の負担を不必要に増やさないか。</li>
+        </ol>
+        <p>答えが不明確なら追加しない。必要な抽象化そのものは禁止しないが、<strong>将来の可能性だけを根拠に採用しない。</strong></p>
+        <p>SaaS利用と自前実装の選択も同じ基準で考える。信頼境界・データ管理・保守・脆弱性対応・ロックイン・費用を比較し、「外部サービスだから危険」「自前だから安全」と短絡しない。</p>
+        <h2 id="5-bounded-iteration--不具合修正の収束性">5. Bounded
+        Iteration / 不具合修正の収束性</h2>
+        <p>統合テストで不具合が見つかった場合、修正前に再現条件と原因を確認し、次のいずれかに分類する。</p>
+        <ul>
+        <li>実装不備</li>
+        <li>コンポーネント間の契約不一致</li>
+        <li>設計不備</li>
+        <li>環境・設定・データ起因</li>
+        <li>新たな要求／RFCの範囲外</li>
+        </ul>
+        <p>修正は「仮説 → 最小修正 → 対象を絞った再テスト →
+        関連する回帰テスト」の順に行う。</p>
+        <p><strong>反復を見直す目安（初期値）</strong></p>
+        <ul>
+        <li>同一不具合を2回修正して改善しなければ、修正を続けず根本原因分析に切り替える。</li>
+        <li>同じ受入シナリオまたは関連する問題群の統合テストで、修正・再テストのサイクルが3回に達したら、状況と設計前提を再評価する。</li>
+        <li>契約不一致・設計矛盾が原因なら、場当たり的にコードを増やさず予備設計へ戻る。</li>
+        <li>同型の失敗が別コンポーネントや別Fixtureに再発した場合は、回数の目安に達する前でも局所修正から横断調査へ切り替え、<strong>As-Is・To-Be・Impact
+        Mapを再確認</strong>して共有原因を調査する。提供側・利用側、他言語・他サービス、共有Fixtureや設定を必要な範囲で追う。</li>
+        <li>横断調査時は、影響対象と除外根拠を記録し、必要な修正をまとめてから再実行する。</li>
+        <li>重大な未解決不具合がある場合は、Blockedとして根拠を残し、完了扱いにしない。</li>
+        <li>RFC外の改善はFollow-up
+        Issueへ切り出し、受入条件を際限なく拡張しない。</li>
+        </ul>
+        <p>これらは、適用対象に合わせて調整できる初期値である。調整した場合は設定値と理由を記録する。回数の目安は<strong>自律反復を停止して再判断するためのシグナル</strong>であり、その最適値は今後の適用で評価する。機械的に修正回数だけで打ち切らず、問題の重大性に応じて扱う。</p>
+        <p>Gate Readiness
+        Review（§11.2）で同じ指摘が繰り返される場合も、この節の再評価を適用する。追加修正で判断できる見込みと費用を見直し、契約矛盾は設計へ戻す。権限・判断・環境・代替できない証拠が必要なら、影響範囲と判断事項を残して停止する。</p>
+        <h2 id="6-tracking-issue--completion--進捗と完了">6. Tracking
+        Issue &amp; Completion / 進捗と完了</h2>
+        <p>PhaseのTracking
+        IssueでRFCから検証までを追い、次の状態を明示する。</p>
+        <ul>
+        <li><strong>Design Complete</strong> — Contract
+        Gateを通過した。</li>
+        <li><strong>Implementation Complete</strong> —
+        計画された実装を完了した。</li>
+        <li><strong>Verification Complete</strong> —
+        承認された版の受入条件と必須の検証を満たした。</li>
+        <li><strong>Blocked</strong> —
+        完了を妨げる問題と原因・次の判断が明確である。</li>
+        <li><strong>Follow-up</strong> —
+        RFC範囲外の改善を別Issueに記録した。</li>
+        </ul>
+        <p>完了時の報告には以下を必ず含める。</p>
+        <ol type="1">
+        <li>実装した範囲と主な変更点</li>
+        <li>RFCの受入条件ごとの達成状況</li>
+        <li>実施したUnit / Contract / Integration / E2Eテストと結果</li>
+        <li>実際に使用した実コンポーネント・Mock・実行環境の区別</li>
+        <li>未解決事項、既知の制約、残存リスク</li>
+        <li>Follow-up Issueへのリンク</li>
+        <li>適用した受入条件の版、条件の変更履歴と承認、延期項目</li>
+        <li>検査窓と証拠への参照（第9節の共通記録項目）</li>
+        </ol>
+        <p><strong>未実施のテストを成功と記載しない。</strong>
+        テストが実行できなかった場合は理由を示す。重大な未解決不具合があればTracking
+        Issueを完了にしない。</p>
+        <p>既存改修では、変更受入・旧機能の非退行・実環境への適用・製品公開の各Gateを分ける。部分的な受入を製品全体の公開許可として表現しない。機密の実環境情報や未修正の弱点を公開の証拠資料へ無断転記しない。</p>
+        <h2 id="7-decision-order--判断の優先順位">7. Decision Order /
+        判断の優先順位</h2>
+        <p>実装中に複数の選択肢がある場合、次の順に重視する。</p>
+        <ol type="1">
+        <li><strong>Correctness</strong> —
+        要求された振る舞いを正しく実現する。</li>
+        <li><strong>Contract Consistency</strong> —
+        コンポーネント間の約束を成立させる。</li>
+        <li><strong>Simplicity</strong> —
+        必要十分で理解しやすくする。</li>
+        <li><strong>Verifiability</strong> —
+        重要な振る舞いを検証可能にする。</li>
+        <li><strong>Maintainability</strong> —
+        現実的な変更を容易にする。</li>
+        <li><strong>Extensibility</strong> —
+        明確な要求がある範囲で拡張可能にする。</li>
+        </ol>
+        <p>セキュリティ・データ保護などの必須制約は上記の順位とは無関係に守る。</p>
+        <h2 id="8-security-integration--セキュリティの組み込み">8.
+        Security Integration / セキュリティの組み込み</h2>
+        <p>セキュリティは追加の第7原則ではない。Contract
+        First（信頼境界）・Risk-Based
+        Verification（優先検証）・Evidence-Based
+        Completion（残存リスク）を通じて扱う。</p>
+        <ol type="1">
+        <li>RFCに該当するセキュリティ要件・守る対象・非対象範囲を書く。</li>
+        <li>予備設計では、外部との入出力、認証・認可、データ所有権、秘密情報、依存ライブラリ、必要な監査・復旧を確認する。</li>
+        <li>CIには、変更内容に見合う最小のチェックから導入する。SCA・SAST・Secrets検出などの導入は利用可能な既存ツールを優先し、誤検知と例外対応の責任者を決める。</li>
+        <li>CI/CD自身も攻撃対象である。外部Action・トークン権限・PR由来コード・Secrets・本番環境へのアクセスを区別し、必要最小限の権限で構成する。</li>
+        <li>悪用が確認された深刻な脆弱性や進行中の侵害が疑われる場合、通常のDay
+        0
+        CI整備を待たず、緊急対応・封じ込め・関係者への連絡を優先する。</li>
+        <li>検査結果だけで「安全」と宣言せず、残る脅威・未検証領域・対応責任と判断根拠を記録する。</li>
+        </ol>
+        <p>権限を実効的に変えるRuntime、HarnessやCI/CDの変更にも、§11.2のGate
+        Integrityを適用する。</p>
+        <p>RDADはセキュリティの作業を独自仕様で全て再発明するものではない。組織の規程、専門家レビュー、NIST
+        SSDF等の既存実践と共存させる。</p>
+        <h2 id="9-evaluation--運用の評価">9. Evaluation /
+        運用の評価</h2>
+        <p>モデルや開発フローを評価するときは、推論の深さやテスト件数の多さではなく、以下を観察する。</p>
+        <ul>
+        <li>RFCの受入条件の達成率</li>
+        <li>統合テストで発見された設計・契約起因の不具合数</li>
+        <li>修正／再テストのサイクル数</li>
+        <li>要求外実装・過剰なFixture／抽象化の発生数</li>
+        <li>エージェント実行時間、人間の関与時間、経過時間、トークン消費量</li>
+        <li>初回成功数／その検査窓で初回実行した対象数（集計単位と検査窓を明示）</li>
+        <li>修正再実行回数と、局所修正から横断調査へ切り替えた契機</li>
+        <li>As-Is / To-Be /
+        影響分析によって検出された既存契約・Fixtureの不一致</li>
+        <li>セキュリティチェックの追加範囲、重大な未解決リスク、誤検知・例外判断</li>
+        </ul>
+        <h3 id="共通の検証記録">共通の検証記録</h3>
+        <p>Tracking
+        Issueや既存のテストレポートに、次の最小項目をまとめる。小変更では短い記録と既存成果物への参照でよい。</p>
+        <table>
+        <thead>
+        <tr>
+        <th>項目</th>
+        <th>記録する内容</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>対象と受入条件</td>
+        <td>変更範囲、受入条件の版、検査窓、全期間／最終形式の区分</td>
+        </tr>
+        <tr>
+        <td>再現条件</td>
+        <td>コード、入力、Fixture、設定、環境を特定できる情報</td>
+        </tr>
+        <tr>
+        <td>単位と分母</td>
+        <td>ケース・バッチ・起動・CI実行等の単位、予定数、初回実行数</td>
+        </tr>
+        <tr>
+        <td>結果と反復</td>
+        <td>初回結果、修正回数、再実行回数、最終結果、横断調査の契機</td>
+        </tr>
+        <tr>
+        <td>残課題と証拠</td>
+        <td>未実施・スキップ・失敗項目、残存リスク、証拠と後続Issueへの参照</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>初回成功率を算出する場合、分母はその検査窓で初回実行した対象数、分子はその初回実行で成功した対象数とする。未実施・スキップは件数と理由を別に示す。再実行結果は別欄へ記録し、ケース、バッチ、起動、CI実行は単位ごとに集計する。全期間の記録では、条件の更新前を含む検査窓の履歴を残す。</p>
+        <h3 id="作業量の記録">作業量の記録</h3>
+        <ul>
+        <li><strong>エージェント実行時間</strong>は、利用したメーターやログの定義とともに記録する。並列実行の合算値か経過値かも示す。</li>
+        <li><strong>人間の関与時間</strong>は、要求整理、レビュー、判断、調査、受入等の実作業時間を記録する。複数人なら人ごとの時間と合計を扱う。</li>
+        <li><strong>経過時間</strong>は、開始・終了時刻と、待機や中断を含む範囲を示す。</li>
+        <li><strong>トークン量</strong>は、計測元、対象、集計期間、取得できる内訳を記録する。</li>
+        </ul>
+        <p>取得できない値は未計測とし、測定方法が異なる過去の参考値と区別する。測定のために増えた作業負担も確認し、小変更では必要な項目を簡潔に記録する。</p>
+        <p>比較する場合は、タスク規模・モデル・推論強度・テスト環境などの違いも記録する。累積トークンとアカウント利用枠の消費率は別指標として扱う。途中の失敗履歴を最終検査結果に上書きせず、<strong>期間・対象・分母</strong>を固定して記録する。</p>
+        <h3
+        id="v04の改善仮説を評価する場合">v0.4の改善仮説を評価する場合</h3>
+        <p>開始前に比較単位（Goal／Phase／検査窓）と対象作業、リスク、実装環境、適用版、記録負担を定義する。品質を同じ受入条件で比較し、人間レビューの実作業時間、初回提示で判断できた件数、追加説明や指示の回数、合意済みの振る舞いの退行、修正・再検証、総作業量と経過時間を観測する。再読込は回数と理由、証拠の再利用は参照で足りた件数と再取得の理由、並行作業は競合解消・統合検証の時間や回数を、取得できる範囲で記録する。</p>
+        <p>トークン量は実測・推定・未計測を区別する。推定には対象と方法を添え、実測集計や利用枠消費率とは別に扱う。既存の検査記録を再利用し、評価のための採取コストも残す。結果は比較条件が揃う範囲で解釈する。規約の追加や単独の成功事例から因果効果を結論づけない。</p>
+        <h2 id="10-versioning--評価と導入">10. Versioning /
+        評価と導入</h2>
+        <h3 id="過去版と適用記録">過去版と適用記録</h3>
+        <ul>
+        <li>v0.1による7段階の既存改修は、各段階の変更受入まで完了した記録として保存する。優先順位7は承認された変更後の受入範囲に限定し、実機受入・正式リリース等の後続工程を追跡する。</li>
+        <li>当時の適用バージョン、モデル、推論設定、測定方法、途中の失敗履歴を保持し、v0.2の評価結果へ読み替えない。</li>
+        <li>v0.2は、v0.1の観察結果と規約のレビューに基づき、2026-11-07に運用規約を確定した。</li>
+        <li>MLPAのPhase
+        1はv0.2の適用事例として扱う。v0.3固有の効果は、v0.3を適用する試行で評価する。</li>
+        <li>Brownfield Contract Discovery、Cross-Boundary
+        Recovery、Verification Provenanceはv0.2で具体化した。Day 0
+        Verification BaselineとSecurity Boundary
+        Checkはv0.2で採用した。</li>
+        </ul>
+        <h3 id="適用と評価">適用と評価</h3>
+        <ul>
+        <li>適用する試行では、対象・受入条件・測定方法を開始時に定め、品質・手戻り・人間の関与時間・エージェント実行量・プロセス負担を観察する。</li>
+        <li>モデル差、タスク難易度、既存テスト量、期間、CI整備状況を記録し、AI活用による生産性の体感とRDAD固有の寄与を区別して評価する。</li>
+        <li>v0.3で導入した自律進行、Goal・WP・Gateの分離、Phaseの追跡と引き継ぎ、リポジトリの状態管理を継承する。v0.4では振る舞いの保護、判断に必要な証拠、統合後にも追跡できる記録を具体化する。適用範囲と版は§11.6に従って明示する。</li>
+        <li>運用規約の確定と効果の評価は別の記録とする。指示回数、人間の関与時間、初回検証結果、修正サイクル、証拠記録の負担は実践で観測する。</li>
+        <li>比較による改善率を提示する場合は、比較条件と測定定義を明示する。</li>
+        </ul>
+        <h3 id="references--関連する既存実践">References /
+        関連する既存実践</h3>
+        <ul>
+        <li><a href="https://csrc.nist.gov/pubs/sp/800/218/final">NIST
+        SP 800-218 (SSDF)</a> —
+        ソフトウェア開発ライフサイクル全体に安全な開発実践を組み込むための枠組み。</li>
+        <li><a href="https://owaspsamm.org/">OWASP SAMM</a> —
+        設計・実装・検証・運用を含むソフトウェアセキュリティ成熟度モデル。</li>
+        <li><a
+        href="https://docs.github.com/en/actions/reference/security/secure-use">GitHub
+        Actions Secure Use</a> —
+        CI/CDの最小権限・信頼境界等の実装上の注意。</li>
+        </ul>
+        <h2
+        id="11-autonomous-workflow--lifecycle--自律進行とライフサイクル">11.
+        Autonomous Workflow &amp; Lifecycle /
+        自律進行とライフサイクル</h2>
+        <p>この節は§1〜10の原則と検証規約に、作業を進める権限と記録方法を加える。以下の「必須」はv0.4を選択した作業に適用する。「標準」の例外は各項の条件に従う。「任意」は費用とリスクで選ぶ。</p>
+        <h3 id="111-autonomous-workflow-policy--goalwpgate">11.1
+        Autonomous Workflow Policy / Goal・WP・Gate</h3>
+        <table>
+        <thead>
+        <tr>
+        <th>単位</th>
+        <th>意味と完了条件</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>Goal</td>
+        <td>受入可能な成果と完了条件を持つエージェントの実行単位。RFC→PD→IPをまとめた設計成果、同じStageの複数WPをまとめた実装成果などを扱える。</td>
+        </tr>
+        <tr>
+        <td>Work Package（WP）</td>
+        <td>Goalの中で作業・検証を追う単位。独立Goalにしても、まとめても、WPごとの証拠を残す。</td>
+        </tr>
+        <tr>
+        <td>Gate</td>
+        <td>次工程へ進む、手前へ戻る、停止する、承認を待つ、のいずれかを決める判断点。対象版・根拠・判断権限を持つ。</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>標準では、成果が受入可能な粒度でGoalを置き、同じGoalの複数WPは権限内で順次進める。先行WPの必須検証が通過し、依存条件と次のWPの実行権限を満たす場合は自動で進む。後続WPのFailやBlockedは先行WPの初回結果を上書きしない。成果の独立受入、リスクや責任の変化、実行環境や権限の変更、実行時間やコンテキストの限界、重大な人間判断がある場合は分割を推奨する。単一のHuman
+        Gateは同一Goal内で待ってもよい。分割時は基準点・未達条件・残りの権限を次へ渡す。Goalの完了は、そのGoalに含まれないPhaseの最終受入を成立させない。</p>
+        <p>着手時に§11.2のExecution Policyを確認する。計画Goalでは、RFC
+        Draftを作成・点検し、同じGoal内でPDとIPを整合させ、各Gateの結果と判断事項を提示する。承認前でも、後続文書には参照するRFC・契約の版、未承認の前提、未決事項と影響を明記して暫定案を作れる。暫定案を点検済みにしても、RFCをAcceptedにしたり、Contract
+        Gateを正式通過させたり、実装に着手したりする権限は発生しない。前提が更新された場合は、影響する後続文書とGateを再点検する。</p>
+        <p>Contract Gateは§2.2の条件を維持する。<strong>Plan
+        Gate</strong>では、承認済みの受入条件と契約に対し、WP順序・依存・Day
+        0の検証経路・段階的検証・最終検証・必要権限が対応するかを点検する。計画の妥当性と実装開始の認可は別に記録する。重要契約・信頼境界の判断が残る場合は、関連する確定や実行を保留する。小規模修正では§2.1に従い、Issue内の短い検証計画で代用できる。</p>
+        <p>影響範囲に応じて、Behavioral
+        Contractの変更・維持に対応する検証、視覚的証拠の要否、統合後の検証をIPまたは短い検証計画から辿れるようにする。</p>
+        <p>複数WPをまとめる場合も、WP
+        ID、対象契約と受入条件の版、検査窓と再現条件、初回結果、修正と再実行結果、最終結果と証拠、未実施項目と残存リスクを§9に沿って記録する。共有回帰は各WPから同じ検査窓を参照し、一つの実行結果を重複集計しない。</p>
+        <p>Goal全体のエージェント実行時間・人間の関与時間・経過時間・トークン量は、§9の定義に沿って記録する。WP別の時間とトークン量は計測元が対応し、過剰な負担なく取得できる場合に記録する。取得できない値は未計測とし、共用メーターや並列実行の値を根拠なく各WPへ配分しない。スナップショットを使う場合は開始・終了の累積値と定義を残し、同じ系列・範囲・単位で連続するときだけ差分を求める。</p>
+        <p>Goalを分ける場合は、現時点の基準点、完了項目と証拠、未達・未決、再開条件、次に許可された作業を、既存記録への参照を添えて短く渡す。元の許可が次Goalにも適用されるかを確認する。</p>
+        <h3 id="112-human-gate--execution-policy--承認と権限">11.2 Human
+        Gate &amp; Execution Policy / 承認と権限</h3>
+        <p>着手時にGoal、範囲、基準契約、実行権限、Gate、停止条件、証拠、Gitの扱い、完了条件を既存のIssueや依頼に記録する。短い参照で足りる。権限は操作、対象、環境、許可条件、判断者、必要に応じ期限と回数で限定する。アクセスできることや以前のPhaseの許可は、今回の承認根拠にならない。</p>
+        <table>
+        <thead>
+        <tr>
+        <th>操作・判断</th>
+        <th>権限の扱い</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>調査、文書の暫定作成、合意範囲内のローカル点検</td>
+        <td>通常の自律実行。個別のデータアクセスや環境制約に従う。</td>
+        </tr>
+        <tr>
+        <td>Contract Gate・Plan Gateの点検と検証Gateの自動通過</td>
+        <td>点検は自律実行できる。自動通過は承認済みの契約・受入条件に基づく客観的かつ再現可能な検証に限り、必須証拠とExecution
+        Policy上の権限が揃う場合に許可する。点検結果と正式承認の状態を別に記録する。</td>
+        </tr>
+        <tr>
+        <td>RFCのAccepted化、実装開始、重要契約・受入条件・信頼境界の変更、正式な最終受入</td>
+        <td>オーナーまたは明示された判断者の権限が必要。版・対象・条件が特定された事前承認／委譲を適用できる。判定条件や証拠が不足する場合はHuman
+        Gateへ戻す。受入条件変更は§2.1にも従う。</td>
+        </tr>
+        <tr>
+        <td>通常のcommit・push、外部サービス操作、公開・デプロイ</td>
+        <td>操作ごとにPolicyで認可を確認する。push先の公開範囲、自動デプロイなどの副作用も権限の対象。Phase受入やcommitの許可から公開権限を推定しない。</td>
+        </tr>
+        <tr>
+        <td>変更破棄・履歴上書き等</td>
+        <td>§11.5に従い、対象操作への明示許可が必要。</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>エージェントによる自動通過基準や委譲権限の自己拡張を禁止する。判断基準が曖昧、または必須証拠が不足する場合は自動通過せず、Human
+        Gateへ戻す。判断が必要な場合は、対象版、判断事項、選択肢、影響、根拠をまとめて提示する。承認待ちの間は依存しない調査・暫定作成を継続できる。権限不足、契約不一致、重大なリスク、必須証拠の不足があれば、影響範囲の実行または通過を停止する。</p>
+        <p>各Gateの記録は、対象版、判定（Pass / Fail / Blocked /
+        承認待ち）、根拠、判断者または自動判定の許可参照、日時、次の条件を最小項目とする。Failは実行して基準未達、Blockedは権限・環境・未決契約等で進行不能。Fail後は原因・影響を点検し、§5に従って必要な修正と再検証を行う。Blocked／承認待ちの再開は、障害の解消または権限・判断の記録を確認し、変わった基準点と証拠の有効性を見直してから行う。過去の判定は残す。</p>
+        <h4
+        id="gate-readiness-review--既存human-gateへのレビュー準備">Gate
+        Readiness Review — 既存Human Gateへのレビュー準備</h4>
+        <p>Human
+        Gateへ判断を依頼する前に、エージェントは該当する到達条件、上位契約・版との整合、Behavioral
+        Contract、未解決事項と矛盾、必要な検証と主張の対応、信頼境界、判断資料の十分性を点検する。依頼には、判断事項、選択肢と推奨の根拠、承認後に可能となる工程と影響を含める。既存のGate記録に追記し、対象・変更・条件ごとの証拠・残課題・判断を参照できるReview
+        Packageとして提示する。小規模な判断は一つの短い記録でよい。</p>
+        <p>準備結果はGateの正式判定から分ける。準備が整えば依頼し、未達があれば不足、影響、必要な次の操作や判断を示す。点検成功はセルフレビューの結果である。独立検証が要件にある場合は実行者、独立性、対象版、結果を別に記録し、セルフレビューで代用してはならない。Human
+        Gateの承認や自動通過条件は従来どおりとする。Gateを増設する必要はない。</p>
+        <p>承認済み条件を満たせない場合は影響する通過・実行を保留する。未決契約、証拠不足、権限不足そのものについて人間の判断が必要な場合は、未達を表示した状態で相談できる。承認対象の版や証拠が変われば、§11.5に従って影響する点検を見直す。自己修正で判断を先送りし続けず、§5の停止・再評価を適用する。</p>
+        <h4
+        id="gate-integrity-and-self-modification-constraints--承認と検証の完全性">Gate
+        Integrity and Self-Modification Constraints —
+        承認と検証の完全性</h4>
+        <p>承認済みで正式な判断に使う契約・受入条件、Gate
+        Policy（判定基準、自動通過条件、承認者、Execution
+        Policyを含む）、Security
+        Boundary（信頼境界、アクセス権・実行権限）、Verification
+        Baseline（必須の検証経路、検証器・入力・設定・合否基準）、承認履歴、検証証拠を保護する。エージェントは、該当する承認なしにこれらを変更・緩和・無効化・回避してはならない。正式な判定に実際に使われるものを対象とし、コードや設定、担当を経由する間接的な変更、一時的な例外にも適用する。確認できる承認がなければ未承認として扱う。初回・失敗・未実施・再実行の区別を履歴から辿れるようにする。</p>
+        <p>この規定は、対象製品に加え、RDAD自身、ARUN等のエージェント実行基盤、Harness、CI/CD、検証器、承認機構および証拠管理の開発に適用する。適用の判断は、既存の契約・権限・検証・判断の効力への影響による。承認済みの条件を維持する実装と通常の検証は、既存のExecution
+        Policy内で進められる。</p>
+        <p>エージェントは変更を提案できる。許可された範囲で、現行の運用設定・正式な判定・承認記録・証拠に影響が及ばない隔離環境に候補を作成し、検証できる。候補の版、試験条件、結果を現行の検査窓から区別し、変更前後の根拠を結び付ける。隔離の強さは、共有資源、外部操作、秘密情報、正式な状態に波及するリスクに応じて選ぶ。リスクが高い場合は、候補を変更する権限と、正式な判定や証拠を確定する権限の分離を推奨する。</p>
+        <p>正式な採用・適用は、対象版、適用範囲、条件を明示して、オーナーまたはその判断を明示的に委任された者が既存の権限境界（本節および§2.1）で承認する。対象と条件が特定された事前承認・委譲は、その範囲で適用できる。エージェントが自ら発行・拡張した許可、候補作成・検証の許可、セルフレビュー、候補が更新した基準や検証器による判定だけでは、候補自身の採用・適用を承認できない。採用判断の検証は現行の承認済み基準、または権限を持つ判断者が対象と条件を明示して承認した別の検証経路に基づく。独立検証が必要なときは、判定と証拠が候補の作成者や候補自身の制御だけで確定しないようにし、独立性の根拠を記録する。</p>
+        <p>これらに影響する候補を正式に適用する前に、影響する契約・Gate・承認・検査窓を特定し、§11.5に従って有効性を再評価する。適用後に想定外の差分や無承認の変更が判明した場合も、依存工程を保留して同じ再評価を行う。版、判断基準、検証器・入力・環境、証拠の出所または完全性の差分を確認し、維持できる範囲と再承認・再検証が必要な範囲、その根拠を記録する。過去の判定と原証拠は承認済みの保存・アクセス規程に従って保全し、訂正・失効・代替の判断は元の記録に結び付けて追記する（§9、§11.4）。疑義がある証拠は根拠として扱わず、疑義と影響を記録する。必要な承認・有効な証拠が揃うまで依存工程を保留し、現行経路が使えない場合は既存Human
+        Gateに根拠と代替案を示す。影響しない作業は既存の権限で継続できる。</p>
+        <p>該当する差分、承認、再評価、停止・再開条件は既存のGate、検査窓、Review
+        Packageに記録する。この規定のために独立したGateや必須工程を増設する必要はない。</p>
+        <h3 id="113-phase-tracking-policy--追跡単位">11.3 Phase Tracking
+        Policy / 追跡単位</h3>
+        <p>Projectは長期テーマ、Phaseは固有のRFC・受入条件・最終受入の単位、WPはPhase内の作業単位。標準はPhaseごとに一つのTracking
+        Issue。WP別Issueは規模・リスク・担当分離に応じて任意とし、Phase側のWP索引に結び付ける。前後のPhaseとProjectは親子関係または相互リンクで追跡できるようにする。新しいPhaseが独立したRFCまたは受入条件を持つ場合は原則として新Issueを作る。独立したRFC・受入条件・最終受入を持たない小変更で、責任・成果・証拠を既存Issueで追跡でき、次Phaseへの引き継ぎや独立管理が不要な場合は集約できる。集約する場合も対象Phaseと受入範囲を明示する。</p>
+        <p>共有Issueから移行するときは、既存記録を保持し、新しいPhase
+        Issueに対象RFC・受入条件の版、移行時点とGit基準点、過去の根拠、残るWPと判断者を記す。許可された範囲で旧Issueに案内を追記し、以後の新規記録先を明記する。過去の証拠を複製・再判定する必要はない。Issueを編集できない場合は、新Issueまたはローカル記録から旧記録を参照し、片方向の状態を報告する。</p>
+        <h3 id="114-phase-closeout--kickoff-gate--完了と次の開始">11.4
+        Phase Closeout &amp; Kickoff Gate / 完了と次の開始</h3>
+        <ul>
+        <li><strong>Closeout（Phaseを完了する場合は必須）</strong> —
+        受入条件の版と各結果、最終判断者と承認履歴、受入済み契約・成果物の版、証拠と再現入口、Git基準点と同期状態、未実施範囲・残存リスク・引き継ぎ事項と責任者。最終承認が残る場合は暫定記録にする。</li>
+        <li><strong>Kickoff（新Phaseへ着手する場合は必須）</strong> —
+        新Goalと受入条件、前Phaseの契約・資産とCloseout、変える点と維持する境界、追加検証範囲、Tracking
+        Issue、リポジトリ開始状態、新Phaseの権限と最初のGate。前Phaseが未受入でも、依存しない暫定調査は可能。未受入成果に依存する着手は、依存条件と判断者の許可を記録するまで保留する。</li>
+        </ul>
+        <p>既存RFC・Issue・受入報告で確認できる項目は参照で済ませる。新しい大型文書や追加会議を義務化しない。</p>
+        <h4 id="phase-hygiene--証拠の保全と作業環境の整理">Phase Hygiene
+        — 証拠の保全と作業環境の整理</h4>
+        <p>Phase
+        Closeoutの一部として、暫定実装、未使用コード、デバッグコード・不要なログ、一時ファイル、検証スクリプト、依存・設定、古い文書、テスト環境、ブランチ・worktree、クラウドリソースのうち当該Phaseで生じたものや影響するものを確認する。使用者・依存・保全すべき証拠を確認し、保持・アクセス制限付きの保管・権限内の整理・後続対応を選ぶ。</p>
+        <p>初回・失敗・再実行の記録、判断・承認履歴、再現に必要なスクリプト・入力や版参照、監査に必要な証拠を一時物と区別して保全する。保存期限・データ分類・アクセス権に従い、同じ情報は必要な保全先から参照する。作業環境を廃止する際は、依存する証拠を先に利用可能な場所へ移し、再現入口を確認する。取得制限や保存期限で利用できなくなる証拠は、その理由、代替根拠、判断への影響を記す。</p>
+        <p>共有環境の削除、変更の破棄、不可逆な操作は既存の承認境界に従う。整理がコード・設定・依存関係など検証の前提を変えた場合は、影響範囲を再検証し、受入対象と証拠を対応付ける。残存事項・技術的負債・Follow-up・次Phaseへの引き継ぎと責任者をCloseoutへ記録する。受入条件を満たす限り、権限外や影響のない整理は後続へ移せる。</p>
+        <h3 id="115-repository-lifecycle-policy--gitの基準点と同期">11.5
+        Repository Lifecycle Policy / Gitの基準点と同期</h3>
+        <p>開始時にリポジトリ、ブランチ（またはdetached
+        HEAD）、HEAD、作業ツリー、対象remoteとref、分かる範囲の同期状態を確認する。ローカルのremote追跡refは取得時点の情報として扱う。remote照合が必要で権限がある場合は読み取りで確認する。既存の変更を保持し、混在が検証やcommitに影響する場合は分離するか、判断を仰ぐ。資格情報は記録に含めない。</p>
+        <table>
+        <thead>
+        <tr>
+        <th>状態</th>
+        <th>証拠</th>
+        </tr>
+        </thead>
+        <tbody>
+        <tr>
+        <td>未commitの作業ツリー</td>
+        <td>基点HEADと、検証対象の差分／ファイルのハッシュ。未追跡の検証入力・Fixture・設定も対象に含める。</td>
+        </tr>
+        <tr>
+        <td>ローカルcommit済み</td>
+        <td>検証と対応するcommit
+        SHA。検証後にcommitした場合は、検証対象とcommit内容の一致を確認する。</td>
+        </tr>
+        <tr>
+        <td>push済み</td>
+        <td>許可されたremote・ref、送信したSHA、push結果と時刻。</td>
+        </tr>
+        <tr>
+        <td>remote ref照合済み</td>
+        <td>remote側から取得したrefの実SHAと確認時刻。意図したSHAと比較し、照合時点の一致を記録する。</td>
+        </tr>
+        <tr>
+        <td>統合済み（該当時）</td>
+        <td>統合先ref、実際の統合結果のSHA、取り込んだ差分との対応。統合後の検証は別の結果として関連付ける。</td>
+        </tr>
+        </tbody>
+        </table>
+        <p>変更が入れば、影響する検証を特定し、必要な再実行を行う。GitのSHAだけで外部入力や環境の同一性を主張しない。証拠がローカルのみなら、その所在・保全方法・アクセス制約を記す。remote
+        refの一致だけでは公開やデプロイの完了を示せない。必要なら成果物・配信先も別に検証する。</p>
+        <p>通常のcommit・pushは、許可された操作・ブランチ・範囲で自律実行できる。全Goalにpushは要求しない。ローカル成果が完了条件を満たす場合はその状態で完了できる。引き継ぎ・CI・公開などremoteの状態が成果に含まれる場合は、対象refの照合までを完了条件に含める。権限・接続・競合で同期できない場合は、保存済みの状態と失敗した操作・対象・次の判断を記録し、同期に依存するGateを保留する。競合で履歴や他者の変更を破棄しない。</p>
+        <p>force
+        push、reset等による変更破棄、共有履歴の書き換え、他者ブランチの上書き、リポジトリや重要履歴の削除には、対象ref・範囲・影響を示して操作への明示許可を得る。実行権限の付与と復旧可能性は別に確認する。</p>
+        <h4
+        id="git-integration--evidence-preservation--並行変更と統合の証拠">Git
+        Integration &amp; Evidence Preservation —
+        並行変更と統合の証拠</h4>
+        <p>並行WPや複数の担当者が同じリポジトリを変更する場合は、Phase/WPの基点、対象と責任者、書込み範囲、共有する契約、統合先と順序を明示する。範囲が重なる場合は責任分担または順序を決める。差分と検証が対応する粒度でコミットすることを推奨する。独立したブランチやworktreeは分離の手段とし、PhaseやWPごとの固定ブランチモデル、ホスティングサービスは任意とする。</p>
+        <p>統合を成果に含む場合は、対象差分と証拠を確認できる形でレビューを行い、既存の権限で統合する。PRまたは同等のローカルレビューを使える。競合を解消した場合はその判断と影響範囲を記録し、該当する契約・回帰を再確認する。WP単独の結果は保持した上で、統合後の実際のスナップショットに対する検証結果を別に残す。統合先の依存・結合・互換性への影響に応じて検証する。SHAが変わる統合では、元コミット・差分と統合先SHAの対応を追跡できるようにする。</p>
+        <p>各証拠には、該当するコミットSHAまたは未commit時点の基点と差分、外部入力・環境、受入条件と検査窓、再現入口を関連付ける。既存のテスト定義や手順を参照し、必要に応じて実行方法と期待結果、再取得できない入力や環境の制約を残す。承認済み契約・成果物・コミット・検証証拠が変更された場合は、承認の対象版と権限の範囲を照合し、影響する承認と検証の有効性を再評価する。版またはSHAに固定された承認や実質的に変わった契約・成果物は、従来の承認を自動で引き継がない。再利用する証拠には同一性と関連する実行条件の根拠を残す。必要な再承認・再検証が済むまで依存する工程を保留する。</p>
+        <p>実行前に書込み先のrefと作業ツリーを確認する。リモートを更新する場合は対象refと期待する基点を読み取りで照合し、対象が進んだり食い違ったりした場合は最新状態と影響を確認してから進める。push結果は送信の証拠、remote
+        ref照合は確認時点の同期証拠として扱う。統合済みやデプロイ済みの主張は該当する証拠で個別に裏付ける。ブランチやworktreeの整理は、未保存の変更、依存と参照、復旧可能性を確認して§11.4および本節の権限に従う。</p>
+        <h3 id="116-互換性と導入">11.6 互換性と導入</h3>
+        <ul>
+        <li><strong>必須</strong> —
+        v0.4として開始した作業の権限・停止条件、該当するGateと証拠、Phase完了／開始時の引き継ぎ、Gitを扱う場合の基準点。6原則と既存の契約・Day
+        0・検証要件を維持し、本版で具体化した規定を該当範囲に適用する。</li>
+        <li><strong>標準・推奨</strong> —
+        RFC→PD→IPの単一計画Goal、成果境界に沿うGoalの粒度、Phase単位のTracking
+        Issue。独立Goalはリスクや環境に応じて選べる。既存Issueへの集約は§11.3の条件に従う。</li>
+        <li><strong>任意</strong> —
+        WP別Issue、専用のCloseout文書、WP別メーターの採取方法、必要条件に含まれないremote同期。</li>
+        <li><strong>途中導入</strong> —
+        切替時点と適用範囲を記録し、新規の判断と検証から適用する。旧版のIssue・Git履歴・承認・初回結果を書き換えない。実践結果の比較では、適用版、タスクと環境、指示回数・承認回数・人間作業時間・待ち時間・記録負担・品質を分け、比較可能な観測だけを比較する。</li>
+        </ul>
+        <p>v0.3で進行中のProject、Phase、Goalには自動で遡及適用しない。採用時は責任者が版・対象・開始点を明示する。途中切替では受入条件、権限、既存証拠への影響を点検し、変更に必要な判断を既存Gateで記録する。過去の契約・証拠は作成時の版で参照する。</p>
+        <hr />
+        <h2 id="agent-reminder--最終確認">Agent Reminder / 最終確認</h2>
+        <p><strong>Think at boundaries. Build simply. Verify by risk.
+        Finish predictably.</strong></p>
+        <ul>
+        <li>RFCが求める範囲を確定し、勝手に拡張しない。</li>
+        <li>コンポーネント間の契約と主要異常系を実装前に確かめる。</li>
+        <li>既存改修ではAs-Isを根拠から発見し、To-Beとの差分と影響範囲を検証する。</li>
+        <li>信頼境界とDay 0の最小検証経路を必要に応じて整備する。</li>
+        <li>過剰な抽象化、Fixture、Mock、テスト基盤を作らない。</li>
+        <li>早期の契約・結合テストで手戻りを防ぐ。</li>
+        <li>同じ不具合への無制限な再試行を避け、反復失敗では関連コンポーネント・Fixtureを横断調査する。</li>
+        <li>受入条件を変更するときは、理由・変更前後・判断者・未完了範囲・検証への影響を記録する。</li>
+        <li>承認された受入範囲を検証できたら完了し、残る改善は別Issueへ移す。</li>
+        <li>全期間と最終検査、初回と再実行、エージェント実行量と人間の関与時間を区別して残す。</li>
+        <li>変更する振る舞いと維持する振る舞いを分けて検証する。既存Human
+        Gateに必要な判断資料を揃え、統合とPhase整理の後も受入根拠を辿れるようにする。</li>
+        <li>承認済みの判断基準・権限・検証証拠を守る。影響する変更は候補と正式適用を分け、承認と証拠の有効性を再評価する。</li>
+        </ul>
+        <p><strong>完成とは、追加できる機能やテストがなくなることではない。定義された要求が、検証可能な形で満たされることである。</strong></p>
+      </article>
+    </div>
+  </main>
+</body>
+</html>

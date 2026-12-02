@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import { ApiError, read } from './rdadApi'
+import { ApiError, read, shortCommit } from './rdadApi'
 import type { T } from './rdadApi'
 import { evidenceRecoveryStep, executionLink, recoveryReason, signedEvidenceUnavailable } from './recoveryState'
 import type { PlanRevision, RecoveryRequest } from './recoveryState'
@@ -11,39 +11,38 @@ function Status({ plan, owner, login, t }: { plan: PlanRevision; owner: string; 
   const deadline = Date.parse(plan.expires || '')
   const [now] = useDeadlineClock(deadline)
   const expired = Number.isFinite(deadline) && now >= deadline
-  let blockedStep = mine ? t('Check the reason and the conditions for this plan.', '停止理由と、この計画の再開条件を確認してください。')
-    : t(owner + ' checks the conditions for this plan.', owner + ' がこの実行計画の再開条件を確認します。')
+  let blockedStep = mine ? t('Check the stop reason and restart conditions.', '停止理由と再開条件を確認してください。')
+    : t(owner + ' checks the restart conditions.', owner + ' が再開条件を確認します。')
   if (plan.reason === signedEvidenceUnavailable) {
     blockedStep = evidenceRecoveryStep(owner, login, t)
   } else if (plan.reason === 'No authorized registered Native environment matches this draft') {
-    blockedStep = t('The operator must register the Native environment authorized for this project, work package and draft. Then recheck the conditions.',
-      '運用担当者が、この案件・WP・下書きに許可する Native 環境を登録する必要があります。登録後に条件を再確認してください。')
+    blockedStep = t('The operator registers the Native environment approved for this project, WP and draft. Recheck after registration.',
+      '運用担当者が対応する Native 環境を登録します。登録後に再確認してください。')
   } else if (plan.reason === 'The authorized Native worker is unavailable') {
-    blockedStep = t('The operator checks the registered Native worker and its executable. Recheck the conditions when it is available.',
-      '運用担当者が登録済み Native ワーカーの稼働と実行ファイルを確認します。復旧後に条件を再確認してください。')
+    blockedStep = t('The operator checks the Native worker and its executable. Recheck after recovery.',
+      '運用担当者が Native ワーカーの稼働と実行ファイルを確認します。復旧後に再確認してください。')
   } else if (plan.reason === 'The execution grant is unavailable or expired') {
-    blockedStep = t('Ask the project owner to check the execution grant and its deadline.', '案件オーナーが実行権限と期限を確認する段階です。')
+    blockedStep = t(owner + ' checks the execution grant and expiry.', owner + ' が実行権限と期限を確認します。')
   } else if (plan.reason === 'The revised candidate verification evidence is unavailable') {
-    blockedStep = t('The verification operator checks that the evidence matches this execution and its candidate. Recheck the conditions once the evidence is available.',
-      '検証担当者が、この実行と候補に対応する検証記録を確認します。証拠がそろったら「条件を再確認」で表示を更新してください。')
+    blockedStep = t('The verifier checks the evidence for this run and candidate. Recheck when it is available.',
+      '検証担当者がこの実行と候補の検証記録を確認します。記録がそろったら再確認してください。')
   } else if (plan.reason === 'The reservation exceeds the remaining project budget') {
-    blockedStep = t(owner + ' checks the required reservation against the project’s remaining budget.', owner + ' が必要な予約額と案件の残予算を照合します。')
+    blockedStep = t(owner + ' checks the reservation against the remaining budget.', owner + ' が必要な予約額と残予算を照合します。')
   }
   const labels = {
     blocked: plan.reason === signedEvidenceUnavailable ? t('Acceptance on hold', '受入判断は停止中') : t('Revised plan stopped', '改訂計画は停止中'),
-    ready: expired ? t('Execution approval expired', '実行承認期限切れ') : t('Execution approval needed', '改訂計画の実行承認待ち'),
-    approved: t('Execution approved', '実行を承認済み'),
-    dispatched: t('Work sent to the execution worker', '実行担当に依頼済み'),
-    resumed: t('Work resumed · verification received', '作業を再開し、検証結果が届きました'),
+    ready: expired ? t('Execution approval expired', '実行承認の期限切れ') : t('Awaiting restart approval', '再開の承認待ち'),
+    approved: t('Restart approved', '再開を承認済み'),
+    dispatched: t('Work assigned to ' + (plan.worker || 'ARUN'), (plan.worker || 'ARUN') + ' に実行を依頼済み'),
+    resumed: t('Verification received after restart', '再開後の検証結果が届きました'),
   }
   const next = {
     blocked: blockedStep,
-    ready: expired ? t('The project owner must check the execution grant and its deadline.', '案件オーナーが現在の実行権限と期限を確認する段階です。') : mine && plan.canApprove ? t('You can approve resuming this work under the revised plan.', 'あなたがこの計画で作業を再開するか判断してください。')
-      : t(owner + ' reviews the plan and authorizes execution.', owner + ' が計画を確認して実行を承認します。'),
-    approved: t('ARUN will ask the execution worker to resume the work under this plan.', 'ARUN がこの計画での作業再開を実行担当に依頼します。'),
-    dispatched: t((plan.worker || 'ARUN') + ' has been assigned the work. Wait for its candidate and verification.',
-      '実行担当（' + (plan.worker || 'ARUN') + '）が結果を返すのを待っています。'),
-    resumed: t('Check the returned candidate and its verification for this work.', '元の作業が返した候補と、その検証結果を確認できます。'),
+    ready: expired ? t(owner + ' checks the execution grant and expiry.', owner + ' が実行権限と期限を確認します。') : mine && plan.canApprove ? t('After approval, ARUN requests execution.', '承認後、ARUN が実行を依頼します。')
+      : t(owner + ' decides whether to resume.', owner + ' が再開を判断します。'),
+    approved: t('ARUN will request execution.', 'ARUN が実行を依頼します。'),
+    dispatched: t('Awaiting the candidate and independent verification.', '候補と独立検証の結果を待っています。'),
+    resumed: t('Review the candidate and verification.', '候補と検証結果を確認してください。'),
   }
   return <div className="grid min-w-0 gap-1 text-sm">
     <strong role="status" data-testid="execution-plan-status" data-status={plan.status}>{labels[plan.status]}</strong>
@@ -117,60 +116,62 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
 
   return <section ref={panel} tabIndex={-1} data-testid="execution-plan" className="grid min-w-0 gap-4 rounded-os border border-amber-os/50 bg-panel p-4">
     <header className="grid gap-1">
-      <p className="break-words text-sm text-soft">{name} · {plan.wp}</p>
-      <h1 className="text-xl font-semibold">{plan.status === 'resumed' ? t('Execution result and acceptance', '実行結果と受入判断') : t('Revised plan for resuming work', '作業を再開するための改訂計画')}</h1>
+      <p className="rdad-meta text-sm text-soft"><span>{name}</span><span>{plan.wp}</span></p>
+      <h1 className="text-xl font-semibold">{plan.status === 'resumed' ? t('Execution result and acceptance', '実行結果と受入判断') : t('Revised execution plan', '再開時の実行計画')}</h1>
     </header>
     {plan.status === 'resumed' ? children : <Status plan={plan} owner={owner} login={login} t={t} />}
     <div className="grid min-w-0 gap-3 border-l-2 border-cyan-os/60 pl-3">
-      <p className="line-clamp-2 [overflow-wrap:anywhere] font-semibold">{plan.fromEngine} → {plan.toEngine || unknown}
-        {!!plan.files?.length && <span className="ml-2 break-all text-sm font-normal text-soft">{plan.files[0]}{plan.files.length > 1 && t(' and ' + (plan.files.length - 1) + ' more', ' ほか' + (plan.files.length - 1) + '件')}</span>}
-      </p>
+      <dl className="rdad-facts grid-cols-2 gap-x-4 text-sm">
+        <Field label={t('Previous engine', '変更前の実行環境')}>{plan.fromEngine}</Field>
+        <Field label={t('Revised engine', '変更後の実行環境')}>{plan.toEngine || unknown}</Field>
+      </dl>
+      {!!plan.files?.length && <p className="break-all text-sm text-soft"><code>{plan.files[0]}</code>{plan.files.length > 1 && t(' and ' + (plan.files.length - 1) + ' more', ' ほか' + (plan.files.length - 1) + '件')}</p>}
       {draft && <dl data-testid="plan-draft-status" data-status="draft" className="grid min-w-0 gap-2 text-sm sm:grid-cols-2 sm:gap-5">
         <div className="min-w-0"><dt className="text-xs text-soft">{t('Proposed change', '変更内容')}</dt>
           <dd data-testid="plan-draft-after" className="mt-1 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{draft.after}</dd></div>
         <div className="min-w-0"><dt className="text-xs text-soft">{t('Reason for the change', '変更理由')}</dt>
           <dd data-testid="plan-draft-rationale" className="mt-1 line-clamp-3 whitespace-pre-wrap [overflow-wrap:anywhere]">{draft.rationale}</dd></div>
       </dl>}
-      <p className="break-words text-xs text-soft">{t('Required reservation', '必要な予約')} · {plan.reserve} / {t('Remaining', '残予算')} {plan.remaining}
-        {plan.expires && <> · {t('Due', '期限')} <time dateTime={plan.expires}>{new Date(plan.expires).toLocaleString()}</time></>}</p>
+      <dl className="rdad-facts grid-cols-2 gap-x-4 text-sm sm:grid-cols-3">
+        <Field label={t('Required reservation', '必要な予約額')}>{plan.reserve}</Field>
+        <Field label={t('Remaining', '残予算')}>{plan.remaining}</Field>
+        {plan.expires && <Field label={t('Due', '期限')}><time dateTime={plan.expires}>{new Date(plan.expires).toLocaleString()}</time></Field>}
+      </dl>
     </div>
-    {canSubmit && <div className="grid justify-items-start gap-2"><p className="text-sm">{t('If you approve, ARUN will ask the execution worker to resume this work using the plan shown here.',
-      '承認すると、ARUN がこの計画での作業再開を実行担当に依頼します。')}</p>
-      <button type="button" data-testid="execution-plan-approve" className={button} onClick={() => void approve()} disabled={busy}>
-        {t('Approve resuming with this plan', 'この計画で再開を承認')}</button></div>}
+    {canSubmit && <button type="button" data-testid="execution-plan-approve" className={button + ' justify-self-start'} onClick={() => void approve()} disabled={busy}>
+      {t('Approve resuming with this plan', 'この計画で再開を承認')}</button>}
     <details className="grid min-w-0 gap-3 rounded-os border border-line p-3">
-      <summary data-testid="execution-plan-details" className="cursor-pointer text-sm font-semibold">{t('Execution conditions and plan versions', '実行条件・予算・計画の版を確認')}</summary>
+      <summary data-testid="execution-plan-details" className="cursor-pointer text-sm font-semibold">{t('Execution plan details', '実行計画の詳細')}</summary>
     <dl className="grid min-w-0 gap-3 rounded-os bg-void p-3 sm:grid-cols-2">
-      <Field label={t('Repository scope', '対象リポジトリ')}>{t('Repository registered for project ', 'この案件に登録されたリポジトリ · ')}{projectId}</Field>
-      <Field label={t('Project owner', '案件オーナー')}>{owner}</Field>
+      <Field label={t('Repository scope', '対象リポジトリ')}>{t('Registered for project ' + projectId, 'プロジェクト ' + projectId + ' の登録先')}</Field>
+      <Field label={t('Project owner', 'プロジェクトオーナー')}>{owner}</Field>
       <Field label={t('Previous engine', '変更前の実行環境')}>{plan.fromEngine}</Field>
       <Field label={t('Revised engine', '変更後の実行環境')}>{plan.toEngine || unknown}</Field>
-      <Field label={t('Registered environment', '案件に登録された環境')}>{plan.environmentId || unknown}</Field>
+      <Field label={t('Registered environment', '登録環境')}>{plan.environmentId || unknown}</Field>
       <Field label={t('Assigned worker', '実行担当ワーカー')}>{plan.worker || unknown}</Field>
       <Field label={t('Approved files', '変更対象ファイル')}>{plan.files?.join('\n')}</Field>
-      <Field label={t('Contract / target OS', '検証契約 / 対象 OS')}>{plan.contract?.version} · {plan.contract?.target_os}</Field>
-      <Field label={t('Required reservation / remaining at review / total', '必要な予約額 / 計画確認時の残予算 / 総予算')}>{plan.reserve} / {plan.remaining} / {plan.budget}</Field>
+      <Field label={t('Verification contract', '検証契約')}>{plan.contract?.version}</Field>
+      <Field label={t('Target OS', '対象 OS')}>{plan.contract?.target_os}</Field>
+      <Field label={t('Total budget', '総予算')}>{plan.budget}</Field>
       <Field label={t('Deadline', '実行期限')}>{plan.expires && <time dateTime={plan.expires}>{new Date(plan.expires).toLocaleString()}</time>}</Field>
       <div className="sm:col-span-2"><dt className="text-xs text-soft">{t('Verification conditions', '検証条件')}</dt>
         <dd className="mt-1 grid gap-2 text-sm">{plan.contract?.conditions?.map(c => <div key={c.id} className="[overflow-wrap:anywhere]">
-          {c.id} · {c.path}<div className="text-xs text-soft">SHA-256 · <code>{c.sha256}</code></div></div>)}</dd></div>
-      <Field label={t('Previous plan SHA-256', '変更前の計画 SHA-256')}>{plan.oldPlanSHA256}</Field>
-      <Field label={t('Revised plan SHA-256', '変更後の計画 SHA-256')}>{plan.newPlanSHA256 || unknown}</Field>
+          <p className="font-medium">{c.id}</p>
+          <code>{c.path}</code></div>)}</dd></div>
+      {plan.stopId && <Field label={t('Stop ID', '対象の停止 ID')}>{plan.stopId}</Field>}
     </dl>
-      {plan.revisionDigest && <dl className="grid min-w-0 gap-2 sm:grid-cols-2">
-        <Field label={t('Displayed revision digest', '表示した改訂版の digest')}>{plan.revisionDigest}</Field>
-        <Field label={t('Draft digest', '下書きの digest')}>{plan.draftDigest}</Field>
-        <Field label={t('Worker binary SHA-256', 'ワーカーのバイナリ SHA-256')}>{plan.binarySHA256}</Field>
-        <Field label={t('Stop ID', '対象の停止 ID')}>{plan.stopId}</Field>
-      </dl>}
     </details>
-    {plan.approvedBy && <p className="text-sm">{t('Execution approved by', '実行承認者')} · {plan.approvedBy}
-      {plan.approvedAt && <> · <time dateTime={plan.approvedAt}>{new Date(plan.approvedAt).toLocaleString()}</time></>}</p>}
-    {plan.executionId && <dl className="grid min-w-0 gap-2 text-sm">
-      <Field label={t('Execution ID', '実行 ID')} testId="execution-plan-id">{plan.executionId}</Field>
-      {plan.candidateSHA && <Field label={t('Returned candidate', '元の WP が返した候補 SHA')} testId="execution-plan-candidate">{plan.candidateSHA}</Field>}
-      {plan.manifestSHA256 && <Field label={t('Verification manifest SHA-256', '検証 manifest SHA-256')} testId="execution-plan-manifest">{plan.manifestSHA256}</Field>}
+    {plan.approvedBy && <dl className="rdad-facts grid-cols-2 gap-x-4 text-sm">
+      <Field label={t('Execution approved by', '実行承認者')}>{plan.approvedBy}</Field>
+      {plan.approvedAt && <Field label={t('Approved at', '承認日時')}><time dateTime={plan.approvedAt}>{new Date(plan.approvedAt).toLocaleString()}</time></Field>}
     </dl>}
+    {plan.executionId && <details className="min-w-0 rounded-os border border-line p-3">
+      <summary data-testid="execution-plan-identifiers" className="cursor-pointer text-sm font-semibold">{t('Execution record', '実行記録')}</summary>
+      <dl className="mt-3 grid min-w-0 gap-2 text-sm">
+        <Field label={t('Execution ID', '実行 ID')} testId="execution-plan-id">{plan.executionId}</Field>
+        {plan.candidateSHA && <Field label={t('Candidate commit', '候補コミット')} testId="execution-plan-candidate">{shortCommit(plan.candidateSHA)}</Field>}
+      </dl>
+    </details>}
     {(plan.status === 'blocked' || (plan.status === 'ready' && now >= expires)) && <button type="button"
       className="justify-self-start rounded-os border border-line px-3 py-2 text-sm" onClick={() => onRefresh('')}>
       {t('Recheck plan conditions', '条件を再確認')}</button>}
@@ -180,7 +181,8 @@ export default function ExecutionPlan({ projectId, name, plan, owner, login, rev
       <summary data-testid="execution-plan-history" className="cursor-pointer text-sm font-semibold">{t('Read the signed draft and decision history', '改訂案の原文と方針の承認履歴')}</summary>
       <dl className="mt-3 grid gap-3 sm:grid-cols-2">
         <Field label={t('Original stop reason', '当時の停止理由')}>{source.reason && recoveryReason(source.reason, t)}</Field>
-        <Field label={t('Policy approved by', '変更方針の承認者')}>{source.review.actor} · {new Date(source.review.at).toLocaleString()}</Field>
+        <Field label={t('Policy approved by', '変更方針の承認者')}>{source.review.actor}</Field>
+        <Field label={t('Policy approved at', '変更方針の承認日時')}><time dateTime={source.review.at}>{new Date(source.review.at).toLocaleString()}</time></Field>
         <Field label={t('Original proposal', '承認した変更方針')}>{source.proposalDetail || source.detail}</Field>
         <Field label={t('Draft author', '改訂案を作成した担当')}>{source.preparation?.agent || source.agent}</Field>
         <Field label={t('Original plan', '変更前の計画')} testId="plan-draft-before">{draft.before}</Field>

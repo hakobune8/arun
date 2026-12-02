@@ -25,6 +25,20 @@ var (
 	sha256Text    = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
+// TryCatalogWriter holds the serving process's writer lease for a protected
+// project registry. Keep the lock file in place across shutdown and restart.
+func TryCatalogWriter(registry string) (*os.File, error) {
+	path := filepath.Join(registry, "catalog.lock")
+	info, err := os.Lstat(path)
+	if err == nil && !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: catalog.lock must be a regular file in the registry", ErrInvalid)
+	}
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	return lockWriter(path)
+}
+
 func fingerprint(value any) (string, error) {
 	b, err := json.Marshal(value)
 	if err != nil {
@@ -47,6 +61,9 @@ func (p *Plan) MatchesDigest(digest string) bool {
 	hash, err := planHash(p)
 	return err == nil && hash == digest
 }
+
+// Validate checks whether this plan has the inputs needed to open a controller.
+func (p *Plan) Validate() error { return validatePlan(p) }
 
 func validatePlan(p *Plan) error {
 	if !identifier.MatchString(p.Goal) || !identifier.MatchString(p.Phase) ||

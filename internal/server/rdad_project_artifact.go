@@ -4,7 +4,11 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
+	"image"
+	"image/jpeg"
+	"image/png"
 	"net/http"
 	"path/filepath"
 	"slices"
@@ -64,8 +68,23 @@ func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Contro
 		rdadFailure(w, 409, "verification evidence unavailable")
 		return
 	}
+	imageType := reviewImageType(data)
+	if q.Get("view") == "image" {
+		if imageType == "" {
+			rdadFailure(w, http.StatusUnsupportedMediaType, "image preview unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", imageType)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox")
+		w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+		_, _ = w.Write(data)
+		return
+	}
 	result := map[string]string{"digest": digest}
 	switch {
+	case imageType != "":
+		result["format"] = "image"
 	case len(data) > 64*1024:
 		result["format"] = "large"
 	case !utf8.Valid(data) || strings.ContainsFunc(string(data), func(r rune) bool {
@@ -76,4 +95,25 @@ func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Contro
 		result["format"], result["text"] = "text", string(data)
 	}
 	_ = json.NewEncoder(w).Encode(result)
+}
+
+// Identify previewable raster images from their bytes. Bound the decoded
+// dimensions independently of the verifier's limit on stored bytes.
+func reviewImageType(data []byte) string {
+	mediaType := http.DetectContentType(data)
+	var config image.Config
+	var err error
+	switch mediaType {
+	case "image/png":
+		config, err = png.DecodeConfig(bytes.NewReader(data))
+	case "image/jpeg":
+		config, err = jpeg.DecodeConfig(bytes.NewReader(data))
+	default:
+		return ""
+	}
+	const maxPixels = 32 * 1024 * 1024
+	if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > maxPixels/config.Height {
+		return ""
+	}
+	return mediaType
 }

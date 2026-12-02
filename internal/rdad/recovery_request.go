@@ -131,6 +131,16 @@ func (st *State) recoveryEvent(req *RecoveryRequest, actor, action, detail strin
 	e.TargetSHA256 = req.Digest()
 }
 
+func (c *Controller) recoveryAgentIdentity() (name, key string) {
+	if c.RecoveryAgent != nil {
+		name, key = c.RecoveryAgent.Identity()
+		if identifier.MatchString(name) && sha256Text.MatchString(key) {
+			return name, key
+		}
+	}
+	return "", ""
+}
+
 // RequestRecovery commits the request before any contact with a worker.
 func (c *Controller) RequestRecovery(ctx context.Context, actor, wpID, stopID string, sessionExpiry time.Time) (*RecoveryRequest, error) {
 	if c.ProjectID == "" || actor == "" || !time.Now().Before(sessionExpiry) {
@@ -168,18 +178,21 @@ func (c *Controller) RequestRecovery(ctx context.Context, actor, wpID, stopID st
 	if r := w.RecoveryRequest; r != nil && r.StopID == stopID {
 		return r, nil
 	}
+	// Old stops can still be replayed above. The proposal inbox already wakes
+	// normal work and must not acquire a new recovery hold.
+	if w.State == "awaiting_proposal" {
+		return nil, ErrConflict
+	}
+	agent, agentKey := c.recoveryAgentIdentity()
+	if agent == "" {
+		return nil, ErrConflict
+	}
 	req := &RecoveryRequest{RecoveryJob: RecoveryJob{ID: recoveryID(stopID), ProjectID: st.ProjectID, PlanSHA256: st.PlanSHA256, Phase: st.Phase, WP: wpID, StopID: stopID, Reason: w.Reason, Actor: actor, RequestedAt: now}, Status: "accepted"}
 	if req.Reason == "" {
 		req.Reason = w.State
 	}
 	req.ExecutionID, req.CandidateSHA, req.ManifestSHA256 = recoverySubject(w)
-	if c.RecoveryAgent != nil {
-		req.Agent, req.AgentKey = c.RecoveryAgent.Identity()
-	}
-	if !identifier.MatchString(req.Agent) || !sha256Text.MatchString(req.AgentKey) {
-		req.Agent, req.AgentKey = "", ""
-		req.Status, req.Detail = "undelivered", "No recovery agent is registered for this project"
-	}
+	req.Agent, req.AgentKey = agent, agentKey
 	if previous := w.RecoveryRequest; previous != nil {
 		st.stalePreparation(previous)
 		if previous.Pending() {
@@ -492,7 +505,7 @@ func (c *Controller) recoveryReadiness(ctx context.Context, st *State, w *Work, 
 		if a := latest(w); a != nil {
 			base = a.CandidateSHA
 		}
-		if _, err := c.proposed(spec, ri, base); err != nil {
+		if _, err := c.proposed(st, spec, ri, base); err != nil {
 			return "An approved-path Builder proposal is required"
 		}
 	}

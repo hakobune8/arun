@@ -362,6 +362,9 @@ func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor st
 	requests := map[string]*GateRequest{}
 	events := []Event{}
 	forecasts := []GateForecast{}
+	grantActive := !p.Revoked && now.Before(p.Expires)
+	owner := strings.EqualFold(actor, p.Owner)
+	agent, agentKey := c.recoveryAgentIdentity()
 	for i := range p.Packages {
 		wp := &p.Packages[i]
 		if !p.actorAllowed(actor, wp.ID, "view", now) {
@@ -370,7 +373,25 @@ func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor st
 		work := *st.Work[wp.ID]
 		work.PlanRevision = c.projectRevision(ctx, st, &work, p, actor, now)
 		work.StopID = recoveryStopID(st, &work, wp, p, now)
-		work.CanRequestRecovery = work.StopID != "" && strings.EqualFold(actor, p.Owner) && !p.Revoked && now.Before(p.Expires)
+		recovery := work.RecoveryRequest
+		currentRecovery := recovery != nil && work.StopID != "" && recovery.StopID == work.StopID
+		if work.State == "awaiting_proposal" && (!currentRecovery || !recovery.Pending() && recovery.Status != "proposal") {
+			work.StopID = ""
+			if !grantActive {
+				work.State, work.BlockedKind, work.Reason = "blocked", "preflight", revisionAuthorityEnded
+			} else {
+				work.Reason = ""
+			}
+		}
+		if work.StopID != "" && grantActive {
+			if currentRecovery && recovery.Status != "undelivered" {
+				work.CanRequestRecovery = owner
+			} else {
+				available := agent != "" && (!currentRecovery || recovery.Agent == "" ||
+					(recovery.Agent == agent && recovery.AgentKey == agentKey))
+				work.CanRequestRecovery, work.RecoverySetupRequired = owner && available, !available
+			}
+		}
 		work.Publications = publicationView(work.Publications, p.Owner)
 		if work.State == "blocked" {
 			work.Recovery = &RecoveryAssignment{Owner: p.Owner, TargetOS: currentContract(wp, &work).TargetOS}
@@ -378,6 +399,7 @@ func (c *Controller) projected(ctx context.Context, st *State, p *Plan, actor st
 		held := c.signedGateHeld(ctx, wp, &work, st.Requests[work.RequestID], p, now)
 		if held {
 			work.State, work.BlockedKind, work.Reason = "blocked", SignedEvidenceHold, signedEvidenceUnavailable
+			work.CanRequestRecovery, work.RecoverySetupRequired = false, false
 			if work.PlanRevision != nil && work.PlanRevision.ApprovedAt != nil {
 				work.PlanRevision.Status, work.PlanRevision.Reason = "blocked", signedEvidenceUnavailable
 			}

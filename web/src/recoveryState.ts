@@ -68,6 +68,7 @@ export type RecoveryFields = {
   planRevision?: PlanRevision
   stopId?: string
   canRequestRecovery?: boolean
+  recoverySetupRequired?: boolean
   recoveryRequest?: RecoveryRequest
   recoveryHistory?: RecoveryRequest[]
 }
@@ -103,10 +104,14 @@ export const signedEvidenceUnavailable = 'signed verification evidence unavailab
 export function evidenceRecoveryStep(owner: string, login: string, t: T) {
   if (owner && owner.toLowerCase() === login.toLowerCase()) {
     return t('Restore the verification record and artifact from the protected backup, then refresh this project.',
-      '保護されたバックアップから検証記録と成果物を復元し、案件を更新してください。')
+      '保護されたバックアップから検証記録と成果物を復元し、プロジェクトを再読み込みしてください。')
   }
   return t('Waiting for the project owner' + (owner ? ' (' + owner + ')' : '') + ' to restore the verification record.',
-    '案件オーナー' + (owner ? '（' + owner + '）' : '') + 'による検証記録の復元を待っています。')
+    'プロジェクトオーナー' + (owner ? '（' + owner + '）' : '') + 'による検証記録の復元を待っています。')
+}
+
+export function pendingWorker(reason?: string) {
+  return reason && /^waiting for (.+) worker result$/.exec(reason)?.[1]
 }
 
 export function recoveryReason(reason: string, t: T) {
@@ -114,7 +119,9 @@ export function recoveryReason(reason: string, t: T) {
     case signedEvidenceUnavailable:
       return t('The artifact could not be matched to its signed verification record.', '成果物と署名付きの検証記録を照合できません。')
     case 'No authorized registered Native environment matches this draft':
-      return t(reason, 'この案件・WP・下書きに許可された登録済み Native 環境を特定できません。')
+      return t(reason, 'この下書きの実行に使える登録済み Native 環境を特定できません。')
+    case 'registered worker registration unavailable':
+      return t('The execution environment registration could not be read.', '実行環境の登録情報を読み取れません。')
     case 'The authorized Native worker is unavailable':
       return t(reason, '許可された Native ワーカーを利用できません。')
     case 'The original pre-execution stop is no longer current':
@@ -122,7 +129,7 @@ export function recoveryReason(reason: string, t: T) {
     case 'The execution grant is unavailable or expired':
       return t(reason, '実行権限が失効しているか、必要な操作が許可されていません。')
     case 'The reservation exceeds the remaining project budget':
-      return t(reason, '必要な予約額が案件の残予算を超えています。')
+      return t(reason, '必要な予約額がプロジェクトの残予算を超えています。')
     case 'The revised candidate verification evidence is unavailable':
       return t(reason, '改訂計画で元の WP が返した候補について、検証の証拠を照合できません。')
     case 'A dependency, worker, or publication still holds this work':
@@ -151,7 +158,7 @@ export function recoveryReason(reason: string, t: T) {
     case 'An approved-path Builder proposal is required':
       return t(reason, '許可された変更範囲で、実装担当からの提案が必要です。')
     case 'No recovery agent is registered for this project':
-      return t(reason, 'この案件には復旧エージェントが登録されていません。')
+      return t(reason, 'このプロジェクトには復旧エージェントが登録されていません。')
     case 'The registered recovery agent is unavailable':
       return t(reason, '登録済みの復旧エージェントに接続できません。')
     case 'Waiting for the original execution result':
@@ -169,6 +176,11 @@ export function recoveryReason(reason: string, t: T) {
     case 'Decision target is no longer current':
       return t(reason, '判断対象が変更されています。')
     default: {
+      const worker = pendingWorker(reason)
+      if (worker) {
+        const name = worker === 'codex' ? 'Codex' : worker === 'native' ? 'Native' : worker
+        return t('ARUN is waiting for the ' + name + ' result.', 'ARUN が ' + name + ' の実行結果を待っています。')
+      }
       const engine = /^execution adapter unavailable: (.+)$/.exec(reason)?.[1]
       return engine ? t(reason, '計画が指定する実行環境「' + engine + '」を利用できません。') : reason
     }
