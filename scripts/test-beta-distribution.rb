@@ -30,9 +30,11 @@ check(job.fetch('env') == {'APPROVED_COMMIT' => '${{ inputs.commit }}', 'RELEASE
                             'AMD64_SHA256' => '${{ inputs.amd64_sha256 }}', 'ARM64_SHA256' => '${{ inputs.arm64_sha256 }}'}, 'workflow inputs to publisher')
 
 workflows.reject { |name, _| name == 'release.yml' }.each do |name, spec|
-  spec.fetch('jobs').each_value do |j|
+  spec.fetch('jobs').each do |job_name, j|
     perms = j.fetch('permissions') { spec.fetch('permissions') }
-    check(perms.is_a?(Hash) && !perms.value?('write'), "publishing token in #{name}")
+    allowed_writes = name == 'ci.yml' && job_name == 'codeql' ? {'security-events' => 'write'} : {}
+    check(perms.is_a?(Hash) && perms.select { |_, level| level == 'write' } == allowed_writes,
+          "unexpected write permission in #{name} (#{job_name})")
     check(!j.fetch('steps').to_s.match?(/goreleaser-action|chart-releaser-action|build-push-action|gh release create|gh-pages|beta-distribution\.py publish/), "unexpected publishing step in #{name}")
   end
 end
