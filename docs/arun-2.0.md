@@ -1,26 +1,8 @@
-# ARUN 2.0 の仕様と Pilot 受入範囲
+# ARUN 2.0 の開発履歴と Pilot の受入記録
 
-ARUN 2.0 は、作業契約、実行権限、予算、独立検証、人の判断をサーバーで管理する。ARUN Native と Codex はその契約に基づいて作業する。2026年11月29日に RFC-458-r1 §15 の Pilot を受け入れた。対象は単一リポジトリでの開発と検証で、製品リリースや本番配備には別の判断が必要になる。
+ARUN 2.0 の利用・運用手順は、[製品 README](../README.md) と [2.0 ドキュメント一覧](README.md) から辿れます。以下は 2026年11月29日にオーナーが受け入れた RFC-458-r1 §15 の Pilot の記録です。Pilot は単一リポジトリで Native と Codex を比較しました。
 
-Beta を新しく使う方は、Linux 用パッケージの導入、案件の登録、最初の Phase の開始までを導入手順で確認できます。[Linux/Web 導入手順](arun-2.0-install.md)・[1.x 提供終了の告知案](arun-1.x-end-of-support.md)
-
-## RFC #458 と実装 PR #459
-
-[Issue #458](https://github.com/hakobune8/arun/issues/458) は、ARUN 2.0 の設計と段階別の受入条件を定めた RFC-458-r1 の記録。RFC の採択後、MVP と Pilot はそれぞれの契約と判断を経て進んだ。[Draft PR #459](https://github.com/hakobune8/arun/pull/459) は、そのうち MVP・Pilot までの実装、仕様への入口、回帰試験を `main` 向けにレビューする場である。Pilot の受入基点は下表の commit に固定し、PR 上での互換性修正はその後の変更として追跡する。Production Readiness とリリースには後続の判断が必要になる。
-
-## どの文書を参照するか
-
-| 知りたいこと | 対象と文書 |
-|---|---|
-| 2.0 全体の設計、v1.x から移行する際の扱い、各段階の受入条件 | [採択済み RFC-458-r1](arun-2.0-rfc.md)（[Issue #458](https://github.com/hakobune8/arun/issues/458)） |
-| MVP で承認した単一 Phase の責任分界と実装計画 | [予備設計 PD-01 r2](arun-2.0-preliminary-design.md)・[実装計画 IP-01 r2](arun-2.0-implementation-plan.md) |
-| Beta の統合候補と配布対象を確認する | [Linux/Web Beta の統合・配布条件](arun-2.0-beta-release.md) |
-| 2.0 の障害で案件の登録・判断・証拠を復元する | [Linux/Web でのバックアップ、復元と稼働確認](arun-2.0-recovery.md) |
-| 開発版での Phase の起動、Web での判断・差戻し、停止・再開 | [2.0 のローカル操作](arun-2.0-local.md) |
-| レビュー用の環境構築と、ローカルで再実行できるテスト | [2.0 の検証手順](arun-2.0-validation.md) |
-| v1.x の Run／Orchestrate、CLI、既存のデプロイ手順 | [1.x の運用・機能ガイド](../README.md#documentation)・[v1.6.0 のリリース記録](release-v1.6.0.md) |
-
-2.0 の RDAD 画面は構成済みの Phase について、WP ごとの担当・実行世代・予算・検証結果・判断対象を表示する。Beta の案件一覧からは案件ごとの証拠と判断履歴を開ける。1.x の Run／Orchestrate は旧版の運用資料に記載している。[ローカル操作](arun-2.0-local.md)・[1.x の Orchestrator](orchestrator.md)
+[親 RFC #458](https://github.com/hakobune8/arun/issues/458) は、全体設計と段階別受入条件の正本です。Pilot の実装レビュー [#459](https://github.com/hakobune8/arun/pull/459) は [#461](https://github.com/hakobune8/arun/pull/461) へ引き継ぎました。Linux/Web Beta の受入は [#460](https://github.com/hakobune8/arun/issues/460)、Final の受入と運用は [#463](https://github.com/hakobune8/arun/issues/463) に記録します。
 
 ## MVP から Pilot へ
 

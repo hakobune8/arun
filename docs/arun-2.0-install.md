@@ -1,5 +1,7 @@
 # ARUN 2.0 Beta を Linux に導入する
 
+このページは Beta の Linux アーカイブ用です。Final は [Helm の導入手順](arun-2.0-helm.md) に従います。
+
 この手順で、2つのローカル Git リポジトリを別々の案件として登録し、案件ごとに最初の Phase を開始できます。使うものは Linux 用の配布候補、Web ブラウザ、GitHub OAuth App、空の 2.0 保存先です。1.x を利用中の方は、CLI・API・定期実行・履歴の扱いをご確認ください。[1.x 提供終了の告知案](arun-1.x-end-of-support.md)
 
 ## 配布候補を展開する

@@ -1,5 +1,7 @@
 # Configuration
 
+This guide covers ARUN 1.x. See the [ARUN 2.0 configuration guide](../charts/arun-2.0/README.md) for the control plane.
+
 ## LiteLLM
 
 ARUN uses LiteLLM as the LLM gateway. You can start LiteLLM with your preferred providers:

@@ -1,5 +1,7 @@
 # Deployment
 
+This guide covers the ARUN 1.x chart. See the [ARUN 2.0 Helm guide](arun-2.0-helm.md) for the 2.0 control plane.
+
 ARUN can be deployed in Kubernetes using the official Helm chart.
 This deploys the ARUN Web UI server with persistent storage for
 run artifacts.
