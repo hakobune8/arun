@@ -5,7 +5,7 @@
 | 環境 | 接続と設定 |
 | --- | --- |
 | 検証 | Rancher Desktop の `rancher-desktop` context。Final の専用 namespace は `arun-final-validation`。 |
-| 運用 | 運用担当者が `/Users/ssl222/Downloads/kubeconfig/local.yaml` で接続先を指定。context、クラスタ識別子、namespace、権限を作業前に照合。 |
+| 運用 | 運用担当者が承認済みの kubeconfig で接続先を指定。context、クラスタ識別子、namespace、権限を作業前に照合。 |
 | モデル | 両環境とも運用者が指定する `stapis-k3s` の LiteLLM HTTPS エンドポイント。専用資格・許可モデル・価格表・上限を環境ごとに用意。[事前確認](arun-2.0-model-preflight.md) |
 
 環境ごとに専用 PVC、HTTPS origin、OAuth App、対象 repo の Issue 権限を持つ GitHub App を準備します。 RFC の自動準備には、対象 repo の [モデル予算と接続設定](arun-2.0-rfc-model.md) も用意します。環境別 values、カタログ、Secret のキー名、PVC の準備は [chart の手順](../charts/arun-2.0/README.md) に従います。リリース用の配布先と信頼済み署名者の指紋は、環境運用者が承認記録から確認します。
@@ -25,7 +25,15 @@ helm --kube-context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" install "$ARUN_RELEASE"
 kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pods -o wide
 ```
 
-対象 Pod の実イメージと割当ノードを記録します。HTTPS の `/api/health`、公開 origin のログイン、一覧での既存 Issue と新規起票の両経路を試します。読取先のリモート書込が0件、起票先の Issue が1件であることを確認します。ログイン、Issue の登録、Web 判断と、再起動後に保持された記録を照合します。起票とモデル呼出は作業の許可範囲に従います。
+対象 Pod の実イメージ、割当ノード、アプリの版を読み戻します。
+
+```sh
+kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pod "$ARUN_POD" \
+  -o jsonpath='{.status.containerStatuses[?(@.name=="arun")].imageID}{"\n"}'
+kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" exec "$ARUN_POD" -c arun -- arun version
+```
+
+コンテナランタイムが返した image ID を、承認済み OCI index および割当ノードのプラットフォーム manifest に照合します。正式版の受入記録は [Final の受入・公開と引継ぎ](arun-2.0-final-closeout.md) を参照してください。HTTPS の `/api/health`、公開 origin のログイン、一覧での既存 Issue と新規起票の両経路を試します。読取先のリモート書込が0件、起票先の Issue が1件であることを確認します。ログイン、Issue の登録、Web 判断と、再起動後に保持された記録を照合します。起票とモデル呼出は作業の許可範囲に従います。
 
 ## Native と独立検証を接続する
 
