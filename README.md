@@ -1,6 +1,8 @@
 # ARUN 2.0
 
-ARUN は RDAD v0.4 draft に沿ってソフトウェア開発を進める自律開発ランタイムです。Linux 上の control plane を Helm で導入し、Web から複数のプロジェクト、進捗、自分の判断待ちを確認できます。実行には組み込みの Native エンジンを使います。適用規範と対象版は [Final の計画](https://github.com/hakobune8/arun/issues/463) に記録します。
+ARUN は RFC に沿ってソフトウェア開発を進める自律開発ランタイムです。Linux 上の control plane を Helm で導入し、Web から複数のプロジェクト、進捗、自分の判断待ちを確認できます。実行には組み込みの Native エンジンを使います。
+
+ARUN 2.0 Final の基準は、2026年12月2日に採択された RDAD v0.4 です。正式版を配備候補に反映する条件は設計追補で扱います。[正式仕様](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/RDAD-v0.4.md)・[最小実践テンプレート](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/RDAD-v0.4-practice-template.md)・[Final の設計追補](docs/arun-2.0-final-pd-v0.5-rdad-integrity.md)
 
 ## 導入する
 
