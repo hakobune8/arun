@@ -12,3 +12,5 @@ githubAppSecret: ""
 rfcModelSecret: ""
 # In managed Final trials, the operator supplies a ledger path and a separate model Secret.
 modelGateway: {}
+# Optional per-project brokers. The socket directory is prepared by the operator.
+nativeQueues: []

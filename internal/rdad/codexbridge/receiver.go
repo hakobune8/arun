@@ -270,6 +270,10 @@ func (r *Receiver) canRetainCost(job *rdad.Dispatch) bool {
 // output is recorded, retries can finish publication even after the grant ends.
 // A claim with no output represents an uncertain call and is never reissued.
 func (r *Receiver) Receive(ctx context.Context, id string, deliver func(context.Context, []byte) ([]byte, error)) (Receipt, error) {
+	return r.receive(ctx, id, nil, deliver)
+}
+
+func (r *Receiver) receive(ctx context.Context, id string, ready func() error, deliver func(context.Context, []byte) ([]byte, error)) (Receipt, error) {
 	var empty Receipt
 	if !executionID.MatchString(id) || !validDigest(r.CLISHA256) || (r.engine() != "native" && (r.engine() != "codex" || r.CLIVersion == "")) || r.Worker == "" || !filepath.IsAbs(r.Exchange) || !filepath.IsAbs(r.GitDir) || !filepath.IsAbs(r.SourceRepo) {
 		return empty, errors.New("invalid bridge installation or execution ID")
@@ -317,6 +321,11 @@ func (r *Receiver) Receive(ctx context.Context, id string, deliver func(context.
 		}
 		if err := r.Authorize(ctx, job); err != nil {
 			return empty, err
+		}
+		if ready != nil {
+			if err := ready(); err != nil {
+				return empty, err
+			}
 		}
 	} else if err != nil {
 		return empty, err

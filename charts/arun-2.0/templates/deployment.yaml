@@ -5,6 +5,15 @@
   {{- end -}}
 {{- end -}}
 {{- $modelSource := "" -}}
+{{- $workerProjects := dict -}}
+{{- $workerGrants := dict -}}
+{{- range .Values.nativeQueues -}}
+  {{- if or (hasKey $workerProjects .project) (hasKey $workerGrants .grant) -}}
+    {{- fail "Native queues must have distinct project IDs and phase grants" -}}
+  {{- end -}}
+  {{- $_ := set $workerProjects .project true -}}
+  {{- $_ := set $workerGrants .grant true -}}
+{{- end -}}
 {{- if .Values.modelGateway -}}
   {{- $modelSource = default "" (index .Chart.Annotations "arun.hakobune8.github.io/source-commit") -}}
   {{- if or (not (regexMatch "^[0-9a-f]{40}$" $modelSource)) (ne (default "" (index .Chart.Annotations "arun.hakobune8.github.io/image")) $image) -}}
@@ -149,6 +158,48 @@ spec:
             {{- end }}
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.nativeQueues }}
+            - name: state
+              mountPath: /var/run/arun/transport
+              subPath: transport
+              readOnly: true
+            {{- end }}
+        {{- range .Values.nativeQueues }}
+        - name: {{ printf "native-%s" .project | quote }}
+          image: {{ $image | quote }}
+          command: ["/usr/local/bin/arun-codex-receive"]
+          args:
+            - -engine=native
+            - -mode=native-queue
+            - {{ printf "-grant=%s" .grant | quote }}
+            - {{ printf "-worker=%s" .worker | quote }}
+            - {{ printf "-cli-sha256=%s" .workerSHA256 | quote }}
+            - -native-socket=/var/run/arun/transport/native.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /var/lib/arun/data
+            - name: ARUN_HOME
+              value: /var/lib/arun/data
+            - name: ARUN_RDAD_PROJECTS
+              value: /var/lib/arun/config/catalog.json
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/arun/config
+              subPath: config
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/arun/data
+              subPath: data
+            - name: state
+              mountPath: /var/run/arun/transport
+              subPath: {{ printf "transport/%s" .project | quote }}
+              readOnly: true
+        {{- end }}
       volumes:
         - name: state
           persistentVolumeClaim:

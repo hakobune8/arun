@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/hakobune8/arun/internal/rdad/localipc"
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
@@ -23,16 +25,34 @@ func main() {
 	outputs := flag.String("outputs", "", "operator-owned directory for protected verification outputs")
 	store := flag.String("store", "", "private job store")
 	initKey := flag.String("init-key", "", "create a signing key and print its public key")
+	socket := flag.String("connect", "", "forward one verification job to the independent Unix socket")
 	flag.Parse()
-	if err := run(*keyFile, *store, *outputs, *initKey); err != nil {
+	if err := run(*keyFile, *store, *outputs, *initKey, *socket); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 }
 
-func run(keyPath, store, outputs, initPath string) error {
+func run(keyPath, store, outputs, initPath, socket string) error {
 	if flag.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if socket != "" {
+		if keyPath != "" || store != "" || outputs != "" || initPath != "" {
+			return errors.New("verification relay takes only -connect")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 85*time.Second)
+		defer cancel()
+		job, err := io.ReadAll(io.LimitReader(os.Stdin, verifylink.MaxFrameBytes+1))
+		if err != nil {
+			return err
+		}
+		reply, err := localipc.Exchange(ctx, socket, job, verifylink.MaxFrameBytes)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(os.Stdout, bytes.NewReader(reply))
+		return err
 	}
 	if initPath != "" {
 		if keyPath != "" || store != "" || outputs != "" {

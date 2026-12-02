@@ -53,6 +53,7 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
   check('service points to TLS listener', container.dig('ports', 0) == { 'name' => 'https', 'containerPort' => 8443 } && container['args'] == %w[serve --port 8443])
   check('pinned container image', container['image'] == "registry.test:5000/testing/arun@#{digest}")
   check('controller receives no cluster token', pod['automountServiceAccountToken'] == false)
+  check('queue sidecars are opt-in', pod.fetch('containers').length == 1)
   check('protected PVC modes survive remount', !pod.fetch('securityContext').key?('fsGroup'))
   probe = container.dig('readinessProbe', 'httpGet')
   check('probe uses the public Host on HTTPS', probe['scheme'] == 'HTTPS' && probe['path'] == '/api/health' && probe['httpHeaders'] == [{ 'name' => 'Host', 'value' => 'arun.test:9443' }])
@@ -116,6 +117,33 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
       expect_rejection(managed, gateway_values, override)
     end
   end
+  queue_values = File.join(tmp, 'native-queues.yaml')
+  queues = %w[first second].map do |project|
+    {'project' => project, 'grant' => "/var/lib/arun/config/#{project}.json", 'worker' => "worker-#{project}", 'workerSHA256' => 'a' * 64}
+  end
+  File.write(queue_values, YAML.dump(values.merge('githubAppSecret' => 'issue-app', 'rfcModelSecret' => 'rfc-gateway', 'nativeQueues' => queues)))
+  with_queues = YAML.load_stream(helm('template', 'demo', package, '-f', queue_values)).compact
+  queue_pod = with_queues.find { |obj| obj['kind'] == 'Deployment' }.dig('spec', 'template', 'spec')
+  controller, *sidecars = queue_pod.fetch('containers')
+  check('two project sidecars', sidecars.map { |c| c['name'] } == %w[native-first native-second])
+  check('controller sees only the transport directory mount for the sockets', controller.fetch('volumeMounts').include?(
+    {'name' => 'state', 'mountPath' => '/var/run/arun/transport', 'subPath' => 'transport', 'readOnly' => true}))
+  sidecars.zip(queues).each do |sidecar, queue|
+    check('queue has its own socket and signed image', sidecar['image'] == controller['image'] && sidecar['args'].include?("-grant=#{queue.fetch('grant')}") &&
+      sidecar['args'].include?('-native-socket=/var/run/arun/transport/native.sock') && sidecar.fetch('volumeMounts').include?(
+        {'name' => 'state', 'mountPath' => '/var/run/arun/transport', 'subPath' => "transport/#{queue.fetch('project')}", 'readOnly' => true}))
+    check('queue sidecar has no credential mounts or environment', sidecar.fetch('volumeMounts').all? { |m| m['name'] == 'state' } &&
+      sidecar.fetch('env').map { |e| e['name'] }.sort == %w[ARUN_HOME ARUN_RDAD_PROJECTS HOME])
+  end
+  {'project' => queues.first['project'], 'grant' => queues.first['grant']}.each do |field, value|
+    duplicate = [queues.first, queues.last.merge(field => value)]
+    File.write(queue_values, YAML.dump(values.merge('nativeQueues' => duplicate)))
+    output, status = Open3.capture2e('helm', 'template', 'demo', package, '-f', queue_values)
+    check("duplicate Native queue #{field} rejected", !status.success? && output.include?('distinct project IDs and phase grants'))
+  end
+  File.write(queue_values, YAML.dump(values.merge('nativeQueues' => [queues.first.merge('grant' => '/var/lib/arun/config/../other.json')])))
+  _, status = Open3.capture2e('helm', 'template', 'demo', package, '-f', queue_values)
+  check('Native grant path cannot traverse out of config', !status.success?)
   %w[githubAppSecret=../outside rfcModelSecret=../outside image.digest=latest image.repository=registry.test/arun:v1 publicOrigin=http://arun.test publicOrigin=https://arun.test/path existingClaim= authSecret= tlsSecret= replicaCount=2].each do |override|
     expect_rejection(package, values_path, override)
   end

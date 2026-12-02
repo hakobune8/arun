@@ -10,7 +10,11 @@ RUN cd web && npm ci && npm run build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
-RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-X github.com/hakobune8/arun/internal/cli.Version=${VERSION}" -o arun ./cmd/arun
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-X github.com/hakobune8/arun/internal/cli.Version=${VERSION}" -o arun ./cmd/arun && \
+    CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -o /build/rdad-bin/ \
+      ./internal/rdad/codexbridge/cmd/arun-codex-receive \
+      ./internal/rdad/nativebridge/cmd/arun-native-worker \
+      ./internal/rdad/verifylink/cmd/arun-verify-worker
 
 FROM golang:1.22-alpine
 
@@ -35,6 +39,7 @@ RUN mkdir -p /workspace /home/arun/.arun && chown -R arun:arun /workspace /home/
 
 WORKDIR /workspace
 COPY --from=builder /build/arun /usr/local/bin/arun
+COPY --from=builder /build/rdad-bin/ /usr/local/bin/
 USER arun
 ENV HOME=/home/arun
 ENV ARUN_HOME=/home/arun/.arun

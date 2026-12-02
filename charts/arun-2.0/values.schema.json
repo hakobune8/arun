@@ -26,6 +26,20 @@
     "tlsSecret": {"$ref": "#/definitions/objectName"},
     "githubAppSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
     "rfcModelSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
+    "nativeQueues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project", "grant", "worker", "workerSHA256"],
+        "properties": {
+          "project": {"type": "string", "maxLength": 48, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+          "grant": {"type": "string", "pattern": "^/var/lib/arun/config(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\\.json$"},
+          "worker": {"type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+          "workerSHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
     "modelGateway": {
       "oneOf": [
         {"type": "object", "maxProperties": 0},
