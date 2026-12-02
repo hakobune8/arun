@@ -180,6 +180,7 @@ func checkBetaStartup(t *testing.T, mode string) {
 		"/api/runs", "/api/runs/run-1111111111111111", "/api/orchestrate",
 		"/api/orchestrate/from-issue", "/api/orchestrate/templates", "/api/orchestrate/recommend",
 		"/api/orchestrates", "/api/orchestrates/run-1111111111111111",
+		"/api/orchestrates/run-1111111111111111/approval", "/api/orchestrates/run-1111111111111111/cancel",
 		"/api/schedules", "/api/schedules/schedule-2222222222222222/run", "/api/notifications",
 		"/api/storage", "/api/storage/cleanup", "/api/audit", "/api/agents", "/api/agents/repository",
 		"/api/github/issues", "/api/search", "/api/settings/llm", "/api/repository-memory", "/api/repository-guidelines",
