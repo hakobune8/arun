@@ -127,11 +127,11 @@ Dir.mktmpdir('arun-2-chart') do |tmp|
   controller, *sidecars = queue_pod.fetch('containers')
   check('two project sidecars', sidecars.map { |c| c['name'] } == %w[native-first native-second])
   check('controller sees only the transport directory mount for the sockets', controller.fetch('volumeMounts').include?(
-    {'name' => 'state', 'mountPath' => '/var/run/arun/transport', 'subPath' => 'transport', 'readOnly' => true}))
+    {'name' => 'state', 'mountPath' => '/run/arun/transport', 'subPath' => 'transport', 'readOnly' => true}))
   sidecars.zip(queues).each do |sidecar, queue|
     check('queue has its own socket and signed image', sidecar['image'] == controller['image'] && sidecar['args'].include?("-grant=#{queue.fetch('grant')}") &&
-      sidecar['args'].include?('-native-socket=/var/run/arun/transport/native.sock') && sidecar.fetch('volumeMounts').include?(
-        {'name' => 'state', 'mountPath' => '/var/run/arun/transport', 'subPath' => "transport/#{queue.fetch('project')}", 'readOnly' => true}))
+      sidecar['args'].include?('-native-socket=/run/arun/transport/native.sock') && sidecar.fetch('volumeMounts').include?(
+        {'name' => 'state', 'mountPath' => '/run/arun/transport', 'subPath' => "transport/#{queue.fetch('project')}", 'readOnly' => true}))
     check('queue sidecar has no credential mounts or environment', sidecar.fetch('volumeMounts').all? { |m| m['name'] == 'state' } &&
       sidecar.fetch('env').map { |e| e['name'] }.sort == %w[ARUN_HOME ARUN_RDAD_PROJECTS HOME])
   end

@@ -160,7 +160,7 @@ spec:
               mountPath: /tmp
             {{- if .Values.nativeQueues }}
             - name: state
-              mountPath: /var/run/arun/transport
+              mountPath: /run/arun/transport
               subPath: transport
               readOnly: true
             {{- end }}
@@ -174,7 +174,7 @@ spec:
             - {{ printf "-grant=%s" .grant | quote }}
             - {{ printf "-worker=%s" .worker | quote }}
             - {{ printf "-cli-sha256=%s" .workerSHA256 | quote }}
-            - -native-socket=/var/run/arun/transport/native.sock
+            - -native-socket=/run/arun/transport/native.sock
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -196,7 +196,7 @@ spec:
               mountPath: /var/lib/arun/data
               subPath: data
             - name: state
-              mountPath: /var/run/arun/transport
+              mountPath: /run/arun/transport
               subPath: {{ printf "transport/%s" .project | quote }}
               readOnly: true
         {{- end }}

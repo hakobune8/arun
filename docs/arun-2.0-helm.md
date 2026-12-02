@@ -31,7 +31,7 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pods -o wide
 
 OCI イメージに含まれる `arun-codex-receive` の `native-queue` モードは、所管者が設置した Phase 構成の Job を受け渡します。プロジェクトごとに同じカタログと個別の Phase 構成・交換領域・Unix ソケットを指定し、別プロセスで起動します。キューは Controller と同時に起動でき、プロジェクトの登録が済むまで待機します。Worker は Job の実行 ID、有効期限、対象 OS、登録名、配備したバイナリの SHA-256 を照合します。Controller とキューの再起動後は保護された応答を読み、結果不明の実行は元の実行 ID で照合します。登録変更後は、そのプロジェクトのキューを再起動してください。
 
-Helm の `nativeQueues` に各プロジェクトの設定を追加すると、同じイメージの受け渡しプロセスが起動します。`project`、`grant`、`worker`、`workerSHA256` をカタログと配備した Worker に合わせます。PVC には、既存の `config/`・`data/` と別に、`transport/<project>/native.sock` をホスト側の監督プロセスが公開します。独立検証は同じプロジェクトの `verify.sock` を使えます。各ソケットの設定と監督プロセスは配備前に運用者が準備し、再起動後も再作成できます。データのバックアップは `config/` と `data/` を対象とします。 [chart の設定](../charts/arun-2.0/README.md)
+Helm の `nativeQueues` に各プロジェクトの設定を追加すると、同じイメージの受け渡しプロセスが起動します。`project`、`grant`、`worker`、`workerSHA256` をカタログと配備した Worker に合わせます。PVC には、既存の `config/`・`data/` と別に、`transport/<project>/native.sock` をホスト側の監督プロセスが公開します。受け渡しプロセスの接続先は `/run/arun/transport/native.sock` です。独立検証には同じプロジェクトの `verify.sock` を使えます。各ソケットの設定と監督プロセスは配備前に運用者が準備し、再起動後も再作成できます。データのバックアップは `config/` と `data/` を対象とします。 [chart の設定](../charts/arun-2.0/README.md)
 
 Helm の外で受け渡しプロセスを管理する場合は、同じカタログとプロジェクトのソケットを指定します。
 
@@ -43,7 +43,7 @@ ARUN_RDAD_PROJECTS="$CATALOG" arun-codex-receive -engine native -mode native-que
 
 Unix ソケットは運用担当が所有する書込み保護されたディレクトリに置き、モード `0660` と運用グループで接続を制限します。リポジトリや Job／Result 領域の外に置きます。Linux の監督プロセスが1接続ごとに `arun-native-worker -worker "$WORKER_ID"` を起動し、接続を標準入出力に割り当てます。systemd ではソケットユニットの `Accept=yes`、停止時に古いパスを取り除く `RemoveOnStop=yes`、サービスの `StandardInput=socket`／`StandardOutput=socket` を使えます。Worker のルート領域には必要なバイナリだけを置き、非 root、ルート読み取り専用、capability なし、`NoNewPrivileges`、seccomp、ネットワークなしで動かします。API トークン、管理用ソケット、Controller と検証器の資格は作業領域の外に保管します。 [systemd.socket](https://www.freedesktop.org/software/systemd/man/latest/systemd.socket.html)・[systemd.exec](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
 
-独立検証には別の Unix ソケットを用意します。Controller の Phase 構成では `independentVerifier.executable` を `/usr/local/bin/arun-verify-worker`、`args` を `['-connect', '/運用担当が指定した絶対パス/verify.sock']` とし、承認済みの `publicKey` と `targetOS: linux` を指定します。独立したユーザーで稼働する検証プロセスが `arun-verify-worker -key … -store … -outputs …` で接続を処理します。署名鍵・検証台帳・保護された検査入力は検証プロセスが管理します。別の公開鍵・候補・実行・契約の結果は、Controller の署名照合で拒否されます。
+独立検証には別の Unix ソケットを用意します。Helm を使う場合、Controller の Phase 構成で `independentVerifier.executable` を `/usr/local/bin/arun-verify-worker`、`args` を `['-connect', '/run/arun/transport/<project>/verify.sock']` とし、承認済みの `publicKey` と `targetOS: linux` を指定します。ソケット接続にはシンボリックリンクを含まない絶対パスを使います。独立したユーザーで稼働する検証プロセスが `arun-verify-worker -key … -store … -outputs …` で接続を処理します。署名鍵・検証台帳・保護された検査入力は検証プロセスが管理します。別の公開鍵・候補・実行・契約の結果は、Controller の署名照合で拒否されます。
 
 ## 更新・復帰とデータ復元
 
