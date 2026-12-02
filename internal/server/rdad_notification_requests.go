@@ -125,7 +125,7 @@ func phaseNotificationRequests(p *remoteProject, cfg *rdadConfig, state *rdad.St
 		for i := len(state.Events) - 1; i >= 0; i-- {
 			event := &state.Events[i]
 			if event.WP == progress.CurrentWP && slices.Contains([]string{"blocked", "failed", "gate_decided", "gate_closed",
-				"canceled", "awaiting_proposal", "reserve_and_dispatch", "reverified", "verified"}, event.Action) {
+				"canceled", "reserve_and_dispatch", "reverified", "verified"}, event.Action) {
 				requests = append(requests, notificationRequest{ID: progress.StopID, Kind: "stop", Version: progress.StopID,
 					At: event.At, Expires: cfg.Plan.Expires, Fragment: requestFragment(path, url.Values{"stop": {progress.StopID}})})
 				break

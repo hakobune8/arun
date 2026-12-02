@@ -51,6 +51,34 @@ try {
     }, { url, data })
     await card(other).getByText('停止', { exact: true }).first().waitFor()
     assert.equal(await card(other).getByTestId('project-decision').count(), 0)
+    if (action === 'waiting') {
+      await card(main).getByText('変更案を準備中', { exact: true }).first().waitFor()
+      assert.equal(await card(main).getByTestId('recovery-request').count(), 0)
+      const work = (await state(main)).work[wp]
+      assert.equal(work.state, 'awaiting_proposal')
+      assert.equal(work.stopId, undefined)
+      assert.equal(work.recoveryRequest, undefined)
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      if (evidence) {
+        await mkdir(evidence, { recursive: true, mode: 0o700 })
+        await page.screenshot({ path: join(evidence, 'waiting-list-' + width + '.png'), fullPage: true })
+      }
+      await card(main).getByTestId('project-open').click()
+      const detail = page.getByTestId('rdad-work')
+      await detail.getByText('変更案を準備中', { exact: true }).waitFor()
+      assert.equal(await detail.getByTestId('recovery-request').count(), 0)
+      if (evidence) await page.screenshot({ path: join(evidence, 'waiting-detail-' + width + '.png'), fullPage: true })
+      const [reference] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', {name: /^RDAD 仕様/}).click()])
+      assert.equal(new URL(reference.url()).pathname, '/rdad-v0.4.html')
+      await reference.getByRole('heading', { name: /Gate Integrity and Self-Modification Constraints/ }).waitFor()
+      assert.equal(await reference.locator('meta[name="rdad-source-revision"]').getAttribute('content'), 'd9eafbbbbf86c76a125555b9c2eb214dbbe736f2')
+      assert.match(await reference.getByRole('link', {name: '最小実践テンプレート'}).getAttribute('href'), /d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/)
+      assert.ok(await reference.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1))
+      if (evidence) await reference.screenshot({ path: join(evidence, 'spec-' + width + '.png') })
+      await reference.close()
+      await page.close()
+      continue
+    }
     const proposal = action === 'decide'
     if (proposal) {
       if (width === 390) {

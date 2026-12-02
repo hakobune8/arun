@@ -1,6 +1,6 @@
 # RDAD の引継ぎ
 
-別の担当者に作業を渡す際に、Goal、Scope、Baseline、Authority、Gates、Evidence、Repository、Completion を一つの文書にまとめます。形式版は `1`、適用規範は [RDAD v0.4 draft の固定版](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/6252c2f5b624b61ac754f458523a97691df8ceb3/RDAD-v0.4-draft.md) です。
+別の担当者に作業を渡す際に、Goal、Scope、Baseline、Authority、Gates、Evidence、Repository、Completion を一つの文書にまとめます。形式版は `1` です。新規文書は [RDAD v0.4 正式仕様](https://gist.githubusercontent.com/kazyamaz200/94595a2045a9562b9c804c17780fede9/raw/d9eafbbbbf86c76a125555b9c2eb214dbbe736f2/RDAD-v0.4.md) の `0.4+d9eafbbbbf86c76a125555b9c2eb214dbbe736f2` を使います。固定 draft の文書は当時の版と本文を保持して変換できます。
 
 [Markdown の例](../examples/final/rdad-handoff.md) は架空のプロジェクトです。ファイルを UTF-8・LF で記述し、リポジトリのルートで次を実行します。
 

@@ -842,11 +842,11 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.deepEqual(await readFile(grantPath), original)
   const declined = await declineDraftPreparation(owner)
 
-  const undelivered = await requestFromCard(owner, 'e', 'undelivered')
-  const missing = await recoveryStatus(owner, 'e', 'undelivered')
-  assert.equal(missing.work[wp].recoveryRequest.receivedAt, undefined)
-  assert.equal(missing.events.filter(e => e.requestId === undelivered.id && e.action === 'recovery_requested').length, 1)
-  assert.match(await card(page, 'e').getByTestId('recovery-detail').innerText(), /登録|registered/i)
+  const missing = await state('e')
+  assert.equal(missing.work[wp].recoverySetupRequired, true)
+  assert.equal(missing.work[wp].recoveryRequest, undefined)
+  assert.equal(await card(page, 'e').getByTestId('recovery-request').count(), 0)
+  assert.match(await card(page, 'e').getByTestId('work-recovery').innerText(), /登録|registration/i)
 
   const resumedRequest = await requestFromCard(owner, 'd', 'accepted')
   await signalAgent('d', 'received')
@@ -903,7 +903,7 @@ async function verifyOwnerRecovery(owner, reviewer) {
   assert.equal((await api.post(projectURL('d', 'recovery'), { data: { wp, stopId: resumedRequest.stopId } })).status(), 409)
   await checkRecoveryRecords('d', resumedRequest, resumed)
   if (recoveryTargets.c.revision) await verifyRevisedExecution(owner, reviewer, verified)
-  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, undelivered: undelivered.id,
+  console.log(JSON.stringify({ viewport, actor: 'owner', proposal: proposal.id, draft: prepared.preparation.id, declined: declined.request.id, missingRegistration: true,
     resumed: resumedRequest.id, execution: attempt.id, candidate: attempt.candidateSHA, manifest: resumedGate.target.manifestSHA256,
     spent: verified.ledger.spent, reserved: verified.ledger.reserved, result: 'signed recovery and plan draft, three real server restarts, one verified execution' }))
 }

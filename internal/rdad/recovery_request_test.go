@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -94,6 +95,30 @@ func (f *ownerRecoveryFixture) request(t *testing.T) *RecoveryRequest {
 	}
 	return r
 }
+
+func (f *ownerRecoveryFixture) legacyUndelivered(t *testing.T, id string) *RecoveryRequest {
+	t.Helper()
+	st, err := f.c.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := st.Work[id]
+	stop := recoveryStopID(st, w, f.c.spec(id), &f.p, time.Now())
+	if stop == "" {
+		t.Fatal("legacy fixture requires an existing stop")
+	}
+	job := RecoveryJob{ID: recoveryID(stop), ProjectID: st.ProjectID, Phase: st.Phase, WP: id,
+		PlanSHA256: st.PlanSHA256, StopID: stop, Actor: f.p.Owner, Reason: w.Reason, RequestedAt: time.Now().UTC()}
+	job.ExecutionID, job.CandidateSHA, job.ManifestSHA256 = recoverySubject(w)
+	r := &RecoveryRequest{RecoveryJob: job, Status: "undelivered", Detail: "No recovery agent is registered for this project"}
+	w.RecoveryRequest = r
+	st.recoveryEvent(r, r.Actor, "requested", r.Reason)
+	if err := f.c.save(st); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
 func (f *ownerRecoveryFixture) drive(t *testing.T) {
 	t.Helper()
 	if err := f.c.DriveRecovery(context.Background()); err != nil {
@@ -107,6 +132,43 @@ func (f *ownerRecoveryFixture) status(t *testing.T, want string) *RecoveryReques
 		t.Fatalf("want %s, got %+v", want, r)
 	}
 	return r
+}
+
+func TestProposalWaitDoesNotCreateARecoveryRequest(t *testing.T) {
+	ctx := context.Background()
+	p := testPlan()
+	p.Packages = p.Packages[:1]
+	wp := &p.Packages[0]
+	wp.Attempts = []Revision{{Units: 1, Meter: "files", ProposalPaths: []string{"value.txt"}}}
+	dir := rdadtest.PrivateTempDir(t)
+	c, _ := modelProposalController(t, &p, filepath.Join(dir, "state"), rdadtest.PrivateTempDir(t), "", nil)
+	c.ProjectID = "sample"
+	c.RecoveryAgent = &recoveryFixtureAgent{name: "repair", key: strings.Repeat("c", 64), jobs: map[string]string{}}
+	before, err := c.Start(ctx, "launch")
+	if err != nil || before.Work[wp.ID].State != "awaiting_proposal" {
+		t.Fatalf("waiting for proposal: %v, %+v", err, before)
+	}
+	stop := recoveryStopID(before, before.Work[wp.ID], wp, &p, time.Now())
+	if _, err := c.RequestRecovery(ctx, p.Owner, wp.ID, stop, p.Expires); !errors.Is(err, ErrConflict) {
+		t.Fatalf("old stop link created a recovery request: %v", err)
+	}
+	after, err := c.Snapshot()
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("rejected recovery changed persisted phase: %v", err)
+	}
+	view, err := c.View(ctx, p.Owner)
+	if err != nil || view.Work[wp.ID].StopID != "" || view.Work[wp.ID].CanRequestRecovery {
+		t.Fatalf("normal proposal wait exposed a recovery action: %v, %+v", err, view)
+	}
+	f := ownerRecoveryFixture{c: c, p: p}
+	legacy := f.legacyUndelivered(t, wp.ID)
+	view, err = c.View(ctx, p.Owner)
+	if err != nil || view.Work[wp.ID].StopID != stop || !reflect.DeepEqual(view.Work[wp.ID].RecoveryRequest, legacy) {
+		t.Fatalf("existing proposal-wait stop lost its recorded request: %v", err)
+	}
+	if replay, err := c.RequestRecovery(ctx, p.Owner, wp.ID, stop, p.Expires); err != nil || replay.ID != legacy.ID {
+		t.Fatalf("could not read back the same legacy request: %v", err)
+	}
 }
 
 func TestOwnerRecoveryRequestReplayRestartAndRealResumption(t *testing.T) {
@@ -208,7 +270,17 @@ func TestOwnerRecoveryRequestReplayRestartAndRealResumption(t *testing.T) {
 func TestOwnerRecoveryDeliveryReceiptProposalAndAuthority(t *testing.T) {
 	f := newOwnerRecoveryFixture(t)
 	f.a.name, f.a.key = "", ""
-	r := f.request(t)
+	view := f.work(t, "owner")
+	if view.CanRequestRecovery || !view.RecoverySetupRequired {
+		t.Fatal("an unregistered agent must not be offered as a recovery action")
+	}
+	if _, err := f.c.RequestRecovery(context.Background(), "owner", "first", view.StopID, f.p.Expires); !errors.Is(err, ErrConflict) {
+		t.Fatalf("invalid recovery route: %v", err)
+	}
+	if f.work(t, "owner").RecoveryRequest != nil {
+		t.Fatal("a rejected request must not be recorded")
+	}
+	r := f.legacyUndelivered(t, "first")
 	if r.Status != "undelivered" || r.Agent != "" {
 		t.Fatalf("missing registration: %+v", r)
 	}
@@ -447,7 +519,12 @@ func TestOwnerRecoveryAllowsIndependentRecheckOfOriginalCandidate(t *testing.T) 
 			if _, err := c.Start(ctx, "launch"); err != nil {
 				t.Fatal(err)
 			}
-			request := f.request(t)
+			var request *RecoveryRequest
+			if outcome == "undelivered" {
+				request = f.legacyUndelivered(t, "first")
+			} else {
+				request = f.request(t)
+			}
 			f.drive(t)
 			f.drive(t)
 			if outcome == "recheck" {

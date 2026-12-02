@@ -63,7 +63,7 @@ function Workspace({ session, error, retry }: { session: Session | null; error: 
         </a>
         <nav aria-label={t('Main navigation', 'メインナビゲーション')} className="flex min-w-0 flex-wrap items-center gap-x-2.5 text-sm sm:gap-x-4">
           <a className="inline-flex min-h-10 items-center whitespace-nowrap hover:text-cyan-os" href="#projects">{t('Projects', 'プロジェクト')}</a>
-          <a className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap hover:text-cyan-os" href="/rdad-v0.4-draft.html"
+          <a className="inline-flex min-h-10 items-center gap-1.5 whitespace-nowrap hover:text-cyan-os" href="/rdad-v0.4.html"
             target="_blank" rel="noopener">
             <BookOpen aria-hidden="true" className="size-4 text-cyan-os" />
             {t('RDAD specification', 'RDAD 仕様')}<span className="sr-only"> {t('(opens in a new tab)', '（新しいタブで開く）')}</span>

@@ -72,7 +72,8 @@ async function checkViewport(browser, name, width, height) {
   ])
   try {
     await reference.getByRole('heading', { level: 1, name: /RDAD v0\.4/ }).waitFor()
-    assert.equal(new URL(reference.url()).pathname, '/rdad-v0.4-draft.html')
+    assert.equal(new URL(reference.url()).pathname, '/rdad-v0.4.html')
+    assert.equal(await reference.locator('meta[name="rdad-source-revision"]').getAttribute('content'), 'd9eafbbbbf86c76a125555b9c2eb214dbbe736f2')
     assert.equal(await reference.locator('main article h2').count(), 13)
     await reference.screenshot({ path: `../tmp/wp03-rdad-reference-index-${width}.png` })
     const toc = reference.getByRole('navigation', { name: '目次' })

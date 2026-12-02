@@ -107,6 +107,7 @@ func TestFinalModelProposalWeb(t *testing.T) {
 	}
 	otherCase := &selfCase{id: other, cfg: peerCfg}
 	otherBefore := otherCase.stateForWP(t, wp, func(w *rdad.Work) bool { return w.State == "blocked" })
+	web("waiting")
 	web("decide")
 	verified := mainCase.stateForWP(t, wp, func(w *rdad.Work) bool {
 		return w.State == "accepted" || w.State == "blocked"

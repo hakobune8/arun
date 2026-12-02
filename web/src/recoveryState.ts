@@ -68,6 +68,7 @@ export type RecoveryFields = {
   planRevision?: PlanRevision
   stopId?: string
   canRequestRecovery?: boolean
+  recoverySetupRequired?: boolean
   recoveryRequest?: RecoveryRequest
   recoveryHistory?: RecoveryRequest[]
 }

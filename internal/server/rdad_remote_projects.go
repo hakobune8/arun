@@ -180,7 +180,12 @@ func remotePhaseHold(plan *rdad.Plan, state *rdad.State) string {
 			return wp + " の成果物について、所管者が判断を記録してください。"
 		case "rejected":
 			return wp + " の成果物は却下済みです。所管者が元のプロジェクトで却下理由を確認し、計画の見直しを判断してください。"
-		case "blocked", "failed", "changes_requested", "awaiting_proposal", "indeterminate":
+		case "awaiting_proposal":
+			if !plan.Revoked && time.Now().Before(plan.Expires) {
+				return wp + " は変更案を準備中です。ARUN の作業が終わってから解除してください。"
+			}
+			fallthrough
+		case "blocked", "failed", "changes_requested", "indeterminate":
 			if plan.Revoked || !time.Now().Before(plan.Expires) {
 				return wp + " は停止中です。所管者が元のプロジェクトの計画と権限の有効期限を確認してください。"
 			}

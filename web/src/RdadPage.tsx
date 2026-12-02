@@ -423,7 +423,7 @@ function workLabel(state: string, t: T) {
     case 'rejected': return t('Rejected', '却下')
     case 'changes_requested': return t('Changes requested', '差戻し')
     case 'pending': return t('Queued', '待機中')
-    case 'awaiting_proposal': return t('Awaiting a proposal', '提案待ち')
+    case 'awaiting_proposal': return t('Preparing a change', '変更案を準備中')
     case 'indeterminate': return t('Awaiting reconciliation', '結果の確認待ち')
     case 'verifying': return t('Verifying', '検証中')
     case 'building': return t('In progress', '進行中')
@@ -758,7 +758,9 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
         return <article key={work.id} data-testid="rdad-work" className={panel + ' grid gap-4'}>
           <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="break-all text-lg font-semibold">{work.id}</h2>
             <span className="break-all text-sm text-cyan-os">{stoppedGate ? t('Acceptance on hold', '受入判断は停止中') :
-              myDecision ? t('Your decision needed', 'あなたの判断待ち') : workLabel(work.state, t)}</span></div>
+              myDecision ? t('Your decision needed', 'あなたの判断待ち') : work.state === 'awaiting_proposal' && work.stopId
+                ? t('Stopped', '停止') : workLabel(work.state, t)}</span></div>
+          {work.state === 'awaiting_proposal' && !work.stopId && <p className="text-sm">{t('ARUN is working.', 'ARUN が作業中です。')}</p>}
           {canStop && execution && <ExecutionStop key={execution.id} target={work.id + ' / ' + execution.id}
             save={async (reason, key) => {
               await read(path + 'cancel', {method: 'POST', headers: {'Content-Type': 'application/json'},

@@ -44,7 +44,7 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
   projectId: string; wp: string; recovery: RecoveryFields; owner: string; login: string
   canReviewProposal: boolean; compact?: boolean; onRefresh: (message: string) => void; t: T
 }) {
-  const { stopId, canRequestRecovery, recoveryRequest } = recovery
+  const { stopId, canRequestRecovery, recoverySetupRequired, recoveryRequest } = recovery
   const request = recoveryRequest?.wp === wp ? recoveryRequest : undefined
   const mine = !!owner && owner.toLowerCase() === login.toLowerCase()
   const sameStop = !!stopId && request?.stopId === stopId
@@ -87,7 +87,7 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
   return <section id={'work-recovery-' + wp} tabIndex={-1} data-testid="work-recovery" className="grid min-w-0 justify-items-start gap-2 border-t border-line pt-3 text-sm">
     {step && request && <>
       <strong role="status" data-testid="recovery-status" data-status={request.status}>{step[0]}</strong>
-      {step[1] && <p>{step[1]}</p>}
+      {step[1] && !recoverySetupRequired && <p>{step[1]}</p>}
       {request.review?.action === 'approve' && <PlanPreparation request={request} owner={owner} login={login} current={sameStop} hasExecutionPlan={recovery.planRevision?.requestId === request.id} compact={compact} t={t} />}
       {request.review?.reason && <dl className="rdad-facts"><div><dt>{t('Decision reason', '判断理由')}</dt><dd className="whitespace-pre-wrap">{request.review.reason}</dd></div></dl>}
       {request.detail && <p data-testid={request.status === 'proposal' ? 'recovery-proposal' : 'recovery-detail'}
@@ -107,7 +107,8 @@ export default function WorkRecovery({ projectId, wp, recovery, owner, login, ca
           {request.reason && <div><dt>{t('Original stop reason', '依頼時の停止理由')}</dt><dd>{recoveryReason(request.reason, t)}</dd></div>}
         </dl>
     </details>}
-    {stopId && !sameStop && !maySend && <p>{mine
+    {recoverySetupRequired && <p>{t('The operator checks the recovery agent registration.', '運用担当者が復旧エージェントの登録を確認します。')}</p>}
+    {stopId && !sameStop && !maySend && !recoverySetupRequired && <p>{mine
       ? t('Check your recovery permission and its expiry.', '再開依頼の権限と期限を確認してください。')
       : t(owner + ' can request recovery.', owner + ' が再開を依頼します。')}</p>}
     {maySend && <button data-testid="recovery-request" type="button" disabled={sending} onClick={() => void submit()}

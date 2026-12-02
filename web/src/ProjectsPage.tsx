@@ -16,7 +16,7 @@ import type { RecoveryFields, RevisionLink } from './recoveryState'
 import { ApiError, explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
-type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'decision_required' | 'stopping' | 'stopped' | 'complete'
+type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'awaiting_proposal' | 'decision_required' | 'stopping' | 'stopped' | 'complete'
 type ProjectChoice = { id: string; name: string }
 type DecisionLink = { wp: string; requestId: string; expires: string }
 type Project = ProjectChoice & RecoveryFields & {
@@ -24,6 +24,7 @@ type Project = ProjectChoice & RecoveryFields & {
   owner?: string
   hasPendingRecovery?: boolean
   hasPendingProposal?: boolean
+  preparingProposal?: boolean
   proposalReviews?: string[]
   preparedPlans?: string[]
   planApprovals?: { wp: string; revisionDigest: string; expires: string }[]
@@ -65,7 +66,7 @@ function awaitingUsageReconciliation(project: Project) {
 function stage(project: Project, t: T) {
   switch (project.status) {
     case 'not_started': return project.remoteHistoryOnly ? t('Previous registration', '以前の登録履歴') : t('Not started', '開始前')
-    case 'in_progress': return t('In progress', '進行中')
+    case 'in_progress': return project.preparingProposal ? t('Preparing a change', '変更案を準備中') : t('In progress', '進行中')
     case 'decision_required': return project.decisions.length || project.proposalReviews?.length || project.planApprovals?.length
       ? t('Your decision needed', 'あなたの判断待ち') : t('Awaiting a decision', '判断待ち')
     case 'stopping': return t('Checking worker shutdown', '停止確認中')
@@ -173,6 +174,7 @@ function ProjectProgress({ project, t }: { project: Project; t: T }) {
     not_started: t('Not started', '未着手'),
     pending: t('Queued', '着手待ち'),
     in_progress: t('In progress', '進行中'),
+    awaiting_proposal: t('Preparing a change', '変更案を準備中'),
     decision_required: t('Awaiting a decision', '判断待ち'),
     stopping: t('Stopping worker', '停止確認中'),
     stopped: t('Stopped', '停止'),

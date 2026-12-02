@@ -8,7 +8,8 @@ import re
 import sys
 
 FORMAT_VERSION = 1
-RDAD_VERSION = "0.4-draft+6252c2f5b624b61ac754f458523a97691df8ceb3"
+RDAD_VERSION = "0.4+d9eafbbbbf86c76a125555b9c2eb214dbbe736f2"
+DRAFT_VERSION = "0.4-draft+6252c2f5b624b61ac754f458523a97691df8ceb3"
 SECTIONS = ("Goal", "Scope", "Baseline", "Authority", "Gates", "Evidence", "Repository", "Completion")
 TITLE = "# RDAD handoff"
 VERSION_LINES = re.compile(r"Format version: (\d+)\nRDAD version: (\S+)")
@@ -20,7 +21,7 @@ RESERVED_HEADING = re.compile(r"(?m)^" + SECTION_HEADING + "$")
 def check_version(format_version, rdad_version):
     if type(format_version) is not int or format_version != FORMAT_VERSION:
         raise ValueError("Unsupported handoff format version")
-    if rdad_version != RDAD_VERSION:
+    if rdad_version not in (RDAD_VERSION, DRAFT_VERSION):
         raise ValueError("Unsupported RDAD version")
 
 
@@ -34,7 +35,7 @@ def check_fields(data, fields, label):
         raise ValueError(f"Unknown field in {label}")
 
 
-def make_handoff(sections):
+def make_handoff(sections, rdad_version):
     check_fields(sections, SECTIONS, "section")
     for name in SECTIONS:
         body = sections[name]
@@ -44,7 +45,7 @@ def make_handoff(sections):
             raise ValueError(f"Section {name} contains a reserved heading or unsupported character")
     return {
         "formatVersion": FORMAT_VERSION,
-        "rdadVersion": RDAD_VERSION,
+        "rdadVersion": rdad_version,
         "sections": {name: sections[name] for name in SECTIONS},
     }
 
@@ -57,7 +58,7 @@ def from_markdown(markdown):
         raise ValueError("Expected the RDAD handoff title and version lines")
     check_version(int(match[1]), match[2])
     if not separator:
-        return make_handoff({})
+        return make_handoff({}, match[2])
     content = "## " + content
     positions = list(SECTION_START.finditer(content))
     if not positions or positions[0].start() != 0:
@@ -75,7 +76,7 @@ def from_markdown(markdown):
         if not body.endswith(ending):
             raise ValueError(f"Missing newline after section: {name}")
         sections[name] = body[:-len(ending)]
-    return make_handoff(sections)
+    return make_handoff(sections, match[2])
 
 
 def unique_object(pairs):
@@ -91,8 +92,8 @@ def to_markdown(raw_json):
     data = json.loads(raw_json, object_pairs_hook=unique_object)
     check_fields(data, ("formatVersion", "rdadVersion", "sections"), "handoff")
     check_version(data["formatVersion"], data["rdadVersion"])
-    sections = make_handoff(data["sections"])["sections"]
-    header = f"{TITLE}\n\nFormat version: {FORMAT_VERSION}\nRDAD version: {RDAD_VERSION}"
+    sections = make_handoff(data["sections"], data["rdadVersion"])["sections"]
+    header = f"{TITLE}\n\nFormat version: {FORMAT_VERSION}\nRDAD version: {data['rdadVersion']}"
     return "\n\n".join([header] + [f"## {name}\n\n{body}" for name, body in sections.items()]) + "\n"
 
 

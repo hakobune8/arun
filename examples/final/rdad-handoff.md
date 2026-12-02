@@ -1,7 +1,7 @@
 # RDAD handoff
 
 Format version: 1
-RDAD version: 0.4-draft+6252c2f5b624b61ac754f458523a97691df8ceb3
+RDAD version: 0.4+d9eafbbbbf86c76a125555b9c2eb214dbbe736f2
 
 ## Goal
 
