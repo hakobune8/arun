@@ -572,6 +572,27 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	}}, nil
 }
 
+// RunRegisteredNativeQueue can start with the control plane, before a human
+// authorizes the first project binding. Missing registration is an idle state.
+func RunRegisteredNativeQueue(ctx context.Context, grant, worker, binarySHA, socket string, timeout time.Duration) error {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		receiver, err := NativeReceiver(grant, worker, binarySHA)
+		if err == nil {
+			return receiver.RunNativeQueue(ctx, socket, timeout)
+		}
+		if !errors.Is(err, errProjectNotRegistered) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // Only an unopened phase may initialize its native handle store. After a restart
 // an unreadable store leaves outstanding work indeterminate.
 func startRDAD(ctx context.Context, cfg *rdadConfig, c *rdad.Controller, key string) (*rdad.State, error) {

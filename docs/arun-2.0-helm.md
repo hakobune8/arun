@@ -29,7 +29,7 @@ kubectl --context "$ARUN_CONTEXT" -n "$ARUN_NAMESPACE" get pods -o wide
 
 ## Native と独立検証を接続する
 
-OCI イメージに含まれる `arun-codex-receive` の `native-queue` モードは、所管者が設置した Phase 構成の Job を受け渡します。プロジェクトごとに同じカタログと個別の Phase 構成・交換領域・Unix ソケットを指定し、別プロセスで起動します。Worker は Job の実行 ID、有効期限、対象 OS、登録名、配備したバイナリの SHA-256 を照合します。Controller とキューの再起動後は保護された応答を読み、結果不明の実行は元の実行 ID で照合します。登録変更後は、そのプロジェクトのキューを再起動してください。
+OCI イメージに含まれる `arun-codex-receive` の `native-queue` モードは、所管者が設置した Phase 構成の Job を受け渡します。プロジェクトごとに同じカタログと個別の Phase 構成・交換領域・Unix ソケットを指定し、別プロセスで起動します。キューは Controller と同時に起動でき、プロジェクトの登録が済むまで待機します。Worker は Job の実行 ID、有効期限、対象 OS、登録名、配備したバイナリの SHA-256 を照合します。Controller とキューの再起動後は保護された応答を読み、結果不明の実行は元の実行 ID で照合します。登録変更後は、そのプロジェクトのキューを再起動してください。
 
 Helm の `nativeQueues` に各プロジェクトの設定を追加すると、同じイメージの受け渡しプロセスが起動します。`project`、`grant`、`worker`、`workerSHA256` をカタログと配備した Worker に合わせます。PVC には、既存の `config/`・`data/` と別に、`transport/<project>/native.sock` をホスト側の監督プロセスが公開します。独立検証は同じプロジェクトの `verify.sock` を使えます。各ソケットの設定と監督プロセスは配備前に運用者が準備し、再起動後も再作成できます。データのバックアップは `config/` と `data/` を対象とします。 [chart の設定](../charts/arun-2.0/README.md)
 

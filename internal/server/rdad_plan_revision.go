@@ -12,6 +12,8 @@ import (
 	"github.com/hakobune8/arun/internal/rdad"
 )
 
+var errProjectNotRegistered = errors.New("waiting for project registration")
+
 // The operator binds a project/WP transition to a binary-pinned Native worker.
 // A signed environment ID or an exact draft digest identifies the allowed use.
 type planRevisionEnvironment struct {
@@ -95,6 +97,9 @@ func receiverPhaseServer(grantPath string) (*Server, error) {
 			continue
 		}
 		b, err := cat.registered(p)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: %w", errProjectNotRegistered, err)
+		}
 		if err != nil {
 			return nil, err
 		}

@@ -66,11 +66,7 @@ func run() error {
 		if *engine != "native" || *id != "" {
 			return errors.New("Native queue requires a Native project without an execution ID")
 		}
-		r, err := server.NativeReceiver(*grant, *worker, *sha)
-		if err != nil {
-			return err
-		}
-		return r.RunNativeQueue(parent, *nativeSocket, *timeout)
+		return server.RunRegisteredNativeQueue(parent, *grant, *worker, *sha, *nativeSocket, *timeout)
 	}
 	ctx, cancel := context.WithTimeout(parent, *timeout)
 	defer cancel()
