@@ -24,8 +24,8 @@ import (
 
 var rootCmd = &cobra.Command{
 	Use:   "arun",
-	Short: "ARUN 2.0 Beta — Linux/Web project server",
-	Long: `ARUN 2.0 Beta runs approved work in registered Git repositories.
+	Short: "ARUN 2.0 — Linux/Web project server",
+	Long: `ARUN 2.0 runs approved work in registered Git repositories.
 Start the server with ARUN_RDAD_PROJECTS=/absolute/path/catalog.json arun serve.
 Sign in to the Web UI to register a project, start its Phase, and review results.
 

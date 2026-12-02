@@ -19,6 +19,8 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -ldflags "-X gi
 FROM golang:1.22-alpine
 
 ARG TARGETARCH
+ARG VERSION=dev
+LABEL org.opencontainers.image.version=$VERSION
 ENV PATH="/usr/local/go/bin:${PATH}"
 
 RUN apk add --no-cache ca-certificates tzdata bash git curl docker-cli nodejs npm && \

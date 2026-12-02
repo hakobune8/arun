@@ -8,6 +8,8 @@ Linux/Web の control plane を1つ起動し、HTTPS の ClusterIP Service を�
 
 パッケージ作成者は `ruby scripts/package-final-chart.rb --image REPOSITORY@sha256:DIGEST --key NAME --keyring SIGNING_KEYRING --output NEW_DIRECTORY` を使い、Git HEAD の chart と配布するイメージを対応付ける。署名済みパッケージにはイメージが設定されている。受け取った運用者が用意する環境別 values の例を示す。
 
+正式版をパッケージ化するときは `--version 2.0.0` を追加する。署名前に、同じ Git コミットから `VERSION=2.0.0` を指定して組み立てたイメージの digest と、各提供プラットフォームでの `arun version` を照合する。パッケージでは chart の `version` と `appVersion` をこの版にそろえる。正式提供時には、稼働 Pod の実イメージも同じ配布記録に照合する。 [導入・更新手順](../../docs/arun-2.0-helm.md)
+
 ```yaml
 publicOrigin: https://arun.example.test
 existingClaim: arun-work

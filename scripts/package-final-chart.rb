@@ -8,7 +8,8 @@ require 'yaml'
 
 options = {}
 parser = OptionParser.new do |opts|
-  opts.banner = 'Usage: ruby scripts/package-final-chart.rb --image REPO@sha256:DIGEST --key NAME --keyring FILE --output NEW_DIRECTORY'
+  opts.banner = 'Usage: ruby scripts/package-final-chart.rb [--version 2.X.Y] --image REPO@sha256:DIGEST --key NAME --keyring FILE --output NEW_DIRECTORY'
+  opts.on('--version NUMBER', 'Final version shared with the approved application image') { |v| options[:version] = v }
   opts.on('--image REF') { |v| options[:image] = v }
   opts.on('--key NAME') { |v| options[:key] = v }
   opts.on('--keyring FILE') { |v| options[:keyring] = File.realpath(v) }
@@ -17,6 +18,8 @@ parser = OptionParser.new do |opts|
 end
 parser.parse!
 abort parser.to_s unless ARGV.empty? && [:image, :key, :keyring, :output].all? { |k| !options[k].to_s.empty? }
+version = options[:version]
+abort 'An explicit Final version must be stable (2.X.Y)' if version && !version.match?(/\A2\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z/)
 repository, digest = options[:image].split('@', 2)
 abort 'Specify a registry/repository and an immutable sha256 image digest' unless
   repository.match?(%r{\A[a-z0-9.-]+(?::[0-9]+)?/(?:[a-z0-9]+[._/-])*[a-z0-9]+\z}) &&
@@ -38,6 +41,10 @@ Dir.mktmpdir('arun-chart-', File.dirname(output)) do |work|
   metadata = File.join(chart, 'Chart.yaml')
   values = File.join(chart, 'values.yaml')
   spec = YAML.safe_load(File.read(metadata))
+  if version
+    spec['version'] = version
+    spec['appVersion'] = version
+  end
   spec['annotations'] ||= {}
   spec['annotations']['arun.hakobune8.github.io/image'] = options[:image]
   spec['annotations']['arun.hakobune8.github.io/source-commit'] = head
