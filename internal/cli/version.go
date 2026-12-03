@@ -22,12 +22,13 @@ import (
 )
 
 // Version is the current ARUN version, set at build time via ldflags.
-var Version = "dev"
+var Version = "2.0.0-beta.2"
 
 var versionCmd = &cobra.Command{
 	Use:   "version",
 	Short: "Print the version number of ARUN",
+	Args:  cobra.NoArgs,
 	Run: func(cmd *cobra.Command, args []string) {
-		fmt.Printf("ARUN %s\n", Version)
+		fmt.Fprintf(cmd.OutOrStdout(), "ARUN %s\n", Version)
 	},
 }

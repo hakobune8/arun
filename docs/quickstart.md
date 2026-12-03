@@ -1,5 +1,7 @@
 # Quick Start
 
+This guide covers ARUN 1.x. See the [ARUN 2.0 product guide](../README.md) for Helm deployment and Web operation.
+
 This guide walks through setting up ARUN and running your first
 coding task end-to-end.
 
@@ -94,7 +96,7 @@ After the run completes, artifacts are saved to
 
 ## 6. Next Steps
 
-- Browse the [CLI reference](README.md#quick-start) for more commands
+- Browse the [CLI reference](https://github.com/hakobune8/arun/tree/v1.6.0#quick-start) for more commands
 - Read the [Agent Definitions](agent-definitions.md) guide
 - Learn about [multi-agent orchestration](orchestrator.md)
 - Set up the [Web UI](api.md) with `arun serve --port 8080`

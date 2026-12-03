@@ -15,8 +15,8 @@
 package cli
 
 import (
+	"strings"
 	"testing"
-	"time"
 )
 
 func TestRootCommand_HasUse(t *testing.T) {
@@ -27,9 +27,7 @@ func TestRootCommand_HasUse(t *testing.T) {
 
 func TestRootCommand_HasSubcommands(t *testing.T) {
 	expected := []string{
-		"version", "run", "review", "issue", "pr", "checks",
-		"ci-fix", "search", "memory", "mcp", "serve", "agent",
-		"orchestrate", "guideline", "completion",
+		"version", "serve", "completion",
 	}
 	for _, name := range expected {
 		cmd, _, err := rootCmd.Find([]string{name})
@@ -53,33 +51,18 @@ func TestCompletionCommand_GeneratesBash(t *testing.T) {
 	}
 }
 
-func TestRunCommand_HasDefinitionFlag(t *testing.T) {
-	flag := runCmd.Flags().Lookup("definition")
-	if flag == nil {
-		t.Fatal("expected run command to expose --definition")
-	}
-}
-
-func TestParseOrchestrateSubtaskTimeout(t *testing.T) {
-	t.Setenv("ARUN_ORCHESTRATE_SUBTASK_TIMEOUT", "")
-	got, err := parseOrchestrateSubtaskTimeout("5m")
-	if err != nil {
-		t.Fatalf("parseOrchestrateSubtaskTimeout() error = %v", err)
-	}
-	if got != 5*time.Minute {
-		t.Fatalf("timeout = %s, want 5m", got)
-	}
-
-	t.Setenv("ARUN_ORCHESTRATE_SUBTASK_TIMEOUT", "2m")
-	got, err = parseOrchestrateSubtaskTimeout("")
-	if err != nil {
-		t.Fatalf("parseOrchestrateSubtaskTimeout(env) error = %v", err)
-	}
-	if got != 2*time.Minute {
-		t.Fatalf("env timeout = %s, want 2m", got)
-	}
-
-	if _, err := parseOrchestrateSubtaskTimeout("bad"); err == nil {
-		t.Fatal("parseOrchestrateSubtaskTimeout(bad) succeeded, want error")
+func TestRetiredOperationsNeverRunAndPointToWeb(t *testing.T) {
+	for _, name := range []string{"agent", "checks", "ci-fix", "evals", "guideline", "issue", "mcp", "memory", "orchestrate", "pr", "review", "run", "search"} {
+		t.Run(name, func(t *testing.T) {
+			cmd, _, err := rootCmd.Find([]string{name})
+			if err != nil || !cmd.Hidden {
+				t.Fatalf("missing retired command %s", name)
+			}
+			rootCmd.SetArgs([]string{name, "old-subcommand", "--anything", "value"})
+			defer rootCmd.SetArgs(nil)
+			if err := rootCmd.Execute(); err == nil || !strings.Contains(err.Error(), "arun serve") || !strings.Contains(err.Error(), "1.x") {
+				t.Fatalf("retired command returned %v", err)
+			}
+		})
 	}
 }

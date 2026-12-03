@@ -1,8 +1,10 @@
 # Pre-Merge Verification
 
-Use the shared Kubernetes environment to verify changes before opening or
-updating a pull request when a change affects orchestration flow, Web UI, API
-behavior, deployment manifests, container contents, or runtime behavior.
+Use the shared Kubernetes environment to verify changes to the deployed ARUN 1.x
+runtime before opening or updating a pull request that affects orchestration,
+the Web UI, the API, deployment manifests, container contents or other runtime
+behavior. The ARUN 2.0 Pilot uses an isolated environment described in
+[ARUN 2.0 validation](arun-2.0-validation.md).
 
 The standard flow is:
 

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: arun
+description: ARUN 2.0 Linux/Web control plane
+type: application
+version: 2.0.0-rc.11
+appVersion: "2.0.0-rc.11"

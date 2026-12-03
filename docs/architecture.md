@@ -2,6 +2,9 @@
 
 ## Overview
 
+This overview covers the ARUN 1.x runtime. For the 2.0 RDAD controller,
+its execution engines and its approval model, see the [ARUN 2.0 guide](arun-2.0.md).
+
 ARUN is a Go runtime for autonomous coding agents. It provides a stable
 agent interface, lifecycle orchestration, tool execution, memory, eventing,
 GitHub integration, and a Kubernetes-ready Web UI.

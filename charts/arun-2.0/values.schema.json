@@ -1,0 +1,66 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["image", "publicOrigin", "existingClaim", "authSecret", "tlsSecret"],
+  "properties": {
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": {
+          "type": "string",
+          "pattern": "^([a-z0-9.-]+(:[0-9]+)?/)?([a-z0-9]+([._-]+[a-z0-9]+)*/)*[a-z0-9]+([._-]+[a-z0-9]+)*$"
+        },
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "publicOrigin": {
+      "type": "string",
+      "description": "External HTTPS origin with optional port and no path.",
+      "pattern": "^https://([a-zA-Z0-9.-]+|\\[[a-fA-F0-9:]+\\])(:[0-9]+)?$"
+    },
+    "existingClaim": {"$ref": "#/definitions/objectName"},
+    "authSecret": {"$ref": "#/definitions/objectName"},
+    "tlsSecret": {"$ref": "#/definitions/objectName"},
+    "githubAppSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
+    "rfcModelSecret": {"oneOf": [{"const": ""}, {"$ref": "#/definitions/objectName"}]},
+    "nativeQueues": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project", "grant", "worker", "workerSHA256"],
+        "properties": {
+          "project": {"type": "string", "maxLength": 48, "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"},
+          "grant": {"type": "string", "pattern": "^/var/lib/arun/config(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+\\.json$"},
+          "worker": {"type": "string", "maxLength": 80, "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"},
+          "workerSHA256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "modelGateway": {
+      "oneOf": [
+        {"type": "object", "maxProperties": 0},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["environment", "secret", "ledgerDirectory"],
+          "properties": {
+            "environment": {"enum": ["rancher-desktop", "operations"]},
+            "secret": {"$ref": "#/definitions/objectName"},
+            "ledgerDirectory": {"type": "string", "pattern": "^/var/lib/arun/data(/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$"}
+          }
+        }
+      ]
+    }
+  },
+  "definitions": {
+    "objectName": {
+      "type": "string",
+      "maxLength": 253,
+      "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$"
+    }
+  }
+}

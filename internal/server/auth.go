@@ -45,6 +45,7 @@ type authConfig struct {
 }
 
 type authUser struct {
+	GitHubID    int64     `json:"githubId,omitempty"`
 	Login       string    `json:"login"`
 	Name        string    `json:"name,omitempty"`
 	AvatarURL   string    `json:"avatarUrl,omitempty"`
@@ -54,11 +55,13 @@ type authUser struct {
 }
 
 type sessionResponse struct {
-	AuthRequired  bool      `json:"authRequired"`
-	Authenticated bool      `json:"authenticated"`
-	User          *authUser `json:"user,omitempty"`
-	LoginURL      string    `json:"loginUrl,omitempty"`
-	LogoutURL     string    `json:"logoutUrl,omitempty"`
+	RDADProjectsEnabled bool      `json:"rdadProjectsEnabled,omitempty"`
+	RDADEnabled         bool      `json:"rdadEnabled,omitempty"`
+	AuthRequired        bool      `json:"authRequired"`
+	Authenticated       bool      `json:"authenticated"`
+	User                *authUser `json:"user,omitempty"`
+	LoginURL            string    `json:"loginUrl,omitempty"`
+	LogoutURL           string    `json:"logoutUrl,omitempty"`
 }
 
 type githubTokenResponse struct {
@@ -103,6 +106,7 @@ type authDevicePollResponse struct {
 }
 
 type githubUserResponse struct {
+	ID        int64  `json:"id"`
 	Login     string `json:"login"`
 	Name      string `json:"name"`
 	AvatarURL string `json:"avatar_url"`
@@ -115,7 +119,7 @@ func loadAuthConfig() authConfig {
 		ClientSecret:  os.Getenv("GITHUB_OAUTH_CLIENT_SECRET"),
 		RedirectURL:   strings.TrimSpace(os.Getenv("GITHUB_OAUTH_CALLBACK_URL")),
 		SessionSecret: os.Getenv("ARUN_SESSION_SECRET"),
-		OAuthScope:    envOrDefault("GITHUB_OAUTH_SCOPE", "read:user repo workflow"),
+		OAuthScope:    envOrDefault("GITHUB_OAUTH_SCOPE", "read:user"),
 		AuthorizeURL:  envOrDefault("GITHUB_OAUTH_AUTHORIZE_URL", "https://github.com/login/oauth/authorize"),
 		TokenURL:      envOrDefault("GITHUB_OAUTH_TOKEN_URL", "https://github.com/login/oauth/access_token"),
 		DeviceCodeURL: envOrDefault("GITHUB_OAUTH_DEVICE_CODE_URL", "https://github.com/login/device/code"),
@@ -199,11 +203,13 @@ func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	user, _ := s.userFromRequest(r)
 	_ = json.NewEncoder(w).Encode(sessionResponse{
-		AuthRequired:  s.auth.enabled(),
-		Authenticated: user != nil,
-		User:          publicAuthUser(user),
-		LoginURL:      "/auth/login",
-		LogoutURL:     "/auth/logout",
+		RDADEnabled:         s.rdadPath != "" || s.rdadProjectsPath != "",
+		RDADProjectsEnabled: s.rdadProjectsPath != "",
+		AuthRequired:        s.auth.enabled(),
+		Authenticated:       user != nil,
+		User:                publicAuthUser(user),
+		LoginURL:            "/auth/login",
+		LogoutURL:           "/auth/logout",
 	}) //nolint:errcheck // best-effort response
 }
 
@@ -230,8 +236,19 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	state := randomToken()
-	http.SetCookie(w, signedCookie(stateCookieName, state, 10*time.Minute, s.auth.SessionSecret))
+	const loginLifetime = 10 * time.Minute
+	now := time.Now().UTC()
+	state := oauthLoginState{Nonce: randomToken(), ExpiresAt: now.Add(loginLifetime)}
+	if redirect := projectReturnFragment(r.URL.Query().Get("returnTo")); redirect != "" {
+		state.ReturnTo = redirect
+		state.ReturnUntil = now.Add(5 * time.Minute)
+	}
+	stateJSON, err := json.Marshal(state)
+	if err != nil {
+		http.Error(w, "create OAuth state", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, signedCookie(stateCookieName, string(stateJSON), loginLifetime, s.auth.SessionSecret))
 	u, err := url.Parse(s.auth.AuthorizeURL)
 	if err != nil {
 		http.Error(w, "invalid authorize URL", http.StatusInternalServerError)
@@ -241,7 +258,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("client_id", s.auth.ClientID)
 	q.Set("redirect_uri", s.auth.RedirectURL)
 	q.Set("scope", s.auth.OAuthScope)
-	q.Set("state", state)
+	q.Set("state", state.Nonce)
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
@@ -257,13 +274,13 @@ func (s *Server) handleAuthDeviceStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.auth.deviceFlowConfigured() {
-		_ = appendAuditEvent(&auditEvent{Actor: "anonymous", Action: "auth.device.start", Target: "github/oauth-device", Outcome: auditOutcomeDenied, Message: "device flow is not configured"}) //nolint:errcheck // best-effort audit
+		slog.Info("authentication", "actor", "anonymous", "action", "auth.device.start", "outcome", auditOutcomeDenied)
 		http.Error(w, "GitHub OAuth device flow is not configured", http.StatusServiceUnavailable)
 		return
 	}
 	device, err := s.requestGitHubDeviceCode(r.Context())
 	if err != nil {
-		_ = appendAuditEvent(&auditEvent{Actor: "anonymous", Action: "auth.device.start", Target: "github/oauth-device", Outcome: auditOutcomeFailure, Message: err.Error()}) //nolint:errcheck // best-effort audit
+		slog.Info("authentication", "actor", "anonymous", "action", "auth.device.start", "outcome", auditOutcomeFailure)
 		http.Error(w, "request GitHub device code: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -280,7 +297,7 @@ func (s *Server) handleAuthDeviceStart(w http.ResponseWriter, r *http.Request) {
 		Interval:                interval,
 		Scope:                   s.auth.OAuthScope,
 	}) //nolint:errcheck // best-effort response
-	_ = appendAuditEvent(&auditEvent{Actor: "anonymous", Action: "auth.device.start", Target: "github/oauth-device", Outcome: auditOutcomeSuccess, Message: "scope=" + s.auth.OAuthScope}) //nolint:errcheck // best-effort audit
+	slog.Info("authentication", "actor", "anonymous", "action", "auth.device.start", "outcome", auditOutcomeSuccess)
 }
 
 func (s *Server) handleAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
@@ -309,17 +326,16 @@ func (s *Server) handleAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		_ = appendAuditEvent(&auditEvent{Actor: "anonymous", Action: "auth.device.poll", Target: "github/oauth-device", Outcome: auditOutcomeFailure, Message: err.Error()}) //nolint:errcheck // best-effort audit
+		slog.Info("authentication", "actor", "anonymous", "action", "auth.device.poll", "outcome", auditOutcomeFailure)
 		http.Error(w, "exchange GitHub device code: "+err.Error(), http.StatusBadGateway)
 		return
 	}
 	user, err := s.fetchGitHubUser(r.Context(), token)
 	if err != nil {
-		_ = appendAuditEvent(&auditEvent{Actor: "anonymous", Action: "auth.device.poll", Target: "github/oauth-device", Outcome: auditOutcomeFailure, Message: err.Error()}) //nolint:errcheck // best-effort audit
+		slog.Info("authentication", "actor", "anonymous", "action", "auth.device.poll", "outcome", auditOutcomeFailure)
 		http.Error(w, "fetch GitHub user: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	user.AccessToken = token
 	user.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
 	session, err := json.Marshal(user)
 	if err != nil {
@@ -332,7 +348,7 @@ func (s *Server) handleAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
 		Scope:  s.auth.OAuthScope,
 		User:   publicAuthUser(user),
 	}) //nolint:errcheck // best-effort response
-	_ = appendAuditEvent(&auditEvent{Actor: user.Login, Action: "auth.device.poll", Target: "github/oauth-device", Outcome: auditOutcomeSuccess, Message: "scope=" + s.auth.OAuthScope}) //nolint:errcheck // best-effort audit
+	slog.Info("authentication", "actor", user.Login, "action", "auth.device.poll", "outcome", auditOutcomeSuccess)
 }
 
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +359,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	state := r.URL.Query().Get("state")
 	code := r.URL.Query().Get("code")
 	expected, err := s.readSignedCookie(r, stateCookieName)
-	if err != nil || state == "" || !hmac.Equal([]byte(state), []byte(expected)) {
+	var login oauthLoginState
+	now := time.Now().UTC()
+	if err != nil || state == "" || json.Unmarshal([]byte(expected), &login) != nil ||
+		!hmac.Equal([]byte(state), []byte(login.Nonce)) || !now.Before(login.ExpiresAt) {
 		http.Error(w, "invalid OAuth state", http.StatusBadRequest)
 		return
 	}
@@ -362,7 +381,6 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "fetch GitHub user: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	user.AccessToken = token
 	user.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
 	session, err := json.Marshal(user)
 	if err != nil {
@@ -371,13 +389,17 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, signedCookie(sessionCookieName, string(session), 24*time.Hour, s.auth.SessionSecret))
 	http.SetCookie(w, expiredCookie(stateCookieName))
-	http.Redirect(w, r, "/", http.StatusFound)
+	destination := "/"
+	if now.Before(login.ReturnUntil) {
+		destination += projectReturnFragment(login.ReturnTo)
+	}
+	http.Redirect(w, r, destination, http.StatusFound)
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	user, _ := s.userFromRequest(r)
 	http.SetCookie(w, expiredCookie(sessionCookieName))
-	_ = appendAuditEvent(&auditEvent{Actor: actorLogin(user), Action: "auth.logout", Target: "session", Outcome: auditOutcomeSuccess, Message: "session token removed"}) //nolint:errcheck // best-effort audit
+	slog.Info("authentication", "actor", actorLogin(user), "action", "auth.logout", "outcome", auditOutcomeSuccess)
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
@@ -559,6 +581,7 @@ func (s *Server) fetchGitHubUser(ctx context.Context, token string) (*authUser, 
 	}
 	return &authUser{
 		Login:     ghUser.Login,
+		GitHubID:  ghUser.ID,
 		Name:      ghUser.Name,
 		AvatarURL: ghUser.AvatarURL,
 		HTMLURL:   ghUser.HTMLURL,

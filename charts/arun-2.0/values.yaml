@@ -1,0 +1,16 @@
+# Select the signed image and the operator-provisioned objects for this environment.
+image:
+  repository: ghcr.io/hakobune8/arun
+  digest: ""
+publicOrigin: ""
+existingClaim: ""
+authSecret: ""
+tlsSecret: ""
+# Existing GitHub App Secret for linking repositories and working with Issues.
+githubAppSecret: ""
+# Existing model gateway Secret for RFC preparation.
+rfcModelSecret: ""
+# In managed Final trials, the operator supplies a ledger path and a separate model Secret.
+modelGateway: {}
+# Optional per-project brokers. The socket directory is prepared by the operator.
+nativeQueues: []

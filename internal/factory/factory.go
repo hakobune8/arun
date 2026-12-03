@@ -55,6 +55,14 @@ func (f *Factory) LoadProfile(path string) (*profile.Profile, error) {
 
 // CreateAgent creates a fully initialized agent instance from an agent definition.
 func (f *Factory) CreateAgent(def *AgentDef) (*AgentInstance, error) {
+	return f.CreateAgentWithClient(def, llm.NewLiteLLMClient(f.llmConfig))
+}
+
+// CreateAgentWithClient builds the usual tool registry and profile for a supplied backend.
+func (f *Factory) CreateAgentWithClient(def *AgentDef, llmClient llm.LLMClient) (*AgentInstance, error) {
+	if llmClient == nil {
+		return nil, fmt.Errorf("LLM client is required")
+	}
 	var prof *profile.Profile
 	var ok bool
 	if def.Profile != "" {
@@ -81,8 +89,6 @@ func (f *Factory) CreateAgent(def *AgentDef) (*AgentInstance, error) {
 	if def.Limits.MaxRetries > 0 {
 		prof.Limits.MaxRetries = def.Limits.MaxRetries
 	}
-
-	llmClient := llm.NewLiteLLMClient(f.llmConfig)
 
 	registry := tools.NewRegistry()
 	policy := safety.NewCommandPolicy(prof.Tools.DenyCommands)

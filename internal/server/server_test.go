@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -51,8 +52,8 @@ func TestServer_ServerAddr(t *testing.T) {
 	if s.server == nil {
 		t.Fatal("http.Server is nil")
 	}
-	if s.server.Addr != ":9999" {
-		t.Errorf("Addr = %q, want %q", s.server.Addr, ":9999")
+	if s.server.Addr != "127.0.0.1:9999" {
+		t.Errorf("Addr = %q, want %q", s.server.Addr, "127.0.0.1:9999")
 	}
 }
 
@@ -156,7 +157,7 @@ func TestServer_HealthEndpoint(t *testing.T) {
 
 func TestServer_AgentsEndpoint_ReturnsList(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	assertArrayLen(t, w.Body.Bytes(), 15)
@@ -164,7 +165,7 @@ func TestServer_AgentsEndpoint_ReturnsList(t *testing.T) {
 
 func TestServer_AgentsEndpoint_GoBackendExists(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents", nil)
 	var agents []map[string]interface{}
 	if err := json.Unmarshal(w.Body.Bytes(), &agents); err != nil {
@@ -190,7 +191,7 @@ func TestServer_AgentsEndpoint_GoBackendExists(t *testing.T) {
 
 func TestServer_AgentsEndpoint_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/agents?uiLanguage=ja", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	var agents []map[string]interface{}
@@ -217,14 +218,14 @@ func TestServer_AgentsEndpoint_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
 
 func TestServer_SearchEndpoint_NoQuery(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/search", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_SearchEndpoint_WithQuery(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/search?q=test", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	assertArrayLen(t, w.Body.Bytes(), 0)
@@ -232,7 +233,7 @@ func TestServer_SearchEndpoint_WithQuery(t *testing.T) {
 
 func TestServer_RepositoryMemoryLifecycle(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	createBody := []byte(`{"repo":"owner/repo","baseBranch":"main","type":"validation","content":"Run go test ./...","status":"pending"}`)
 	w := serveRequest(s, "POST", "/api/repository-memory", createBody)
@@ -342,7 +343,7 @@ func TestRepositoryMemory_PlanningContextAndProposals(t *testing.T) {
 
 func TestServer_RepositoryGuidelineLifecycle(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	createBody := []byte(`{"repo":"owner/repo","baseBranch":"main","title":"Server APIs","type":"architecture","content":"Place handlers under internal/server.","required":true}`)
 	w := serveRequest(s, "POST", "/api/repository-guidelines", createBody)
@@ -523,7 +524,7 @@ func TestRepositoryContextSearch_ScopesSourcesByRepository(t *testing.T) {
 
 func TestServer_SearchEndpoint_RepositoryContext(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	store, err := repositoryMemoryStore()
 	if err != nil {
 		t.Fatal(err)
@@ -652,7 +653,7 @@ func TestRepositoryContextSearch_KubernetesLogsRedact(t *testing.T) {
 
 func TestServer_RunsEndpoint_ReturnsEmptyList(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	// Should return [] not null
@@ -664,7 +665,7 @@ func TestServer_RunsEndpoint_ReturnsEmptyList(t *testing.T) {
 
 func TestServer_CreateRun_MissingAgent(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"task":"test task"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -672,7 +673,7 @@ func TestServer_CreateRun_MissingAgent(t *testing.T) {
 
 func TestServer_CreateRun_MissingTask(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"go-backend"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -680,7 +681,7 @@ func TestServer_CreateRun_MissingTask(t *testing.T) {
 
 func TestServer_CreateRun_InvalidAgent(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"nonexistent","task":"test"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusBadRequest)
@@ -688,7 +689,7 @@ func TestServer_CreateRun_InvalidAgent(t *testing.T) {
 
 func TestServer_CreateRun_ValidRequest(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	body := `{"agent":"go-backend","task":"add feature","description":"test"}`
 	w := serveRequest(s, "POST", "/api/runs", []byte(body))
 	assertStatus(t, w.Code, http.StatusOK)
@@ -705,7 +706,7 @@ func TestServer_CreateRun_ValidRequest(t *testing.T) {
 
 func TestServer_RunDetail_NotFound(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/run-0123456789abcdef", nil)
 	assertStatus(t, w.Code, http.StatusOK) // returns empty artifacts, not error
 	var resp map[string]interface{}
@@ -719,7 +720,7 @@ func TestServer_RunDetail_NotFound(t *testing.T) {
 
 func TestServer_RunDetail_RejectsInvalidID(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/not-a-run-id", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
@@ -741,7 +742,7 @@ func TestServer_RunDetail_RedactsArtifacts(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/runs/"+runID, nil)
 	assertStatus(t, w.Code, http.StatusOK)
 	if strings.Contains(w.Body.String(), "ghp_123456789012345678901234567890123456") {
@@ -753,21 +754,21 @@ func TestServer_RunDetail_RedactsArtifacts(t *testing.T) {
 
 func TestServer_GitHub_MissingRepo(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/issues", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func TestServer_GitHub_InvalidRepo(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/issues?repo=invalid", nil)
 	assertStatus(t, w.Code, http.StatusBadRequest)
 }
 
 func testGitHubEndpoint(t *testing.T, path string) {
 	t.Helper()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", path, nil)
 	// GitHub API may be unavailable on CI (no token), so accept 500
 	if w.Code != http.StatusOK && w.Code != http.StatusInternalServerError {
@@ -811,7 +812,7 @@ func TestServer_GitHub_EmptyListsReturnArrays(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	for _, path := range []string{
 		"/api/github/issues?repo=owner/repo",
 		"/api/github/pulls?repo=owner/repo",
@@ -836,7 +837,7 @@ func TestServer_GitHub_ChecksReturnCheckRuns(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/checks?repo=owner/repo&ref=main", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 
@@ -864,7 +865,7 @@ func TestServer_GitHub_Repositories(t *testing.T) {
 	defer api.Close()
 	t.Setenv("GITHUB_API_URL", api.URL)
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/repositories", nil)
 	assertStatus(t, w.Code, http.StatusOK)
 
@@ -908,7 +909,7 @@ func TestServer_GitHub_RepositoriesUsesOAuthToken(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequestAs(s, "GET", "/api/github/repositories", nil, &authUser{
 		Login:       "alice",
 		AccessToken: "oauth-token",
@@ -940,7 +941,7 @@ func TestServer_AuthSessionDoesNotExposeAccessToken(t *testing.T) {
 	}
 }
 
-func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
+func TestServer_AuthDeviceFlowCreatesIdentitySession(t *testing.T) {
 	var tokenPolls int
 	var sawDeviceScope string
 	oauth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -968,7 +969,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":"authorization_pending","error_description":"waiting"}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"access_token":"device-token","token_type":"bearer","scope":"read:user,repo,workflow"}`))
+			_, _ = w.Write([]byte(`{"access_token":"device-token","token_type":"bearer","scope":"read:user"}`))
 		case "/user":
 			if got := r.Header.Get("Authorization"); got != "Bearer device-token" {
 				t.Fatalf("Authorization = %q", got)
@@ -984,6 +985,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
+	t.Setenv("GITHUB_OAUTH_SCOPE", "")
 	t.Setenv("GITHUB_OAUTH_CLIENT_ID", "client-id")
 	t.Setenv("GITHUB_OAUTH_DEVICE_CODE_URL", oauth.URL+"/login/device/code")
 	t.Setenv("GITHUB_OAUTH_TOKEN_URL", oauth.URL+"/login/oauth/access_token")
@@ -995,8 +997,8 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	if !strings.Contains(start.Body.String(), `"userCode":"ABCD-1234"`) {
 		t.Fatalf("start response = %s", start.Body.String())
 	}
-	if !strings.Contains(sawDeviceScope, "workflow") {
-		t.Fatalf("scope = %q, want workflow", sawDeviceScope)
+	if sawDeviceScope != "read:user" {
+		t.Fatalf("scope = %q, want read:user", sawDeviceScope)
 	}
 
 	pending := serveRequest(s, "POST", "/api/auth/device/poll", []byte(`{"deviceCode":"device-123"}`))
@@ -1010,7 +1012,7 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	if !strings.Contains(done.Body.String(), `"status":"authenticated"`) || strings.Contains(done.Body.String(), "device-token") {
 		t.Fatalf("authenticated response = %s", done.Body.String())
 	}
-	if !strings.Contains(done.Body.String(), `"scope":"read:user repo workflow"`) {
+	if !strings.Contains(done.Body.String(), `"scope":"read:user"`) {
 		t.Fatalf("authenticated response = %s, want requested scope", done.Body.String())
 	}
 	if len(done.Result().Cookies()) == 0 {
@@ -1020,31 +1022,22 @@ func TestServer_AuthDeviceFlowCreatesSessionWithWorkflowScope(t *testing.T) {
 	for _, cookie := range done.Result().Cookies() {
 		req.AddCookie(cookie)
 	}
+	savedUser, err := s.userFromRequest(req)
+	if err != nil || savedUser == nil || savedUser.Login != "alice" || savedUser.AccessToken != "" {
+		t.Fatal("session must identify the user without retaining the provider token")
+	}
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 	assertStatus(t, w.Code, http.StatusOK)
 	if !strings.Contains(w.Body.String(), `"login":"alice"`) || strings.Contains(w.Body.String(), "device-token") {
 		t.Fatalf("session response = %s", w.Body.String())
 	}
-	events, err := listAuditEvents(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var sawStart, sawSuccess bool
-	for _, event := range events {
-		if event.Action == "auth.device.start" && event.Outcome == auditOutcomeSuccess && strings.Contains(event.Message, "workflow") {
-			sawStart = true
-		}
-		if event.Action == "auth.device.poll" && event.Actor == "alice" && event.Outcome == auditOutcomeSuccess && strings.Contains(event.Message, "workflow") {
-			sawSuccess = true
-		}
-	}
-	if !sawStart || !sawSuccess {
-		t.Fatalf("audit events = %+v, want device start and success", events)
+	if _, err := os.Stat(auditPath()); !os.IsNotExist(err) {
+		t.Fatalf("device login touched 1.x audit storage: %v", err)
 	}
 }
 
-func TestServer_AuthLogoutAuditsTokenRemoval(t *testing.T) {
+func TestServer_AuthLogoutClearsSession(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
@@ -1062,15 +1055,12 @@ func TestServer_AuthLogoutAuditsTokenRemoval(t *testing.T) {
 	w := httptest.NewRecorder()
 	s.server.Handler.ServeHTTP(w, req)
 	assertStatus(t, w.Code, http.StatusFound)
-	events, err := listAuditEvents(10)
-	if err != nil {
-		t.Fatal(err)
+	cookies := w.Result().Cookies()
+	if len(cookies) != 1 || cookies[0].Name != sessionCookieName || cookies[0].MaxAge >= 0 || cookies[0].Value != "" {
+		t.Fatalf("logout did not clear the session")
 	}
-	if len(events) == 0 || events[0].Action != "auth.logout" || events[0].Actor != "alice" || !strings.Contains(events[0].Message, "token removed") {
-		t.Fatalf("audit events = %+v, want logout token removal", events)
-	}
-	if strings.Contains(fmt.Sprint(events), "secret-token") {
-		t.Fatalf("audit events leaked token: %+v", events)
+	if _, err := os.Stat(auditPath()); !os.IsNotExist(err) {
+		t.Fatalf("logout touched 1.x audit storage: %v", err)
 	}
 }
 
@@ -1111,51 +1101,12 @@ func TestServer_FetchGitHubUserRetriesUnauthorizedBearerWithTokenScheme(t *testi
 
 func TestServer_GitHub_UnknownResource(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	w := serveRequest(s, "GET", "/api/github/unknown?repo=hakobune8/arun", nil)
 	assertStatus(t, w.Code, http.StatusNotFound)
 }
 
 // --- Orchestrate ---
-
-func TestServer_Orchestrate_RequiresPOST(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	w := serveRequest(s, "GET", "/api/orchestrate", nil)
-	assertStatus(t, w.Code, http.StatusMethodNotAllowed)
-}
-
-func TestServer_Orchestrate_MissingAgents(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	body := `{"task":"test"}`
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
-
-func TestServer_Orchestrate_MissingTask(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	body := `{"agents":["go-backend"]}`
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
-
-func TestServer_Orchestrate_InvalidAgent(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	body := `{"agents":["nonexistent"],"task":"test"}`
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
-
-func TestServer_Orchestrate_InvalidRepo(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	body := `{"agents":["go-backend"],"repo":"/path/that/does/not/exist","task":"test"}`
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte(body))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
 
 func TestResolveOrchestrateRepo_CurrentDirectory(t *testing.T) {
 	t.Parallel()
@@ -1285,86 +1236,6 @@ func TestValidateGitRef(t *testing.T) {
 	}
 }
 
-func TestServer_Orchestrate_InvalidJSON(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte("{invalid}"))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
-
-func TestServer_Orchestrate_EmptyBody(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	w := serveRequest(s, "POST", "/api/orchestrate", []byte(""))
-	assertStatus(t, w.Code, http.StatusBadRequest)
-}
-
-func TestServer_Orchestrates_EmptyList(t *testing.T) {
-	t.Setenv("ARUN_HOME", shortTestDir(t))
-	s := NewServer(0)
-	w := serveRequest(s, "GET", "/api/orchestrates", nil)
-	assertStatus(t, w.Code, http.StatusOK)
-	if strings.TrimSpace(w.Body.String()) != "[]" {
-		t.Fatalf("body = %s, want []", w.Body.String())
-	}
-}
-
-func TestServer_Orchestrates_ReturnsLightweightSummaries(t *testing.T) {
-	t.Setenv("ARUN_HOME", shortTestDir(t))
-	now := time.Now().UTC().Truncate(time.Second)
-	record := &orchestrationRecord{
-		ID:         "run-0123456789abcdef",
-		Repo:       "owner/repo",
-		BaseBranch: "main",
-		Task:       "large task",
-		Agents:     []string{"go-backend"},
-		Status:     "running",
-		Plan: &orchestrator.TaskPlan{Subtasks: []orchestrator.Subtask{{
-			ID:          "step-1",
-			Description: strings.Repeat("plan payload", 100),
-		}}},
-		Subtasks: []orchestrationSubtaskState{{
-			ID:     "step-1",
-			Status: "running",
-		}},
-		Results: []orchestrator.SubtaskResult{{
-			SubtaskID: "step-1",
-			Output:    strings.Repeat("result payload", 100),
-		}},
-		Events: []orchestrationEvent{{
-			Timestamp: now,
-			Type:      "subtask.completed",
-			Message:   strings.Repeat("event payload", 100),
-		}},
-		Summary:   strings.Repeat("summary payload", 100),
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := saveOrchestrationRecord(record); err != nil {
-		t.Fatalf("saveOrchestrationRecord() error = %v", err)
-	}
-
-	s := NewServer(0)
-	w := serveRequest(s, "GET", "/api/orchestrates", nil)
-	assertStatus(t, w.Code, http.StatusOK)
-	var records []map[string]any
-	if err := json.Unmarshal(w.Body.Bytes(), &records); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(records) != 1 {
-		t.Fatalf("records = %d, want 1", len(records))
-	}
-	got := records[0]
-	for _, key := range []string{"plan", "subtasks", "results", "events", "summary"} {
-		if _, ok := got[key]; ok {
-			t.Fatalf("list response includes heavyweight key %q: %s", key, w.Body.String())
-		}
-	}
-	if got["id"] != record.ID || got["status"] != record.Status || got["task"] != record.Task {
-		t.Fatalf("summary = %+v, want id/status/task", got)
-	}
-}
-
 func TestOrchestrationRecordStore_RoundTrip(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
 	now := time.Now().UTC().Truncate(time.Second)
@@ -1411,135 +1282,6 @@ func TestOrchestrationRecordStore_RoundTrip(t *testing.T) {
 	}
 	if len(records) != 1 || records[0].ID != record.ID {
 		t.Fatalf("records = %+v, want one %s", records, record.ID)
-	}
-}
-
-func TestServer_OrchestrateTemplates_ReturnsBuiltIns(t *testing.T) {
-	s := NewServer(0)
-	w := serveRequest(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"","baseBranch":"main"}`))
-	assertStatus(t, w.Code, http.StatusOK)
-	var templates []scenarioTemplate
-	if err := json.Unmarshal(w.Body.Bytes(), &templates); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if len(templates) < 9 {
-		t.Fatalf("templates = %d, want at least 9", len(templates))
-	}
-	if templates[0].ID == "" || templates[0].TaskTemplate == "" || len(templates[0].Agents) == 0 {
-		t.Fatalf("template missing required fields: %+v", templates[0])
-	}
-	var scrum *scenarioTemplate
-	for i := range templates {
-		if templates[i].ID == "three-sprint-agile-scrum" {
-			scrum = &templates[i]
-			break
-		}
-	}
-	if scrum == nil {
-		t.Fatalf("three-sprint-agile-scrum template not found: %+v", templates)
-		return
-	}
-	if scrum.CreatePullRequest || scrum.Strategy != "sequential" || !strings.Contains(scrum.TaskTemplate, "Sprint 3") {
-		t.Fatalf("scrum template defaults = %+v", scrum)
-	}
-	if strings.Contains(scrum.TaskTemplate, "Japanese stakeholder report") {
-		t.Fatalf("scrum template should not force a Japanese stakeholder report")
-	}
-	if scrum.Limits.MaxDuration != "45m" || scrum.Limits.MaxSubtasks != 18 || scrum.Limits.MaxConcurrentRepoRun != 1 {
-		t.Fatalf("scrum limits = %+v, want 45m/18/1", scrum.Limits)
-	}
-	for _, want := range []string{"analyst", "release-manager", "reviewer", "qa", "reporter"} {
-		if !containsString(scrum.Agents, want) {
-			t.Fatalf("scrum agents = %+v, want %s", scrum.Agents, want)
-		}
-	}
-
-	var heavy *scenarioTemplate
-	for i := range templates {
-		if templates[i].ID == "implementation-heavy-scrum" {
-			heavy = &templates[i]
-			break
-		}
-	}
-	if heavy == nil {
-		t.Fatalf("implementation-heavy-scrum template not found: %+v", templates)
-		return
-	}
-	if !heavy.CreateIssue || !heavy.CreatePullRequest || heavy.Strategy != "sequential" || !strings.Contains(heavy.TaskTemplate, "build-first") {
-		t.Fatalf("implementation-heavy-scrum defaults = %+v", heavy)
-	}
-	if strings.Contains(heavy.TaskTemplate, "Japanese stakeholder report") {
-		t.Fatalf("implementation-heavy-scrum template should not force a Japanese stakeholder report")
-	}
-	for _, want := range []string{"Go HTTP server", "Helm chart", "Kubernetes manifests", "GitHub Actions CI", "Quality bar", "Acceptance criteria", "repository layout", ".gitignore", "duplicated documentation", "product-centered", "source of truth", "Product coherence status"} {
-		if !strings.Contains(heavy.TaskTemplate, want) {
-			t.Fatalf("implementation-heavy-scrum task missing %q", want)
-		}
-	}
-	if heavy.Limits.MaxDuration != "180m" || heavy.Limits.MaxSubtasks != 30 || heavy.Limits.MaxConcurrentRepoRun != 1 {
-		t.Fatalf("implementation-heavy-scrum limits = %+v, want 180m/30/1", heavy.Limits)
-	}
-	for _, want := range []string{"analyst", "go-backend", "frontend", "docs", "qa", "reviewer", "release-manager", "docker", "helm", "kubernetes", "devops"} {
-		if !containsString(heavy.Agents, want) {
-			t.Fatalf("implementation-heavy-scrum agents = %+v, want %s", heavy.Agents, want)
-		}
-	}
-}
-
-func TestServer_OrchestrateTemplates_LocalizesBuiltInsForJapaneseUI(t *testing.T) {
-	s := NewServer(0)
-	w := serveRequest(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"","baseBranch":"main","uiLanguage":"ja"}`))
-	assertStatus(t, w.Code, http.StatusOK)
-	var templates []scenarioTemplate
-	if err := json.Unmarshal(w.Body.Bytes(), &templates); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	var heavy *scenarioTemplate
-	for i := range templates {
-		if templates[i].ID == "implementation-heavy-scrum" {
-			heavy = &templates[i]
-			break
-		}
-	}
-	if heavy == nil {
-		t.Fatalf("implementation-heavy-scrum template not found: %+v", templates)
-	}
-	if heavy.Name != "実装重視 Scrum" || heavy.OutputLanguage != "ja" {
-		t.Fatalf("localized heavy template = %+v", heavy)
-	}
-	if !strings.Contains(heavy.Description, "sandbox リポジトリ") {
-		t.Fatalf("localized heavy description = %q", heavy.Description)
-	}
-	for _, want := range []string{"Quality bar", "acceptance criteria", "Fresh checkout", "repository layout", ".gitignore", "重複 documentation", "product-centered", "source of truth", "Product coherence status"} {
-		if !strings.Contains(heavy.TaskTemplate, want) {
-			t.Fatalf("localized implementation-heavy-scrum task missing %q", want)
-		}
-	}
-	if !strings.Contains(heavy.TaskTemplate, "{{repo}} の {{baseBranch}} 上で") || !strings.Contains(heavy.TaskTemplate, "出力言語: 日本語。") {
-		t.Fatalf("localized heavy task missing language instruction: %q", heavy.TaskTemplate)
-	}
-	if strings.Contains(heavy.TaskTemplate, "Run an implementation-heavy agile scrum workflow") {
-		t.Fatalf("localized heavy task should not keep English leading sentence: %q", heavy.TaskTemplate)
-	}
-}
-
-func TestServer_OrchestrateTemplates_ReturnsBuiltInsWhenRepositoryUnavailable(t *testing.T) {
-	t.Setenv("ARUN_AUTH_REQUIRED", "true")
-	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	s := NewServer(0)
-	w := serveRequestAs(s, "POST", "/api/orchestrate/templates", []byte(`{"repo":"not-a-valid-repo","baseBranch":"main"}`), &authUser{
-		Login:       "alice",
-		AccessToken: "oauth-token",
-		ExpiresAt:   time.Now().UTC().Add(time.Hour),
-	})
-	assertStatus(t, w.Code, http.StatusOK)
-
-	var templates []scenarioTemplate
-	if err := json.Unmarshal(w.Body.Bytes(), &templates); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if !containsScenarioTemplate(templates, "three-sprint-agile-scrum") {
-		t.Fatalf("templates missing built-in scrum template: %+v", templates)
 	}
 }
 
@@ -2068,15 +1810,6 @@ func runGitTestCommand(t *testing.T, dir string, args ...string) string {
 	return string(out)
 }
 
-func containsScenarioTemplate(templates []scenarioTemplate, id string) bool {
-	for i := range templates {
-		if templates[i].ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 func TestServer_ResolveOrchestrationStagePresets_UsesRecommendedPresets(t *testing.T) {
 	t.Setenv("ARUN_LLM_DEFAULT_PRESET", "staips")
 	t.Setenv("ARUN_LLM_PRESETS", `[
@@ -2087,7 +1820,7 @@ func TestServer_ResolveOrchestrationStagePresets_UsesRecommendedPresets(t *testi
 		{"id":"smoke","name":"Smoke","provider":"litellm","baseUrl":"http://litellm:4000","model":"smoke"},
 		{"id":"reporting","name":"Reporting","provider":"litellm","baseUrl":"http://litellm:4000","model":"reporter"}
 	]`)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	routing := s.resolveOrchestrationStagePresets([]string{"go-backend", "reviewer", "qa", "analyst", "reporter"}, "staips")
 
 	if !routing.enabled {
@@ -2121,7 +1854,7 @@ func TestServer_ResolveOrchestrationStagePresets_UsesRecommendedPresets(t *testi
 func TestServer_ResolveOrchestrationStagePresets_FallsBackToSelectedPreset(t *testing.T) {
 	t.Setenv("ARUN_LLM_DEFAULT_PRESET", "staips")
 	t.Setenv("ARUN_LLM_PRESETS", `[{"id":"staips","name":"STAIPS","provider":"litellm","baseUrl":"http://litellm:4000","model":"default"}]`)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	routing := s.resolveOrchestrationStagePresets([]string{"go-backend", "reviewer"}, "staips")
 
 	if len(routing.records) != 3 {
@@ -2346,7 +2079,7 @@ func TestEnforceGovernancePlan_RejectsTooManySubtasks(t *testing.T) {
 
 func TestServer_EnforceGovernanceBeforeStartRejectsRepoConcurrency(t *testing.T) {
 	t.Setenv("ARUN_HOME", shortTestDir(t))
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	now := time.Now().UTC()
 	active := &orchestrationRecord{
 		ID:         "run-1111111111111111",
@@ -2934,24 +2667,17 @@ func TestServer_ServesIndexHTML(t *testing.T) {
 	if !strings.Contains(body, "ARUN") {
 		t.Error("index.html does not contain 'ARUN'")
 	}
-	if !strings.Contains(body, "Orchestrates") {
-		t.Error("index.html does not contain 'Orchestrates'")
+	if !strings.Contains(body, `id="root"`) {
+		t.Fatal("index.html missing the application root")
 	}
-}
-
-func TestServer_IndexHTML_HasPrimaryNavLinks(t *testing.T) {
-	t.Parallel()
-	s := NewServer(0)
-	w := serveRequest(s, "GET", "/", nil)
-	body := w.Body.String()
-	links := []string{"Orchestrates", "Agents"}
-	for _, link := range links {
-		if !strings.Contains(body, link) {
-			t.Errorf("index.html missing nav link: %s", link)
-		}
+	entry := regexp.MustCompile(`<script[^>]*src="(/assets/[^"]+\.js)"`).FindStringSubmatch(body)
+	if len(entry) != 2 {
+		t.Fatal("index.html missing the application entry script")
 	}
-	if strings.Contains(body, `data-page="dashboard"`) || strings.Contains(body, `data-page="github"`) {
-		t.Error("index.html should not expose dashboard or github as top-level pages")
+	script := serveRequest(s, "GET", entry[1], nil)
+	assertStatus(t, script.Code, http.StatusOK)
+	if !strings.Contains(script.Header().Get("Content-Type"), "javascript") {
+		t.Fatal("embedded entry script was not served as JavaScript")
 	}
 }
 
@@ -3055,7 +2781,7 @@ func TestGenerateID_Unique(t *testing.T) {
 
 func TestServer_JSONEndpoints(t *testing.T) {
 	t.Parallel()
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 	endpoints := []struct {
 		method string
 		path   string
@@ -3095,13 +2821,12 @@ func TestServer_AuthDisabledByDefault(t *testing.T) {
 func TestServer_AuthRequiredProtectsWorkAPIs(t *testing.T) {
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	protected := []string{
 		"/api/runs",
 		"/api/search?q=test",
 		"/api/github/issues?repo=owner/repo",
-		"/api/orchestrates",
 		"/api/schedules",
 		"/api/schedules/templates",
 		"/api/notifications",
@@ -3158,40 +2883,13 @@ func TestAuditEventsPersistAndRedact(t *testing.T) {
 	}
 }
 
-func TestServer_OrchestrateDeniedForNonAdminAudits(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ARUN_HOME", home)
-	t.Setenv("ARUN_AUTH_REQUIRED", "true")
-	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
-
-	body := []byte(`{"agents":["go-backend"],"repo":".","task":"test task"}`)
-	w := serveRequestAs(s, "POST", "/api/orchestrate", body, &authUser{
-		Login:     "mallory",
-		ExpiresAt: time.Now().UTC().Add(time.Hour),
-	})
-	assertStatus(t, w.Code, http.StatusForbidden)
-
-	events, err := listAuditEvents(10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 1 {
-		t.Fatalf("events = %d, want 1", len(events))
-	}
-	if events[0].Actor != "mallory" || events[0].Action != "orchestrate.create" || events[0].Outcome != auditOutcomeDenied {
-		t.Fatalf("unexpected audit event: %+v", events[0])
-	}
-}
-
 func TestServer_AuditEndpointReturnsEventsForAdmin(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
 	t.Setenv("ARUN_AUTH_REQUIRED", "true")
 	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
 	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	if err := appendAuditEvent(&auditEvent{Actor: "admin", Action: "orchestrate.create", Target: "orchestration", Outcome: auditOutcomeAllowed}); err != nil {
 		t.Fatal(err)
@@ -3213,7 +2911,7 @@ func TestServer_AuditEndpointReturnsEventsForAdmin(t *testing.T) {
 func TestServer_ScheduleCRUDPauseResume(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	body := []byte(`{
 		"name":"Nightly report",
@@ -3283,7 +2981,7 @@ func TestServer_ScheduleCRUDPauseResume(t *testing.T) {
 
 func TestServer_ScheduleTemplates(t *testing.T) {
 	t.Setenv("ARUN_HOME", t.TempDir())
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	w := serveRequest(s, "GET", "/api/schedules/templates", nil)
 	assertStatus(t, w.Code, http.StatusOK)
@@ -3335,7 +3033,7 @@ func TestScheduleNextRunCronTimezone(t *testing.T) {
 func TestServer_RunDueSchedulesSkipsActiveForbidConcurrency(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	now := time.Date(2026, 7, 1, 1, 0, 0, 0, time.UTC)
 	activeRun := &orchestrationRecord{
@@ -3391,7 +3089,7 @@ func TestServer_ScheduledRunNotificationWebhookRetriesAndStoresHistory(t *testin
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
 	t.Setenv("ARUN_PUBLIC_URL", "https://arun.example.com")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	attempts := 0
 	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3483,7 +3181,7 @@ func TestServer_ScheduledRunNotificationWebhookRetriesAndStoresHistory(t *testin
 func TestServer_ScheduleNotificationFailureDeliveryHistory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	schedule := &scheduleDefinition{
 		ID:     "schedule-2222222222222222",
@@ -3526,7 +3224,7 @@ func TestServer_LLMSettingsDoesNotExposeSecret(t *testing.T) {
 	t.Setenv("LITELLM_BASE_URL", "http://litellm.test")
 	t.Setenv("LITELLM_API_KEY", "secret-key")
 	t.Setenv("ARUN_MODEL_CODER", "coder-test")
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	w := serveRequest(s, "GET", "/api/settings/llm", nil)
 	assertStatus(t, w.Code, http.StatusOK)
@@ -3536,232 +3234,6 @@ func TestServer_LLMSettingsDoesNotExposeSecret(t *testing.T) {
 	}
 	if !strings.Contains(body, `"keyConfigured":true`) || !strings.Contains(body, `"model":"coder-test"`) {
 		t.Fatalf("LLM settings = %s, want configured coder-test preset", body)
-	}
-}
-
-func TestRecommendOrchestration_ClassifiesCommonTasks(t *testing.T) {
-	reg := agent.DefaultRegistry()
-	tests := []struct {
-		name   string
-		task   string
-		signal []string
-		want   string
-	}{
-		{"frontend", "Improve React responsive UI with Tailwind CSS", nil, "frontend"},
-		{"ops", "Fix Helm deployment for Kubernetes ingress", nil, "ops"},
-		{"reporting", "Investigate incident and write a report", nil, "reporting"},
-		{"ci", "GitHub Actions CI check failed on lint", nil, "ci-fix"},
-		{"backend", "Add API endpoint to Go server", nil, "backend"},
-		{"docs", "Update README documentation", nil, "docs"},
-		{"security", "Fix CVE vulnerability and authz permission issue", nil, "security"},
-		{"release", "Prepare release notes and changelog for v1.2.0", nil, "release"},
-		{"dependency", "Bump dependencies", []string{"dependency"}, "dependency"},
-		{"qa", "Add smoke test and manual verification notes", nil, "qa"},
-		{"bugfix", "Fix regression causing panic", nil, "bugfix"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := recommendOrchestration(tt.task, tt.signal, reg)
-			if got.Preset != tt.want {
-				t.Fatalf("Preset = %q, want %q; recommendation=%+v", got.Preset, tt.want, got)
-			}
-			if len(got.Agents) == 0 || got.Rationale == "" || got.Confidence <= 0 {
-				t.Fatalf("incomplete recommendation: %+v", got)
-			}
-		})
-	}
-}
-
-func TestRecommendOrchestration_RoutesFrontendAndOpsToSpecialists(t *testing.T) {
-	reg := agent.DefaultRegistry()
-	tests := []struct {
-		name       string
-		task       string
-		signals    []string
-		wantPreset string
-		wantAgents []string
-	}{
-		{"frontend", "Update responsive UI", []string{"frontend"}, "frontend", []string{"frontend", "qa", "reviewer"}},
-		{"docker", "Update Dockerfile healthcheck", []string{"ops"}, "ops", []string{"devops", "docker", "helm", "kubernetes", "release-manager", "security", "qa", "reviewer"}},
-		{"helm", "Fix Helm chart values", nil, "ops", []string{"devops", "docker", "helm", "kubernetes", "release-manager", "security", "qa", "reviewer"}},
-		{"kubernetes", "Fix Kubernetes ingress deployment", nil, "ops", []string{"devops", "docker", "helm", "kubernetes", "release-manager", "security", "qa", "reviewer"}},
-		{"ops-over-security-signal", "Fix Helm chart values and Kubernetes ingress deployment", []string{"security"}, "ops", []string{"devops", "docker", "helm", "kubernetes"}},
-		{"backend", "Add Go API handler", []string{"backend"}, "backend", []string{"go-backend", "reviewer"}},
-		{"docs", "Update README guide", []string{"docs"}, "docs", []string{"docs", "reviewer"}},
-		{"security", "Fix CodeQL security finding", []string{"security"}, "security", []string{"security", "reviewer"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := recommendOrchestration(tt.task, tt.signals, reg)
-			if got.Preset != tt.wantPreset {
-				t.Fatalf("Preset = %q, want %q; recommendation=%+v", got.Preset, tt.wantPreset, got)
-			}
-			for _, want := range tt.wantAgents {
-				if !containsString(got.Agents, want) {
-					t.Fatalf("Agents = %+v, want %q", got.Agents, want)
-				}
-			}
-		})
-	}
-}
-
-func TestRecommendRepoSignals_DetectsFrontendAndOpsFiles(t *testing.T) {
-	repo := t.TempDir()
-	for _, path := range []string{"package.json", "next.config.js", "svelte.config.js", "index.html", "Dockerfile", filepath.Join("charts", "Chart.yaml"), filepath.Join(".github", "workflows", "ci.yml")} {
-		full := filepath.Join(repo, path)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte("test"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	wd, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := os.Chdir(wd); err != nil {
-			t.Fatal(err)
-		}
-	}()
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
-
-	signals := recommendRepoSignals(".", "main")
-	for _, want := range []string{"ci", "frontend", "ops"} {
-		if !containsString(signals, want) {
-			t.Fatalf("signals = %+v, want %q", signals, want)
-		}
-	}
-}
-
-func TestServer_OrchestrateRecommendEndpoint(t *testing.T) {
-	s := NewServer(0)
-	w := serveRequest(s, "POST", "/api/orchestrate/recommend", []byte(`{"repo":".","baseBranch":"main","task":"Fix GitHub Actions CI failure"}`))
-	assertStatus(t, w.Code, http.StatusOK)
-	var got orchestrationRecommendation
-	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
-		t.Fatal(err)
-	}
-	if got.Preset != "ci-fix" || len(got.Agents) == 0 || !got.CreatePullRequest {
-		t.Fatalf("recommendation = %+v", got)
-	}
-}
-
-func TestRecommendOrchestration_UsesSpecializedBuiltInAgents(t *testing.T) {
-	t.Parallel()
-
-	reg := agent.DefaultRegistry()
-	tests := []struct {
-		task      string
-		want      string
-		wantAgent string
-	}{
-		{"Fix CVE and authz permission issue", "security", "security"},
-		{"Prepare release notes and rollback checklist", "release", "release-manager"},
-		{"Bump Go module dependencies", "dependency", "dependency-updater"},
-		{"Add smoke test and manual verification notes", "qa", "qa"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.want, func(t *testing.T) {
-			got := recommendOrchestration(tt.task, nil, reg)
-			if got.Preset != tt.want {
-				t.Fatalf("Preset = %q, want %q; recommendation=%+v", got.Preset, tt.want, got)
-			}
-			found := false
-			for _, name := range got.Agents {
-				if name == tt.wantAgent {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatalf("Agents = %+v, want %q", got.Agents, tt.wantAgent)
-			}
-		})
-	}
-}
-
-func TestIssueTriggerControls_LabelAndSlashCommand(t *testing.T) {
-	body := `Please handle this.
-
-/arun run agents=docs,reviewer strategy=parallel create_pr=false close_policy=after_human_approval approval=true`
-	got := issueTriggerControls([]string{"arun:create-pr"}, body)
-	if got.Strategy != "parallel" {
-		t.Fatalf("Strategy = %q, want parallel", got.Strategy)
-	}
-	if strings.Join(got.Agents, ",") != "docs,reviewer" {
-		t.Fatalf("Agents = %+v, want docs/reviewer", got.Agents)
-	}
-	if got.CreatePullRequest == nil || *got.CreatePullRequest {
-		t.Fatalf("CreatePullRequest = %v, want false", got.CreatePullRequest)
-	}
-	if got.ClosePolicy != "after_human_approval" || got.RequireApproval == nil || !*got.RequireApproval {
-		t.Fatalf("approval controls = %+v, want after_human_approval/true", got)
-	}
-}
-
-func TestOrchestrationRequestFromIssue_UsesRecommendationAndSource(t *testing.T) {
-	req, source, err := orchestrationRequestFromIssue(&orchestrateFromIssueRequest{
-		Repo:        "hakobune8/arun",
-		BaseBranch:  "main",
-		IssueNumber: 203,
-		IssueTitle:  "Fix GitHub Actions workflow check failed",
-		IssueBody:   "CI is failing on lint.",
-		IssueURL:    "https://github.com/hakobune8/arun/issues/203",
-		Labels:      []string{"arun:run", "arun:create-pr"},
-	}, agent.DefaultRegistry())
-	if err != nil {
-		t.Fatalf("orchestrationRequestFromIssue() error = %v", err)
-	}
-	if source.Number != 203 || source.URL == "" {
-		t.Fatalf("source = %+v", source)
-	}
-	if req.Repo != "hakobune8/arun" || req.BaseBranch != "main" {
-		t.Fatalf("repo/base = %q/%q", req.Repo, req.BaseBranch)
-	}
-	if !strings.Contains(req.Task, "GitHub Issue #203") || !strings.Contains(req.Task, "CI is failing") {
-		t.Fatalf("Task = %q", req.Task)
-	}
-	if strings.Join(req.Agents, ",") != "ci-fixer,reviewer" {
-		t.Fatalf("Agents = %+v, want ci-fixer/reviewer", req.Agents)
-	}
-	if req.GitHub == nil || !req.GitHub.CreatePullRequest || req.GitHub.BranchName != "arun/issue-203" {
-		t.Fatalf("GitHub = %+v", req.GitHub)
-	}
-	if source.ClosePolicy != "on_pr_merge" {
-		t.Fatalf("ClosePolicy = %q, want on_pr_merge", source.ClosePolicy)
-	}
-}
-
-func TestFindDuplicateIssueOrchestration_ActiveIssueAndTrigger(t *testing.T) {
-	t.Setenv("ARUN_HOME", shortTestDir(t))
-	now := time.Now().UTC()
-	record := &orchestrationRecord{
-		ID:         "run-0123456789abcdef",
-		Repo:       "hakobune8/arun",
-		BaseBranch: "main",
-		Task:       "issue task",
-		Agents:     []string{"go-backend"},
-		Strategy:   "sequential",
-		Status:     "running",
-		GitHub: &orchestrationGitHubState{
-			Repo:              "hakobune8/arun",
-			SourceIssueNumber: 203,
-			SourceTriggerID:   "delivery-1",
-		},
-		CreatedAt: now,
-		UpdatedAt: now,
-	}
-	if err := saveOrchestrationRecord(record); err != nil {
-		t.Fatal(err)
-	}
-	if got, ok := findDuplicateIssueOrchestration("hakobune8/arun", &orchestrationSourceIssue{Number: 203}); !ok || got.ID != record.ID {
-		t.Fatalf("duplicate by issue = %+v/%v, want %s", got, ok, record.ID)
-	}
-	if got, ok := findDuplicateIssueOrchestration("hakobune8/arun", &orchestrationSourceIssue{Number: 999, TriggerID: "delivery-1"}); !ok || got.ID != record.ID {
-		t.Fatalf("duplicate by trigger = %+v/%v, want %s", got, ok, record.ID)
 	}
 }
 
@@ -3896,86 +3368,10 @@ func TestAppendTimelineForSubtaskEvent(t *testing.T) {
 	}
 }
 
-func TestServer_CancelOrchestration(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ARUN_HOME", home)
-	t.Setenv("ARUN_AUTH_REQUIRED", "true")
-	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
-
-	record := &orchestrationRecord{
-		ID:        "run-1234567890abcdef",
-		Status:    "running",
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-	}
-	if err := saveOrchestrationRecord(record); err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.registerActiveOrchestration(record.ID, cancel)
-
-	w := serveRequestAs(s, "POST", "/api/orchestrates/"+record.ID+"/cancel", nil, &authUser{
-		Login:     "admin",
-		ExpiresAt: time.Now().UTC().Add(time.Hour),
-	})
-	assertStatus(t, w.Code, http.StatusOK)
-	if ctx.Err() != context.Canceled {
-		t.Fatalf("context err = %v, want canceled", ctx.Err())
-	}
-	updated, err := readOrchestrationRecord(record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.Status != "canceled" || len(updated.Events) != 2 || updated.Events[0].Type != "cancel.requested" || updated.Events[1].Type != "canceled" {
-		t.Fatalf("updated record = %+v", updated)
-	}
-}
-
-func TestServer_CancelPersistedRunningOrchestrationWithoutActiveWorker(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("ARUN_HOME", home)
-	t.Setenv("ARUN_AUTH_REQUIRED", "true")
-	t.Setenv("ARUN_SESSION_SECRET", "test-secret")
-	t.Setenv("ARUN_ADMIN_USERS", "admin")
-	s := NewServer(0)
-
-	record := &orchestrationRecord{
-		ID:        "run-1234567890abcdef",
-		Status:    "running",
-		CreatedAt: time.Now().UTC().Add(-time.Minute),
-		UpdatedAt: time.Now().UTC().Add(-time.Minute),
-	}
-	if err := saveOrchestrationRecord(record); err != nil {
-		t.Fatal(err)
-	}
-
-	w := serveRequestAs(s, "POST", "/api/orchestrates/"+record.ID+"/cancel", nil, &authUser{
-		Login:     "admin",
-		ExpiresAt: time.Now().UTC().Add(time.Hour),
-	})
-	assertStatus(t, w.Code, http.StatusOK)
-	updated, err := readOrchestrationRecord(record.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if updated.Status != "canceled" || updated.Error != "canceled" {
-		t.Fatalf("updated record = %+v, want canceled", updated)
-	}
-	if len(updated.Events) != 2 || updated.Events[0].Type != "cancel.requested" || updated.Events[1].Type != "canceled" {
-		t.Fatalf("events = %+v, want cancel requested and canceled", updated.Events)
-	}
-	if updated.Usage.FinishedAt.IsZero() {
-		t.Fatalf("usage = %+v, want finished timestamp", updated.Usage)
-	}
-}
-
 func TestServer_ReconcileInterruptedOrchestrationsMarksStaleRunningRecords(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	started := time.Now().UTC().Add(-time.Hour)
 	stale := &orchestrationRecord{
@@ -4044,7 +3440,7 @@ func TestServer_ReconcileInterruptedOrchestrationsMarksStaleRunningRecords(t *te
 func TestServer_StopCanceledOrchestrationPreservesTerminalRecord(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ARUN_HOME", home)
-	s := NewServer(0)
+	s := newLegacyTestServer(0)
 
 	id := "run-1234567890abcdef"
 	s.registerActiveOrchestration(id, func() {})

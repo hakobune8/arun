@@ -1,0 +1,240 @@
+{{- $image := printf "%s@%s" .Values.image.repository .Values.image.digest -}}
+{{- range $annotation, $value := .Chart.Annotations -}}
+  {{- if and (eq $annotation "arun.hakobune8.github.io/image") (ne $value $image) -}}
+    {{- fail "image differs from the signed chart image" -}}
+  {{- end -}}
+{{- end -}}
+{{- $modelSource := "" -}}
+{{- $workerProjects := dict -}}
+{{- $workerGrants := dict -}}
+{{- range .Values.nativeQueues -}}
+  {{- if or (hasKey $workerProjects .project) (hasKey $workerGrants .grant) -}}
+    {{- fail "Native queues must have distinct project IDs and phase grants" -}}
+  {{- end -}}
+  {{- $_ := set $workerProjects .project true -}}
+  {{- $_ := set $workerGrants .grant true -}}
+{{- end -}}
+{{- if .Values.modelGateway -}}
+  {{- $modelSource = default "" (index .Chart.Annotations "arun.hakobune8.github.io/source-commit") -}}
+  {{- if or (not (regexMatch "^[0-9a-f]{40}$" $modelSource)) (ne (default "" (index .Chart.Annotations "arun.hakobune8.github.io/image")) $image) -}}
+    {{- fail "managed model gateway requires the signed chart source and image bindings" -}}
+  {{- end -}}
+  {{- if or .Values.rfcModelSecret (has .Values.modelGateway.secret (list .Values.githubAppSecret .Values.authSecret .Values.tlsSecret)) -}}
+    {{- fail "managed model gateway requires its own credential Secret" -}}
+  {{- end -}}
+{{- end -}}
+{{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace .Values.existingClaim -}}
+{{- if $claim -}}
+  {{- $modes := $claim.spec.accessModes -}}
+  {{- if or (ne $claim.status.phase "Bound") (not (or (deepEqual $modes (list "ReadWriteOncePod")) (deepEqual $modes (list "ReadWriteOnce")))) -}}
+    {{- fail "ARUN requires a Bound ReadWriteOncePod or ReadWriteOnce PVC" -}}
+  {{- end -}}
+{{- end -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: arun
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: arun
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: arun
+          image: {{ $image | quote }}
+          args: ["serve", "--port", "8443"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          ports:
+            - name: https
+              containerPort: 8443
+          readinessProbe:
+            httpGet:
+              scheme: HTTPS
+              path: /api/health
+              port: https
+              httpHeaders:
+                - name: Host
+                  value: {{ trimPrefix "https://" .Values.publicOrigin | quote }}
+          env:
+            - name: HOME
+              value: /var/lib/arun/data
+            - name: ARUN_HOME
+              value: /var/lib/arun/data
+            - name: ARUN_RDAD_PROJECTS
+              value: /var/lib/arun/config/catalog.json
+            - name: ARUN_RDAD_LISTEN_HOST
+              value: "0.0.0.0"
+            - name: ARUN_PUBLIC_URL
+              value: {{ .Values.publicOrigin | quote }}
+            - name: GITHUB_OAUTH_CALLBACK_URL
+              value: {{ printf "%s/auth/callback" .Values.publicOrigin | quote }}
+            - name: ARUN_AUTH_REQUIRED
+              value: "true"
+            - name: GITHUB_OAUTH_SCOPE
+              value: read:user
+            - name: GITHUB_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.authSecret }}
+                  key: GITHUB_OAUTH_CLIENT_ID
+            - name: GITHUB_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.authSecret }}
+                  key: GITHUB_OAUTH_CLIENT_SECRET
+            - name: ARUN_SESSION_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.authSecret }}
+                  key: ARUN_SESSION_SECRET
+            {{- if .Values.githubAppSecret }}
+            - name: GITHUB_APP_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.githubAppSecret }}
+                  key: GITHUB_APP_ID
+            - name: GITHUB_APP_PRIVATE_KEY_FILE
+              value: /var/run/arun/github-app/app.pem
+            {{- end }}
+            - name: ARUN_TLS_CERT_FILE
+              value: /var/run/arun/tls/tls.crt
+            - name: ARUN_TLS_KEY_FILE
+              value: /var/run/arun/tls/tls.key
+            {{- with .Values.modelGateway }}
+            - name: ARUN_MODEL_ENVIRONMENT
+              value: {{ .environment | quote }}
+            - name: ARUN_MODEL_CANDIDATE
+              value: {{ $modelSource | quote }}
+            - name: ARUN_MODEL_BUDGET_DIRECTORY
+              value: {{ .ledgerDirectory | quote }}
+            - name: ARUN_MODEL_KEY_FILE
+              value: /var/run/arun/model/token
+            {{- end }}
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/arun/config
+              subPath: config
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/arun/data
+              subPath: data
+            - name: tls
+              mountPath: /var/run/arun/tls
+              readOnly: true
+            {{- if .Values.githubAppSecret }}
+            - name: github-app
+              mountPath: /var/run/arun/github-app
+              readOnly: true
+            {{- end }}
+            {{- if .Values.rfcModelSecret }}
+            - name: rfc-model
+              mountPath: /var/run/arun/rfc-model
+              readOnly: true
+            {{- end }}
+            {{- if .Values.modelGateway }}
+            - name: model-gateway
+              mountPath: /var/run/arun/model
+              readOnly: true
+            {{- end }}
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.nativeQueues }}
+            - name: state
+              mountPath: /run/arun/transport
+              subPath: transport
+              readOnly: true
+            {{- end }}
+        {{- range .Values.nativeQueues }}
+        - name: {{ printf "native-%s" .project | quote }}
+          image: {{ $image | quote }}
+          command: ["/usr/local/bin/arun-codex-receive"]
+          args:
+            - -engine=native
+            - -mode=native-queue
+            - {{ printf "-grant=%s" .grant | quote }}
+            - {{ printf "-worker=%s" .worker | quote }}
+            - {{ printf "-cli-sha256=%s" .workerSHA256 | quote }}
+            - -native-socket=/run/arun/transport/native.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: HOME
+              value: /var/lib/arun/data
+            - name: ARUN_HOME
+              value: /var/lib/arun/data
+            - name: ARUN_RDAD_PROJECTS
+              value: /var/lib/arun/config/catalog.json
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/arun/config
+              subPath: config
+              readOnly: true
+            - name: state
+              mountPath: /var/lib/arun/data
+              subPath: data
+            - name: state
+              mountPath: /run/arun/transport
+              subPath: {{ printf "transport/%s" .project | quote }}
+              readOnly: true
+        {{- end }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ .Values.existingClaim }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tlsSecret }}
+            items:
+              - key: tls.crt
+                path: tls.crt
+              - key: tls.key
+                path: tls.key
+        {{- if .Values.githubAppSecret }}
+        - name: github-app
+          secret:
+            secretName: {{ .Values.githubAppSecret }}
+            items:
+              - key: GITHUB_APP_PRIVATE_KEY
+                path: app.pem
+        {{- end }}
+        {{- if .Values.rfcModelSecret }}
+        - name: rfc-model
+          secret:
+            secretName: {{ .Values.rfcModelSecret }}
+            items:
+              - key: token
+                path: token
+        {{- end }}
+        {{- with .Values.modelGateway }}
+        - name: model-gateway
+          secret:
+            secretName: {{ .secret }}
+            items:
+              - key: token
+                path: token
+        {{- end }}
+        - name: tmp
+          emptyDir: {}

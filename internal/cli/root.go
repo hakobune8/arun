@@ -24,14 +24,18 @@ import (
 
 var rootCmd = &cobra.Command{
 	Use:   "arun",
-	Short: "ARUN - Coding agent execution platform",
-	Long: `ARUN is a coding agent execution platform that uses LiteLLM
-as the LLM gateway for safe, reproducible code generation.
+	Short: "ARUN 2.0 — Linux/Web project server",
+	Long: `ARUN 2.0 runs approved work in registered Git repositories.
+Start the server with ARUN_RDAD_PROJECTS=/absolute/path/catalog.json arun serve.
+Sign in to the Web UI to register a project, start its Phase, and review results.
 
-Complete documentation is available at https://github.com/hakobune8/arun`,
+Web のプロジェクト一覧で登録し、登録したプロジェクトの詳細画面から Phase を開始します。
+導入手順は配布物の docs/arun-2.0-install.md を参照してください。`,
+	SilenceUsage:  true,
+	SilenceErrors: true,
 }
 
-// Execute runs the root cobra command, parsing and dispatching CLI subcommands.
+// Execute runs the root command and returns a failing exit status for retired 1.x operations.
 func Execute() {
 	if err := rootCmd.Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -39,8 +43,17 @@ func Execute() {
 	}
 }
 
+const retiredGuidance = "2.0 では arun serve で起動し、Web のプロジェクト一覧で登録し、詳細画面から Phase を開始します。終了する機能は docs/arun-1.x-end-of-support.md を参照してください。"
+
 func init() {
 	rootCmd.AddCommand(versionCmd)
-	rootCmd.AddCommand(runCmd)
-	rootCmd.AddCommand(reviewCmd)
+	// Match legacy flags and nested subcommands too, without opening any 1.x state.
+	for _, name := range []string{"agent", "checks", "ci-fix", "evals", "guideline", "issue", "mcp", "memory", "orchestrate", "pr", "review", "run", "search"} {
+		rootCmd.AddCommand(&cobra.Command{
+			Use: name, Short: "1.x の操作（2.0 では終了）", Long: retiredGuidance, Hidden: true, DisableFlagParsing: true,
+			RunE: func(cmd *cobra.Command, _ []string) error {
+				return fmt.Errorf("arun %s は 1.x の操作です。%s", cmd.Name(), retiredGuidance)
+			},
+		})
+	}
 }
