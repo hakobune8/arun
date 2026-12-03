@@ -108,16 +108,25 @@ func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
 		status        int
 		retryAfter    string
 		rateRemaining string
+		body          string
 		wantDelay     time.Duration
 		wantDenied    bool
 	}{
-		{"invalid comment", http.StatusUnprocessableEntity, "", "", 0, false},
-		{"permission denied", http.StatusForbidden, "", "", 0, true},
-		{"permission denied with quota room", http.StatusForbidden, "", "50", 0, true},
-		{"rate limited", http.StatusTooManyRequests, "125", "", 125 * time.Second, false},
-		{"rate limited without a delay", http.StatusTooManyRequests, "", "", time.Minute, false},
-		{"secondary limit", http.StatusForbidden, "80", "", 80 * time.Second, false},
-		{"primary limit", http.StatusForbidden, "", "0", time.Minute, false},
+		{"invalid comment", http.StatusUnprocessableEntity, "", "", "", 0, false},
+		{"permission denied", http.StatusForbidden, "", "", "", 0, true},
+		{"permission denied with quota room", http.StatusForbidden, "", "50",
+			`{"message":"Resource not accessible by integration","details":"secondary rate limit"}`, 0, true},
+		{"rate limited", http.StatusTooManyRequests, "125", "", "", 125 * time.Second, false},
+		{"rate limited without a delay", http.StatusTooManyRequests, "", "", "", time.Minute, false},
+		{"secondary limit with retry header", http.StatusForbidden, "80", "", "", 80 * time.Second, false},
+		{"secondary limit reported in body", http.StatusForbidden, "", "50",
+			`{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`,
+			time.Minute, false},
+		{"malformed error mentioning secondary limit", http.StatusForbidden, "", "50",
+			`{"message":"You have exceeded a secondary rate limit."`, 0, true},
+		{"oversized error mentioning secondary limit", http.StatusForbidden, "", "50",
+			`{"message":"You have exceeded a secondary rate limit."}` + strings.Repeat(" ", 64<<10), 0, true},
+		{"primary limit", http.StatusForbidden, "", "0", "", time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newProjectFixture(t)
@@ -138,6 +147,7 @@ func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
 							rec.Header().Set("X-RateLimit-Reset", "1")
 						}
 						rec.WriteHeader(tc.status)
+						_, _ = rec.WriteString(tc.body)
 					} else {
 						_ = json.NewEncoder(rec).Encode([]any{})
 					}

@@ -174,9 +174,9 @@ func (p ProjectGitHub) CreateProjectNotification(ctx context.Context, target Pro
 	if err := probeAPIRequest(ctx, session.client, http.MethodPost, path+"/comments", session.token, bytes.NewReader(payload), http.StatusCreated, &comment); err != nil {
 		var response *githubIssueHTTPError
 		if errors.As(err, &response) {
+			rateLimitIndicated := response.retryAfter != "" || response.rateReset != "" || response.secondaryRateLimit
 			switch {
-			case response.status == http.StatusTooManyRequests ||
-				response.status == http.StatusForbidden && (response.retryAfter != "" || response.rateReset != ""):
+			case response.status == http.StatusTooManyRequests || response.status == http.StatusForbidden && rateLimitIndicated:
 				return ProjectNotificationComment{}, &ProjectCommentRateLimit{RetryAfter: notificationRetryDelay(response, time.Now())}
 			case response.status == http.StatusForbidden:
 				return ProjectNotificationComment{}, errors.Join(ErrProjectCommentRejected, ErrProjectGitHubDenied)
