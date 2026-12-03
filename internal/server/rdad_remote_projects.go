@@ -301,9 +301,11 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 
 func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user *authUser) {
 	list := struct {
-		Repositories []remoteCandidate   `json:"repositories"`
-		Projects     []remoteProjectView `json:"projects"`
-	}{[]remoteCandidate{}, []remoteProjectView{}}
+		Repositories           []remoteCandidate   `json:"repositories"`
+		Projects               []remoteProjectView `json:"projects"`
+		PlanningRefreshAfterMS int64               `json:"planningRefreshAfterMs,omitempty"`
+	}{Repositories: []remoteCandidate{}, Projects: []remoteProjectView{}}
+	var planningRefresh time.Time
 	cat, err := s.currentRemoteCatalog()
 	if err != nil {
 		remoteFailure(w, err)
@@ -333,6 +335,12 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 				if live && identityOK && p.State == "active" {
 					view.Notification = s.visibleProjectNotification(p, user.Login)
 					view.Planning = s.planningView(p, g, user, time.Now().UTC())
+					if view.Planning != nil {
+						next := view.Planning.nextRefresh
+						if !next.IsZero() && (planningRefresh.IsZero() || next.Before(planningRefresh)) {
+							planningRefresh = next
+						}
+					}
 				}
 				if !canOperate && view.Planning == nil {
 					continue
@@ -382,6 +390,12 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 	if err != nil || !time.Now().Before(user.ExpiresAt) || !slices.Equal(cat.Registrars, final.Registrars) || !reflect.DeepEqual(cat.RemoteRepositories, final.RemoteRepositories) {
 		remoteFailure(w, rdad.ErrForbidden)
 		return
+	}
+	if !planningRefresh.IsZero() {
+		// Later repositories may have taken the list past an earlier deadline.
+		// Use the server's clock and refresh immediately in that case.
+		remaining := max(time.Nanosecond, time.Until(planningRefresh))
+		list.PlanningRefreshAfterMS = (remaining - time.Nanosecond).Milliseconds() + 1
 	}
 	_ = json.NewEncoder(w).Encode(&list)
 }

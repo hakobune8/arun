@@ -104,15 +104,20 @@ func TestProjectNotificationScopedPostAndReadback(t *testing.T) {
 
 func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		status     int
-		retryAfter string
-		wantDelay  time.Duration
+		name          string
+		status        int
+		retryAfter    string
+		rateRemaining string
+		wantDelay     time.Duration
+		wantDenied    bool
 	}{
-		{"invalid comment", http.StatusUnprocessableEntity, "", 0},
-		{"rate limited", http.StatusTooManyRequests, "125", 125 * time.Second},
-		{"rate limited without a delay", http.StatusTooManyRequests, "", time.Minute},
-		{"secondary limit", http.StatusForbidden, "80", 80 * time.Second},
+		{"invalid comment", http.StatusUnprocessableEntity, "", "", 0, false},
+		{"permission denied", http.StatusForbidden, "", "", 0, true},
+		{"permission denied with quota room", http.StatusForbidden, "", "50", 0, true},
+		{"rate limited", http.StatusTooManyRequests, "125", "", 125 * time.Second, false},
+		{"rate limited without a delay", http.StatusTooManyRequests, "", "", time.Minute, false},
+		{"secondary limit", http.StatusForbidden, "80", "", 80 * time.Second, false},
+		{"primary limit", http.StatusForbidden, "", "0", time.Minute, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fixture := newProjectFixture(t)
@@ -128,6 +133,10 @@ func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
 				case "/repos/Org/renamed/issues/1/comments":
 					if r.Method == http.MethodPost {
 						rec.Header().Set("Retry-After", tc.retryAfter)
+						if tc.rateRemaining != "" {
+							rec.Header().Set("X-RateLimit-Remaining", tc.rateRemaining)
+							rec.Header().Set("X-RateLimit-Reset", "1")
+						}
 						rec.WriteHeader(tc.status)
 					} else {
 						_ = json.NewEncoder(rec).Encode([]any{})
@@ -140,6 +149,9 @@ func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
 			target := ProjectNotificationTarget{InstallationID: 42, RepositoryID: 321, IssueID: 1001, Number: 1}
 			recipient := ProjectNotificationRecipient{UserID: 212, Login: "approver"}
 			_, err := client.CreateProjectNotification(context.Background(), target, recipient, "@approver Phase", "notice-1", func(int64) error { return nil })
+			if errors.Is(err, ErrProjectGitHubDenied) != tc.wantDenied {
+				t.Fatalf("unexpected access classification: %v", err)
+			}
 			if tc.wantDelay == 0 {
 				if !errors.Is(err, ErrProjectCommentRejected) {
 					t.Fatalf("expected definitive rejection, got %v", err)

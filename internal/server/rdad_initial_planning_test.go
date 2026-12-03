@@ -157,6 +157,32 @@ func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
 	post("contract", action(contract, "approve"), "reader", readerID, 403)
 	grant.Reviewers[0].Versions[initialContract] = contract.Version
 	save()
+	t.Run("delegated draft disappears at the earlier expiry", func(t *testing.T) {
+		now := time.Now()
+		reviewer := &authUser{Login: "reader", GitHubID: readerID, ExpiresAt: now.Add(time.Hour)}
+		delegate := &grant.Reviewers[0]
+		originalExpiry := delegate.Expires
+		t.Cleanup(func() { delegate.Expires = originalExpiry; save() })
+		delegate.Expires = now.Add(7 * time.Second)
+		save()
+		project := load()
+		view := f.s.planningView(project, originalGrant, reviewer, now)
+		if view == nil || view.Contract == nil || !view.Contract.CanDecide || view.Contract.Draft == nil ||
+			!view.nextRefresh.Equal(delegate.Expires) || !delegate.Expires.Before(view.Contract.Expires) {
+			t.Fatalf("delegated decision did not advertise the earlier expiry: %+v", view)
+		}
+		response := initialRequest(t, f.s, "GET", "/remotes", nil, "reader", readerID, 200)
+		var listing struct {
+			PlanningRefreshAfterMS int64 `json:"planningRefreshAfterMs"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &listing); err != nil ||
+			listing.PlanningRefreshAfterMS < 1 || listing.PlanningRefreshAfterMS > 7000 {
+			t.Fatalf("listing did not schedule the delegated expiry: %+v (%v)", listing, err)
+		}
+		if view := f.s.planningView(project, originalGrant, reviewer, delegate.Expires); view != nil {
+			t.Fatalf("expired delegation still has a planning view: %+v", view)
+		}
+	})
 	post("contract", action(first.Contract, "approve"), "owner", ownerID, 409)
 	post("contract", action(contract, "approve"), "owner", 41, 403)
 	post("contract", action(contract, "approve"), "reader", readerID, 200)
@@ -197,6 +223,23 @@ func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
 		t.Fatalf("changed start authority returned %v", err)
 	}
 	notStarted()
+	t.Run("held start expires without a replacement permission", func(t *testing.T) {
+		now := time.Now()
+		project := load()
+		project.Planning.Start.Expires = now.Add(8 * time.Second)
+		originalPolicy := grant.Start
+		grant.Start = nil
+		t.Cleanup(func() { grant.Start = originalPolicy })
+		actor := &authUser{Login: "owner", GitHubID: ownerID, ExpiresAt: now.Add(time.Hour)}
+		view := f.s.planningView(project, originalGrant, actor, now)
+		if view == nil || view.State != "start_held" || view.Start.CanStart || !view.nextRefresh.Equal(project.Planning.Start.Expires) {
+			t.Fatalf("held start did not advertise expiry: %+v", view)
+		}
+		view = f.s.planningView(project, originalGrant, actor, project.Planning.Start.Expires)
+		if view == nil || view.State != "start_expired" || view.Start.CanStart {
+			t.Fatalf("held start did not expire: %+v", view)
+		}
+	})
 	grant.Start.Environment = cfg.ExecutionEnvironment
 	save()
 	expired := load()

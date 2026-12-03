@@ -25,6 +25,7 @@ type notificationFixture struct {
 	posts      int
 	lookups    int
 	postError  error
+	comment    github.ProjectNotificationComment
 	found      bool
 }
 
@@ -45,6 +46,9 @@ func (f *notificationFixture) CreateProjectNotification(_ context.Context, targe
 	f.posts++
 	if f.postError != nil {
 		return github.ProjectNotificationComment{}, f.postError
+	}
+	if f.comment.ID != 0 {
+		return f.comment, nil
 	}
 	return github.ProjectNotificationComment{}, github.ErrProjectCommentUnknown
 }
@@ -159,6 +163,39 @@ func TestProjectNotificationDefinitivePostResponses(t *testing.T) {
 		syncNotification(t, f.s)
 		if remote.posts != 1 || remote.lookups != 0 {
 			t.Fatalf("rejected post was retried or reconciled: %d posts, %d lookups", remote.posts, remote.lookups)
+		}
+	})
+	t.Run("forbidden post does not block a different issue", func(t *testing.T) {
+		f, remote := readyNotificationRFC(t, func(*projectNotificationGrant) {})
+		remote.postError = errors.Join(github.ErrProjectCommentRejected, github.ErrProjectGitHubDenied)
+		first := syncNotification(t, f.s)
+		if len(first.Deliveries) != 1 || first.Deliveries[0].Status != "blocked" ||
+			first.Deliveries[0].Reason != "access" || first.Deliveries[0].NextCheck != nil {
+			t.Fatalf("permission rejection remained unresolved: %+v", first.Deliveries)
+		}
+
+		project, _, err := f.s.projectNotificationGrant(10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		project.RFC.Version = notificationHash("new RFC decision")
+		if err := f.s.saveRemoteProject(project); err != nil {
+			t.Fatal(err)
+		}
+		catalog, err := f.s.currentRemoteCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog.RemoteRepositories[0].Notifications.PhaseIssue = &notificationIssueBinding{ID: 1010, Number: 10}
+		saveRecoveryJSON(t, catalog.path, catalog)
+		remote.target.IssueID, remote.target.Number = 1010, 10
+		remote.postError = nil
+		remote.comment = github.ProjectNotificationComment{ID: 732, URL: "https://github.com/example/repo10/issues/10#issuecomment-732"}
+		ledger := syncNotification(t, f.s)
+		if len(ledger.Deliveries) != 2 || ledger.Deliveries[0].Status != "blocked" ||
+			ledger.Deliveries[1].Status != "sent" || ledger.Deliveries[1].Target != remote.target ||
+			remote.posts != 2 || remote.lookups != 0 {
+			t.Fatalf("rejected notification interfered with the new target: %+v, %d posts, %d lookups", ledger.Deliveries, remote.posts, remote.lookups)
 		}
 	})
 	t.Run("rate limited", func(t *testing.T) {
