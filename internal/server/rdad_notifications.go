@@ -324,6 +324,9 @@ func (s *Server) processNotification(ctx context.Context, ledger *notificationLe
 		return commit("sent", 0)
 	case errors.Is(err, github.ErrProjectCommentRejected):
 		notice.BotID, notice.Reason = 0, "rejected"
+		if errors.Is(err, github.ErrProjectGitHubDenied) {
+			notice.Reason = "access"
+		}
 		return commit("blocked", 0)
 	case errors.As(err, &rateLimit):
 		notice.BotID, notice.Reason = 0, ""

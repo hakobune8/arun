@@ -22,7 +22,7 @@ export type RemoteProject = {
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
   holdReason?: string; legacyProjectId?: string; rfc?: RFC; planning?: Planning; planningReviewer?: boolean; notification?: NotificationStatus
 }
-type Remotes = { repositories: Repository[]; projects: RemoteProject[] }
+type Remotes = { repositories: Repository[]; projects: RemoteProject[]; planningRefreshAfterMs?: number }
 type Legacy = { id: string; name: string; owner?: string }
 type Props = {
   t: T; login: string; legacyProjects: Legacy[]; hash: string; legacyId?: string; refreshVersion: number; emptyLocal: boolean
@@ -523,13 +523,16 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   useEffect(() => {
     const controller = new AbortController()
     read<Remotes>(base, {signal: controller.signal}).then(result => {
-      if (!controller.signal.aborted) { setIndex({repositories: result.repositories ?? [], projects: result.projects ?? []}); setError(null) }
+      if (!controller.signal.aborted) {
+        setIndex({repositories: result.repositories ?? [], projects: result.projects ?? [], planningRefreshAfterMs: result.planningRefreshAfterMs})
+        setError(null)
+      }
     }).catch(e => { if (!controller.signal.aborted) setError(e) })
     return () => controller.abort()
   }, [revision, refreshVersion])
   useEffect(() => {
     const now = Date.now()
-    let delay = Infinity
+    let delay = index?.planningRefreshAfterMs ?? Infinity
     for (const project of index?.projects ?? []) {
       if (project.state !== 'active') continue
       const {rfc, planning} = project
@@ -537,14 +540,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
         ['preparing_contract', 'preparing_plan', 'start_authorized'].includes(planning?.state ?? '')) {
         delay = Math.min(delay, 2000)
       }
-      const deadlines = [
-        rfc?.canDecide ? rfc.decisionDeadline : undefined,
-        planning?.contract?.canDecide ? planning.contract.expires : undefined,
-        planning?.plan?.canDecide ? planning.plan.expires : undefined,
-        planning?.start?.canStart ? planning.start.expires : undefined,
-      ]
-      for (const deadline of deadlines) {
-        const at = deadline ? Date.parse(deadline) : NaN
+      if (rfc?.canDecide && rfc.decisionDeadline) {
+        const at = Date.parse(rfc.decisionDeadline)
         if (at > now) delay = Math.min(delay, at - now)
       }
     }

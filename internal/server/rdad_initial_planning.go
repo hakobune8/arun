@@ -320,11 +320,18 @@ type initialGateView struct {
 }
 
 type initialPlanningView struct {
-	Contract *initialGateView    `json:"contract,omitempty"`
-	Plan     *initialGateView    `json:"plan,omitempty"`
-	History  []initialGateRecord `json:"history,omitempty"`
-	State    string              `json:"state"`
-	Start    *initialStartView   `json:"start,omitempty"`
+	Contract    *initialGateView    `json:"contract,omitempty"`
+	Plan        *initialGateView    `json:"plan,omitempty"`
+	History     []initialGateRecord `json:"history,omitempty"`
+	State       string              `json:"state"`
+	Start       *initialStartView   `json:"start,omitempty"`
+	nextRefresh time.Time
+}
+
+func (v *initialPlanningView) scheduleRefresh(now, deadline time.Time) {
+	if deadline.After(now) && (v.nextRefresh.IsZero() || deadline.Before(v.nextRefresh)) {
+		v.nextRefresh = deadline
+	}
 }
 
 func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *authUser, now time.Time) *initialPlanningView {
@@ -333,11 +340,12 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 		return nil
 	}
 	planning := p.Planning
+	grant := g.Planning
 	view := &initialPlanningView{State: "preparing_contract"}
+	view.scheduleRefresh(now, grant.delegateExpiry(user))
 	if planning == nil || planning.Subject != subject {
 		return view
 	}
-	grant := g.Planning
 	for _, gate := range planning.History {
 		if now.Before(grant.decisionDeadline(gate.Kind, gate.Version, user.GitHubID, user.Login)) ||
 			initialSameIdentity(grant.Owner, user.GitHubID, user.Login) {
@@ -350,6 +358,7 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 		if planning.Start.StartedAt != nil {
 			view.State = "started"
 		} else {
+			view.scheduleRefresh(now, planning.Start.Expires)
 			if !now.Before(planning.Start.Expires) {
 				view.State = "start_expired"
 			} else if _, err := s.activeInitialStart(p.RepositoryID, planning.Start); err != nil {
@@ -357,12 +366,14 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 			}
 			if view.State != "start_authorized" && planning.Contract != nil && planning.Plan != nil {
 				available := initialStartAvailable(grant, planning.Start.Plan, user, now)
-				if available.CanStart && now.Before(minTime(planning.Contract.Expires, planning.Plan.Expires)) {
+				gateExpiry := minTime(planning.Contract.Expires, planning.Plan.Expires)
+				if available.CanStart && now.Before(gateExpiry) {
 					spec := s.projects.phaseSpec(planning.Start.Phase)
 					if spec != nil {
 						cfg, _, err := readRDADConfigSnapshot(spec.Config)
 						if err == nil && initialPhaseUnopened(&cfg) {
 							view.Start = available
+							view.scheduleRefresh(now, minTime(*available.Expires, gateExpiry))
 						}
 					}
 				}
@@ -373,6 +384,9 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 		}
 		if planning.Plan != nil && now.Before(grant.decisionDeadline(initialPlan, planning.Plan.Version, user.GitHubID, user.Login)) {
 			view.Plan = &initialGateView{initialGateRecord: *planning.Plan}
+		}
+		if view.Contract != nil || view.Plan != nil {
+			view.scheduleRefresh(now, grant.Expires)
 		}
 		return view
 	}
@@ -385,9 +399,10 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 		if draft == nil || gate.Version != version {
 			break
 		}
-		deadline := minTime(grant.decisionDeadline(gate.Kind, gate.Version, user.GitHubID, user.Login), gate.Expires)
+		authorityExpiry := grant.decisionDeadline(gate.Kind, gate.Version, user.GitHubID, user.Login)
+		deadline := minTime(authorityExpiry, gate.Expires)
 		projected := &initialGateView{initialGateRecord: *gate, Draft: draft, CanDecide: gate.Decision == nil && now.Before(deadline)}
-		if now.Before(grant.decisionDeadline(gate.Kind, gate.Version, user.GitHubID, user.Login)) ||
+		if now.Before(authorityExpiry) ||
 			initialSameIdentity(grant.Owner, user.GitHubID, user.Login) {
 			if gate.Kind == initialContract {
 				view.Contract = projected
@@ -399,8 +414,12 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 			view.State = "awaiting_" + string(gate.Kind)
 			if gate.Decision != nil {
 				view.State = "held_" + string(gate.Kind)
-			} else if !now.Before(minTime(gate.Expires, grant.Expires)) {
-				view.State = "expired_" + string(gate.Kind)
+			} else {
+				expires := minTime(gate.Expires, grant.Expires)
+				view.scheduleRefresh(now, expires)
+				if !now.Before(expires) {
+					view.State = "expired_" + string(gate.Kind)
+				}
 			}
 			break
 		}
@@ -410,7 +429,11 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 		} else {
 			view.State = "awaiting_start"
 			view.Start = initialStartAvailable(grant, gate.Version, user, now)
-			view.Start.CanStart = view.Start.CanStart && now.Before(minTime(planning.Contract.Expires, gate.Expires))
+			gateExpiry := minTime(planning.Contract.Expires, gate.Expires)
+			view.Start.CanStart = view.Start.CanStart && now.Before(gateExpiry)
+			if view.Start.CanStart {
+				view.scheduleRefresh(now, minTime(*view.Start.Expires, gateExpiry))
+			}
 		}
 	}
 	return view
@@ -536,14 +559,17 @@ func initialPlanMatches(draft *initialDraft, config *rdadConfig) bool {
 	return maps.EqualFunc(expected, packages, slices.Equal)
 }
 
-func (g *initialPlanningGrant) viewer(user *authUser, now time.Time) bool {
-	if initialSameIdentity(g.Owner, user.GitHubID, user.Login) {
-		return true
+func (g *initialPlanningGrant) delegateExpiry(user *authUser) time.Time {
+	for _, reviewer := range g.Reviewers {
+		if initialSameIdentity(reviewer.ProjectNotificationRecipient, user.GitHubID, user.Login) {
+			return minTime(reviewer.Expires, g.Expires)
+		}
 	}
-	return slices.ContainsFunc(g.Reviewers, func(reviewer initialReviewer) bool {
-		return now.Before(minTime(reviewer.Expires, g.Expires)) &&
-			initialSameIdentity(reviewer.ProjectNotificationRecipient, user.GitHubID, user.Login)
-	})
+	return time.Time{}
+}
+
+func (g *initialPlanningGrant) viewer(user *authUser, now time.Time) bool {
+	return initialSameIdentity(g.Owner, user.GitHubID, user.Login) || now.Before(g.delegateExpiry(user))
 }
 
 // Gate delegates use only this boundary, never the registrar permission used

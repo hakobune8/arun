@@ -178,6 +178,8 @@ func (p ProjectGitHub) CreateProjectNotification(ctx context.Context, target Pro
 			case response.status == http.StatusTooManyRequests ||
 				response.status == http.StatusForbidden && (response.retryAfter != "" || response.rateReset != ""):
 				return ProjectNotificationComment{}, &ProjectCommentRateLimit{RetryAfter: notificationRetryDelay(response, time.Now())}
+			case response.status == http.StatusForbidden:
+				return ProjectNotificationComment{}, errors.Join(ErrProjectCommentRejected, ErrProjectGitHubDenied)
 			case response.status == http.StatusUnprocessableEntity:
 				return ProjectNotificationComment{}, ErrProjectCommentRejected
 			}

@@ -465,7 +465,7 @@ export async function checkPlanningRefresh(browser, origin) {
   const endpoint = '/api/rdad/projects/remotes'
   const repository = {repositoryId: 42, fullName: 'sample/alpha', canCreate: false, canLink: false}
   const project = {id: 'github-42', generation: 1, repositoryId: 42, name: '承認テスト', fullName: repository.fullName, state: 'active', goals: []}
-  let planning = {state: 'awaiting_contract', contract: {kind: 'contract', requestId: 'contract-one', version: 'v1', expires, canDecide: true}}
+  let planning = {state: 'awaiting_contract', refreshAfterMs: 10000, contract: {kind: 'contract', requestId: 'contract-one', version: 'v1', expires, canDecide: true}}
   let reads = 0
 
   try {
@@ -477,9 +477,12 @@ export async function checkPlanningRefresh(browser, origin) {
           return route.fulfill({json: {authenticated: true, rdadProjectsEnabled: true, user: {login: 'owner'}}})
         case '/api/rdad/projects':
           return route.fulfill({json: {projects: [], candidates: []}})
-        case endpoint:
+        case endpoint: {
           reads++
-          return route.fulfill({json: {repositories: [repository], projects: [{...project, planning}]}})
+          const {refreshAfterMs, ...view} = planning ?? {}
+          return route.fulfill({json: {repositories: [repository],
+            projects: [{...project, planning: planning && view}], planningRefreshAfterMs: refreshAfterMs}})
+        }
         default:
           return route.fulfill({status: 404, json: {}})
       }
@@ -498,6 +501,7 @@ export async function checkPlanningRefresh(browser, origin) {
       await page.evaluate(() => window.dispatchEvent(new Event('focus')))
       await refreshed
     }
+    planning = {...planning, refreshAfterMs: 4000}
     await focus()
     assert.equal(reads, initialReads + 1, 'a focused project list should refresh')
     planning = {state: 'expired_contract', contract: {...planning.contract, canDecide: false}}
@@ -509,13 +513,53 @@ export async function checkPlanningRefresh(browser, origin) {
     await page.clock.runFor(6000)
     assert.equal(reads, expiredReads, 'an expired decision must not poll')
 
+    // The delegation ends before the date shown on the underlying Gate.
+    const laterGateExpiry = new Date(start.getTime() + 60000).toISOString()
+    planning = {state: 'awaiting_contract', refreshAfterMs: 5000, contract: {
+      ...planning.contract, expires: laterGateExpiry, canDecide: true,
+      draft: {title: '委任された設計案', evidence: {}},
+    }}
+    await focus()
+    await page.getByRole('link', {name: '設計案を確認'}).click()
+    const draft = page.getByRole('heading', {name: '委任された設計案'})
+    const approve = page.getByRole('button', {name: '承認', exact: true})
+    await draft.waitFor()
+    await approve.waitFor()
+    const delegatedReads = reads
+    await page.clock.runFor(3500)
+    assert.equal(reads, delegatedReads, 'no repeated polling while delegated')
+    planning = undefined
+    const delegationRead = nextRead()
+    await page.clock.runFor(1600)
+    await delegationRead
+    await page.getByText('この依頼は現在操作できません。').waitFor()
+    assert.equal(await draft.count(), 0)
+    assert.equal(await approve.count(), 0)
+    assert.equal(reads, delegatedReads + 1)
+
+    await page.getByRole('link', {name: 'プロジェクト一覧に戻る'}).click()
+    const heldExpiry = new Date(start.getTime() + 24000).toISOString()
+    planning = {state: 'start_held', refreshAfterMs: 2900, start: {canStart: false, expires: heldExpiry}}
+    await focus()
+    await page.getByText('実装開始を保留中', {exact: true}).waitFor()
+    const heldReads = reads
+    await page.clock.runFor(2300)
+    assert.equal(reads, heldReads, 'the held start must not poll')
+    planning = {state: 'start_expired', start: planning.start}
+    const heldExpiryRead = nextRead()
+    await page.clock.runFor(650)
+    await heldExpiryRead
+    await page.getByText('実装の着手許可が期限切れ', {exact: true}).waitFor()
+    await page.clock.runFor(3000)
+    assert.equal(reads, heldReads + 1, 'expiry triggers one refresh')
+
     planning = {state: 'preparing_plan'}
     await focus()
     await page.getByText('実装計画を準備中', {exact: true}).waitFor()
     const progressRead = nextRead()
     await page.clock.runFor(2100)
     await progressRead
-    assert.equal(reads, expiredReads + 2, 'active planning should refresh automatically')
+    assert.equal(reads, heldReads + 3, 'active planning should refresh automatically')
   } finally {
     await page.close()
   }
