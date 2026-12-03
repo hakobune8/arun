@@ -213,7 +213,11 @@ func probeAPIResponse(ctx context.Context, client *http.Client, method, path, be
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != expected {
-		return "", &githubIssueHTTPError{method, path, resp.StatusCode}
+		failure := &githubIssueHTTPError{method: method, path: path, status: resp.StatusCode, retryAfter: resp.Header.Get("Retry-After")}
+		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
+			failure.rateReset = resp.Header.Get("X-RateLimit-Reset")
+		}
+		return "", failure
 	}
 	const maxResponse = 2 << 20
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))

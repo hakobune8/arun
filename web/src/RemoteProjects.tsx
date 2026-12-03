@@ -516,11 +516,10 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   const reload = () => setRevision(v => v + 1)
   const detail = hash.startsWith('#repositories/')
   useEffect(() => {
-    if (!detail) return
     const onFocus = () => setRevision(v => v + 1)
     window.addEventListener('focus', onFocus)
     return () => window.removeEventListener('focus', onFocus)
-  }, [detail])
+  }, [])
   useEffect(() => {
     const controller = new AbortController()
     read<Remotes>(base, {signal: controller.signal}).then(result => {
@@ -529,11 +528,28 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     return () => controller.abort()
   }, [revision, refreshVersion])
   useEffect(() => {
-    if (!index?.projects.some(p => p.state === 'active' && (
-      ['queued', 'running', 'stopping'].includes(p.rfc?.state ?? '') ||
-      !!p.planning && !['started', 'start_expired'].includes(p.planning.state)
-    ))) return
-    const timer = window.setTimeout(() => setRevision(value => value + 1), 2000)
+    const now = Date.now()
+    let delay = Infinity
+    for (const project of index?.projects ?? []) {
+      if (project.state !== 'active') continue
+      const {rfc, planning} = project
+      if (['queued', 'running', 'stopping'].includes(rfc?.state ?? '') ||
+        ['preparing_contract', 'preparing_plan', 'start_authorized'].includes(planning?.state ?? '')) {
+        delay = Math.min(delay, 2000)
+      }
+      const deadlines = [
+        rfc?.canDecide ? rfc.decisionDeadline : undefined,
+        planning?.contract?.canDecide ? planning.contract.expires : undefined,
+        planning?.plan?.canDecide ? planning.plan.expires : undefined,
+        planning?.start?.canStart ? planning.start.expires : undefined,
+      ]
+      for (const deadline of deadlines) {
+        const at = deadline ? Date.parse(deadline) : NaN
+        if (at > now) delay = Math.min(delay, at - now)
+      }
+    }
+    if (!Number.isFinite(delay)) return
+    const timer = window.setTimeout(() => setRevision(value => value + 1), Math.min(delay, 2_147_483_647))
     return () => window.clearTimeout(timer)
   }, [index])
   useEffect(() => {

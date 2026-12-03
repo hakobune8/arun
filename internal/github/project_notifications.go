@@ -18,9 +18,29 @@ import (
 )
 
 var (
-	ErrProjectCommentNotSent = errors.New("no notification comment was sent")
-	ErrProjectCommentUnknown = errors.New("notification comment must be reconciled")
+	ErrProjectCommentNotSent  = errors.New("no notification comment was sent")
+	ErrProjectCommentRejected = errors.New("GitHub rejected the notification comment")
+	ErrProjectCommentUnknown  = errors.New("notification comment must be reconciled")
 )
+
+// ProjectCommentRateLimit indicates a refused POST that may be retried after RetryAfter.
+type ProjectCommentRateLimit struct{ RetryAfter time.Duration }
+
+func (*ProjectCommentRateLimit) Error() string { return "GitHub rate limited the notification comment" }
+
+func notificationRetryDelay(resp *githubIssueHTTPError, now time.Time) time.Duration {
+	var delay time.Duration
+	if seconds, err := strconv.ParseUint(resp.retryAfter, 10, 32); err == nil {
+		delay = time.Duration(seconds) * time.Second
+	}
+	if epoch, err := strconv.ParseInt(resp.rateReset, 10, 64); err == nil {
+		delay = max(delay, time.Unix(epoch, 0).Sub(now))
+	}
+	if delay <= 0 {
+		return time.Minute
+	}
+	return delay
+}
 
 type ProjectNotificationRecipient struct {
 	UserID int64  `json:"userId"`
@@ -152,6 +172,16 @@ func (p ProjectGitHub) CreateProjectNotification(ctx context.Context, target Pro
 	}
 	var comment githubNotificationComment
 	if err := probeAPIRequest(ctx, session.client, http.MethodPost, path+"/comments", session.token, bytes.NewReader(payload), http.StatusCreated, &comment); err != nil {
+		var response *githubIssueHTTPError
+		if errors.As(err, &response) {
+			switch {
+			case response.status == http.StatusTooManyRequests ||
+				response.status == http.StatusForbidden && (response.retryAfter != "" || response.rateReset != ""):
+				return ProjectNotificationComment{}, &ProjectCommentRateLimit{RetryAfter: notificationRetryDelay(response, time.Now())}
+			case response.status == http.StatusUnprocessableEntity:
+				return ProjectNotificationComment{}, ErrProjectCommentRejected
+			}
+		}
 		return ProjectNotificationComment{}, ErrProjectCommentUnknown
 	}
 	if !comment.matches(path, marker, bot) || strings.ReplaceAll(comment.Body, "\r\n", "\n") != body || session.confirmSource(ctx) != nil {

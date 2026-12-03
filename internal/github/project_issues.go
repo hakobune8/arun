@@ -31,6 +31,8 @@ var (
 type githubIssueHTTPError struct {
 	method, path string
 	status       int
+	retryAfter   string
+	rateReset    string
 }
 
 func (e *githubIssueHTTPError) Error() string {

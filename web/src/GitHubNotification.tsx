@@ -2,7 +2,7 @@ import type { T } from './rdadApi'
 
 export type NotificationStatus = {
   status: 'pending' | 'checking' | 'sent' | 'blocked'
-  reason?: 'review' | 'origin' | 'access' | 'target' | 'preflight'
+  reason?: 'review' | 'origin' | 'access' | 'target' | 'preflight' | 'rejected'
 }
 
 export function GitHubNotification({ notification, t }: { notification?: NotificationStatus; t: T }) {
@@ -20,6 +20,7 @@ export function GitHubNotification({ notification, t }: { notification?: Notific
     access: t('Check the recipient and GitHub App permissions.', '宛先と GitHub App の権限を確認してください。'),
     target: t('Check the configured Issue.', '投稿先 Issue を確認してください。'),
     preflight: t('Check the connection to GitHub.', 'GitHub への接続を確認してください。'),
+    rejected: t('GitHub rejected the comment.', 'GitHub がコメントを拒否しました。'),
   }
   return <p role="status" className="text-sm text-soft" data-testid="github-decision-notification">
     {label}{notification.reason && <span className="ml-2">{reasons[notification.reason]}</span>}

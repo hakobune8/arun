@@ -457,3 +457,66 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.deepEqual(clientErrors,[])
   } finally { showRepositories(); await page.close() }
 }
+
+export async function checkPlanningRefresh(browser, origin) {
+  const page = await browser.newPage({locale: 'ja-JP', viewport: {width: 390, height: 844}})
+  const start = new Date('2026-12-03T00:00:01Z')
+  const expires = new Date(start.getTime() + 10000).toISOString()
+  const endpoint = '/api/rdad/projects/remotes'
+  const repository = {repositoryId: 42, fullName: 'sample/alpha', canCreate: false, canLink: false}
+  const project = {id: 'github-42', generation: 1, repositoryId: 42, name: '承認テスト', fullName: repository.fullName, state: 'active', goals: []}
+  let planning = {state: 'awaiting_contract', contract: {kind: 'contract', requestId: 'contract-one', version: 'v1', expires, canDecide: true}}
+  let reads = 0
+
+  try {
+    await page.clock.install({time: new Date(start.getTime() - 1000)})
+    await page.clock.pauseAt(start)
+    await page.route('**/api/**', route => {
+      switch (new URL(route.request().url()).pathname) {
+        case '/api/auth/session':
+          return route.fulfill({json: {authenticated: true, rdadProjectsEnabled: true, user: {login: 'owner'}}})
+        case '/api/rdad/projects':
+          return route.fulfill({json: {projects: [], candidates: []}})
+        case endpoint:
+          reads++
+          return route.fulfill({json: {repositories: [repository], projects: [{...project, planning}]}})
+        default:
+          return route.fulfill({status: 404, json: {}})
+      }
+    })
+    await page.goto(origin)
+    await page.getByText('設計の判断待ち', {exact: true}).waitFor()
+    const initialReads = reads
+    await page.clock.runFor(6000)
+    assert.equal(reads, initialReads, 'the pending decision must not poll')
+
+    function nextRead() {
+      return page.waitForResponse(response => response.url().endsWith(endpoint) && response.ok())
+    }
+    async function focus() {
+      const refreshed = nextRead()
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await refreshed
+    }
+    await focus()
+    assert.equal(reads, initialReads + 1, 'a focused project list should refresh')
+    planning = {state: 'expired_contract', contract: {...planning.contract, canDecide: false}}
+    const deadlineRead = nextRead()
+    await page.clock.runFor(4100)
+    await deadlineRead
+    await page.getByText('設計の判断期限切れ', {exact: true}).waitFor()
+    const expiredReads = reads
+    await page.clock.runFor(6000)
+    assert.equal(reads, expiredReads, 'an expired decision must not poll')
+
+    planning = {state: 'preparing_plan'}
+    await focus()
+    await page.getByText('実装計画を準備中', {exact: true}).waitFor()
+    const progressRead = nextRead()
+    await page.clock.runFor(2100)
+    await progressRead
+    assert.equal(reads, expiredReads + 2, 'active planning should refresh automatically')
+  } finally {
+    await page.close()
+  }
+}

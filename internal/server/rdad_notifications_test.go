@@ -23,6 +23,8 @@ type notificationFixture struct {
 	recipient  github.ProjectNotificationRecipient
 	beforePost func()
 	posts      int
+	lookups    int
+	postError  error
 	found      bool
 }
 
@@ -41,6 +43,9 @@ func (f *notificationFixture) CreateProjectNotification(_ context.Context, targe
 		return github.ProjectNotificationComment{}, errors.Join(github.ErrProjectCommentNotSent, err)
 	}
 	f.posts++
+	if f.postError != nil {
+		return github.ProjectNotificationComment{}, f.postError
+	}
 	return github.ProjectNotificationComment{}, github.ErrProjectCommentUnknown
 }
 
@@ -50,6 +55,7 @@ func (f *notificationFixture) FindProjectNotification(_ context.Context, target 
 	if target != f.target || bot != 42 || !isNotificationDigest(marker) {
 		f.t.Fatalf("reconciliation used a different issue or actor: %+v %s %d", target, marker, bot)
 	}
+	f.lookups++
 	return github.ProjectNotificationComment{ID: 731, URL: "https://github.com/example/repo10/issues/1#issuecomment-731"}, f.found, nil
 }
 
@@ -74,7 +80,7 @@ func readyNotificationRFC(t *testing.T, configured func(*projectNotificationGran
 		}
 		return fixtureRFCResult(&req, 1), nil
 	}
-	f.call("POST", "/github-10/issues/read", "owner", map[string]any{"generation": 2, "operationId": "source", "issue": "1"}, 200)
+	f.callAs("POST", "/github-10/issues/read", "owner", recipient.UserID, map[string]any{"generation": 2, "operationId": "source", "issue": "1"}, 200)
 	f.driveRFCs()
 	if f.rfc(10).State != "ready" {
 		t.Fatal("RFC fixture did not become ready")
@@ -137,6 +143,52 @@ func TestProjectNotificationOutboxSurvivesRestartAndChangedTarget(t *testing.T) 
 	if n := ledger.Deliveries[0]; len(ledger.Deliveries) != 1 || n.Status != "sent" || n.Comment.ID != 731 || n.Target != oldTarget || remote.posts != 1 {
 		t.Fatalf("restart or policy change lost original delivery: %+v, posts %d", ledger, remote.posts)
 	}
+}
+
+func TestProjectNotificationDefinitivePostResponses(t *testing.T) {
+	t.Run("rejected", func(t *testing.T) {
+		f, remote := readyNotificationRFC(t, func(*projectNotificationGrant) {})
+		remote.postError = github.ErrProjectCommentRejected
+		ledger := syncNotification(t, f.s)
+		if len(ledger.Deliveries) != 1 {
+			t.Fatal("expected one delivery")
+		}
+		if notice := ledger.Deliveries[0]; notice.Status != "blocked" || notice.Reason != "rejected" || notice.NextCheck != nil {
+			t.Fatalf("rejected post did not reach its terminal state: %+v", notice)
+		}
+		syncNotification(t, f.s)
+		if remote.posts != 1 || remote.lookups != 0 {
+			t.Fatalf("rejected post was retried or reconciled: %d posts, %d lookups", remote.posts, remote.lookups)
+		}
+	})
+	t.Run("rate limited", func(t *testing.T) {
+		f, remote := readyNotificationRFC(t, func(*projectNotificationGrant) {})
+		remote.postError = &github.ProjectCommentRateLimit{RetryAfter: 2 * time.Minute}
+		ledger := syncNotification(t, f.s)
+		if len(ledger.Deliveries) != 1 {
+			t.Fatal("expected one delivery")
+		}
+		notice := &ledger.Deliveries[0]
+		if notice.Status != "pending" || notice.NextCheck == nil || notice.NextCheck.Sub(notice.UpdatedAt) != 2*time.Minute {
+			t.Fatalf("rate limit was not saved with its retry time: %+v", notice)
+		}
+		f.restart()
+		setNotificationFixture(f.s, remote)
+		syncNotification(t, f.s)
+		if remote.posts != 1 || remote.lookups != 0 {
+			t.Fatalf("rate limit was ignored after restart: %d posts, %d lookups", remote.posts, remote.lookups)
+		}
+		past := time.Now().Add(-time.Second)
+		notice.NextCheck = &past
+		if err := f.s.writeNotificationLedger(10, ledger); err != nil {
+			t.Fatal(err)
+		}
+		remote.postError = github.ErrProjectCommentRejected
+		ledger = syncNotification(t, f.s)
+		if remote.posts != 2 || remote.lookups != 0 || ledger.Deliveries[0].Status != "blocked" {
+			t.Fatalf("due notification was not retried once: %d posts, %d lookups", remote.posts, remote.lookups)
+		}
+	})
 }
 
 func TestProjectNotificationNeverPostsOldOrResolvedRequests(t *testing.T) {

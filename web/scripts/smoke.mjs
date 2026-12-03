@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
-import { checkRemoteProjects } from './remote-project-smoke.mjs'
+import { checkPlanningRefresh, checkRemoteProjects } from './remote-project-smoke.mjs'
 
 const port = 4173
 
@@ -129,6 +129,7 @@ try {
   await checkViewport(browser, 'desktop', 1440, 1000)
   await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 1440)
   await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 390)
+  await checkPlanningRefresh(browser, `http://127.0.0.1:${port}`)
 } finally {
   if (browser) await browser.close()
   await new Promise((resolve, reject) => {

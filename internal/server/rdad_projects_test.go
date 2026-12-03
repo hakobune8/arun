@@ -19,9 +19,13 @@ import (
 )
 
 func projectRequest(s *Server, method, op, body, actor string) *httptest.ResponseRecorder {
+	return projectRequestAs(s, method, op, body, actor, 0)
+}
+
+func projectRequestAs(s *Server, method, op, body, actor string, githubID int64) *httptest.ResponseRecorder {
 	r := httptest.NewRequest(method, "http://localhost/api/rdad/projects"+op, strings.NewReader(body))
 	if actor != "" {
-		data, _ := json.Marshal(authUser{Login: actor, ExpiresAt: time.Now().Add(time.Hour)})
+		data, _ := json.Marshal(authUser{Login: actor, GitHubID: githubID, ExpiresAt: time.Now().Add(time.Hour)})
 		r.AddCookie(signedCookie(sessionCookieName, string(data), 3600, s.auth.SessionSecret))
 	}
 	w := httptest.NewRecorder()
