@@ -131,11 +131,16 @@ func (f *issueFixture) restart() {
 
 func (f *issueFixture) call(method, path, actor string, data any, code int) string {
 	f.t.Helper()
+	return f.callAs(method, path, actor, 0, data, code)
+}
+
+func (f *issueFixture) callAs(method, path, actor string, githubID int64, data any, code int) string {
+	f.t.Helper()
 	input, err := json.Marshal(data)
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	res := projectRequest(f.s, method, "/remotes"+path, string(input), actor)
+	res := projectRequestAs(f.s, method, "/remotes"+path, string(input), actor, githubID)
 	if res.Code != code {
 		f.t.Fatalf("%s %s as %s: got %d %s, want %d", method, path, actor, res.Code, res.Body, code)
 	}
@@ -203,6 +208,51 @@ func TestFinalIssueReadFreezesSourceAndChecksCurrentRights(t *testing.T) {
 	f.call("POST", b+"read", "owner", input, 403)
 	if f.gh.reads != 2 || f.gh.posts != 0 {
 		t.Fatalf("source reads=%d writes=%d", f.gh.reads, f.gh.posts)
+	}
+}
+
+func TestFinalIssueOperationsUseCurrentGitHubIdentity(t *testing.T) {
+	f := newIssueFixture(t)
+	setActorID := func(id int64) {
+		t.Helper()
+		cat, err := f.s.currentRemoteCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cat.RemoteRepositories[0].Notifications = &projectNotificationGrant{
+			Generation: 1, SourceIssueID: 1001, EnabledAt: time.Now(),
+			Recipients: []github.ProjectNotificationRecipient{{UserID: id, Login: "owner"}},
+		}
+		saveRecoveryJSON(t, cat.path, cat)
+	}
+	setActorID(55)
+	const path = "/github-10/issues/"
+	read := issueInput{Generation: 1, OperationID: "read-one", Issue: "1"}
+	f.callAs(http.MethodPost, path+"read", "owner", 55, read, http.StatusOK)
+	f.callAs(http.MethodPost, path+"read", "owner", 99, read, http.StatusForbidden)
+	f.callAs(http.MethodPost, path+"reconcile", "owner", 99, issueInput{Generation: 1, OperationID: read.OperationID}, http.StatusForbidden)
+	f.callAs(http.MethodPost, path+"create", "owner", 99,
+		issueInput{Generation: 1, OperationID: "create-one", Title: "起点"}, http.StatusForbidden)
+	if f.gh.reads != 1 || f.gh.posts != 0 || f.gh.searches != 0 {
+		t.Fatalf("unapproved operations reached the remote: reads=%d writes=%d searches=%d", f.gh.reads, f.gh.posts, f.gh.searches)
+	}
+
+	f.gh.entered, f.gh.release = make(chan struct{}), make(chan struct{})
+	finished := make(chan int, 1)
+	go func() {
+		response := projectRequestAs(f.s, http.MethodPost, "/remotes"+path+"read",
+			`{"generation":1,"operationId":"in-flight","issue":"1"}`, "owner", 55)
+		finished <- response.Code
+	}()
+	<-f.gh.entered
+	setActorID(56)
+	close(f.gh.release)
+	if code := <-finished; code != http.StatusForbidden {
+		t.Fatalf("read returned after authorization changed: %d", code)
+	}
+	record, err := f.s.readRemoteRecord(10)
+	if err != nil || len(record.Generations[0].Goals) != 1 {
+		t.Fatalf("read was saved after its identity ceased to be authorized: %v", err)
 	}
 }
 

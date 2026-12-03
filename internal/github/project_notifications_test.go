@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type notificationTransport func(*http.Request) (*http.Response, error)
@@ -98,5 +99,57 @@ func TestProjectNotificationScopedPostAndReadback(t *testing.T) {
 	}
 	if _, ok, err := client.FindProjectNotification(ctx, target, "notice-1", 88); ok || !errors.Is(err, ErrProjectGitHubDenied) {
 		t.Fatalf("readback with a changed bot: %t %v", ok, err)
+	}
+}
+
+func TestProjectNotificationClassifiesRefusedPosts(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		retryAfter string
+		wantDelay  time.Duration
+	}{
+		{"invalid comment", http.StatusUnprocessableEntity, "", 0},
+		{"rate limited", http.StatusTooManyRequests, "125", 125 * time.Second},
+		{"rate limited without a delay", http.StatusTooManyRequests, "", time.Minute},
+		{"secondary limit", http.StatusForbidden, "80", 80 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture := newProjectFixture(t)
+			fixture.issues[1] = fixtureIssue(1, "example")
+			user := map[string]any{"id": int64(212), "login": "approver", "type": "User"}
+			client := ProjectGitHub{transport: notificationTransport(func(r *http.Request) (*http.Response, error) {
+				rec := httptest.NewRecorder()
+				switch r.URL.Path {
+				case "/user/212":
+					_ = json.NewEncoder(rec).Encode(user)
+				case "/repos/Org/renamed/collaborators/approver/permission":
+					_ = json.NewEncoder(rec).Encode(map[string]any{"permission": "read", "user": user})
+				case "/repos/Org/renamed/issues/1/comments":
+					if r.Method == http.MethodPost {
+						rec.Header().Set("Retry-After", tc.retryAfter)
+						rec.WriteHeader(tc.status)
+					} else {
+						_ = json.NewEncoder(rec).Encode([]any{})
+					}
+				default:
+					return fixture.RoundTrip(r)
+				}
+				return rec.Result(), nil
+			})}
+			target := ProjectNotificationTarget{InstallationID: 42, RepositoryID: 321, IssueID: 1001, Number: 1}
+			recipient := ProjectNotificationRecipient{UserID: 212, Login: "approver"}
+			_, err := client.CreateProjectNotification(context.Background(), target, recipient, "@approver Phase", "notice-1", func(int64) error { return nil })
+			if tc.wantDelay == 0 {
+				if !errors.Is(err, ErrProjectCommentRejected) {
+					t.Fatalf("expected definitive rejection, got %v", err)
+				}
+				return
+			}
+			var limited *ProjectCommentRateLimit
+			if !errors.As(err, &limited) || limited.RetryAfter != tc.wantDelay {
+				t.Fatalf("expected rate limit delay %v, got %+v (%v)", tc.wantDelay, limited, err)
+			}
+		})
 	}
 }

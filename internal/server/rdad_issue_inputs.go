@@ -91,13 +91,21 @@ type issueOperation struct {
 	input                            issueInput
 	action, projectID, actor, digest string
 	expires                          time.Time
+	githubID                         int64
 }
 
 func (op *issueOperation) current(s *Server) (*remoteProject, *remoteRepositoryGrant, error) {
 	if !time.Now().Before(op.expires) {
 		return nil, nil, rdad.ErrForbidden
 	}
-	return s.remoteProjectForOperation(op.actor, op.projectID, op.input.Generation)
+	p, grant, err := s.remoteProjectForOperation(op.actor, op.projectID, op.input.Generation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !s.notificationIdentityAllowed(p, grant, &authUser{Login: op.actor, GitHubID: op.githubID}) {
+		return nil, nil, rdad.ErrForbidden
+	}
+	return p, grant, nil
 }
 
 func (op *issueOperation) completed(p *remoteProject) (*github.ProjectIssue, error) {
@@ -323,7 +331,7 @@ func (s *Server) handleRemoteIssue(w http.ResponseWriter, r *http.Request, user 
 	}
 	actor := strings.ToLower(user.Login)
 	data, _ := json.Marshal(input)
-	op := issueOperation{input: input, action: action, projectID: projectID, actor: actor, expires: user.ExpiresAt,
+	op := issueOperation{input: input, action: action, projectID: projectID, actor: actor, expires: user.ExpiresAt, githubID: user.GitHubID,
 		digest: fmt.Sprintf("%x", sha256.Sum256([]byte(action+"\x00"+actor+"\x00"+string(data))))}
 	issue, err := op.run(r.Context(), s)
 	if errors.Is(err, errIssueNotSubmitted) {

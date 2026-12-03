@@ -317,10 +317,17 @@ func (s *Server) processNotification(ctx context.Context, ledger *notificationLe
 		notice.BotID = botID
 		return commit("checking", 0)
 	})
+	var rateLimit *github.ProjectCommentRateLimit
 	switch {
 	case err == nil:
-		notice.Comment = comment
+		notice.Comment, notice.Reason = comment, ""
 		return commit("sent", 0)
+	case errors.Is(err, github.ErrProjectCommentRejected):
+		notice.BotID, notice.Reason = 0, "rejected"
+		return commit("blocked", 0)
+	case errors.As(err, &rateLimit):
+		notice.BotID, notice.Reason = 0, ""
+		return commit("pending", rateLimit.RetryAfter)
 	case notice.Status == "checking":
 		return commit("checking", time.Minute)
 	case errors.Is(err, errNotificationChanged):
