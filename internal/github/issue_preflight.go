@@ -217,6 +217,9 @@ func probeAPIResponse(ctx context.Context, client *http.Client, method, path, be
 		if resp.Header.Get("X-RateLimit-Remaining") == "0" {
 			failure.rateReset = resp.Header.Get("X-RateLimit-Reset")
 		}
+		if resp.StatusCode == http.StatusForbidden && failure.retryAfter == "" && failure.rateReset == "" {
+			failure.secondaryRateLimit = githubSecondaryRateLimit(resp.Body)
+		}
 		return "", failure
 	}
 	const maxResponse = 2 << 20
@@ -225,4 +228,17 @@ func probeAPIResponse(ctx context.Context, client *http.Client, method, path, be
 		return "", errors.New("invalid GitHub issue preflight response")
 	}
 	return resp.Header.Get("Link"), nil
+}
+
+func githubSecondaryRateLimit(body io.Reader) bool {
+	const maxErrorSize = 8 << 10
+	raw, err := io.ReadAll(io.LimitReader(body, maxErrorSize+1))
+	if err != nil || len(raw) > maxErrorSize {
+		return false
+	}
+	var response struct {
+		Message string `json:"message"`
+	}
+	return json.Unmarshal(raw, &response) == nil &&
+		strings.Contains(strings.ToLower(response.Message), "secondary rate limit")
 }
