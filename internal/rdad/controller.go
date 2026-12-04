@@ -86,7 +86,9 @@ var ErrVerifierPending = errors.New("waiting for independent verification")
 type Controller struct {
 	// ProjectID binds a registered project's HTTP and recovery controller to
 	// its durable phase. Single-grant installations leave this empty.
-	ProjectID           string
+	ProjectID string
+	// EvidenceGeneration binds archive-enabled execution IDs to their registered project generation.
+	EvidenceGeneration  int64
 	RecoveryAgent       RecoveryAgent
 	RevisionEnvironment func(projectID, wp, fromEngine, draftDigest, targetEnvironment string) (*RevisionEnvironment, error)
 	// ReadVerification inspects a previous operation without starting one.
@@ -174,7 +176,11 @@ func (c *Controller) attemptID(version, wp string, number int) string {
 	if version == "" {
 		version = c.planSHA
 	}
-	sha, _ := fingerprint([]any{version, wp, number})
+	identity := []any{version, wp, number}
+	if c.EvidenceGeneration > 0 {
+		identity = []any{"evidence/v1", c.ProjectID, c.EvidenceGeneration, version, wp, number}
+	}
+	sha, _ := fingerprint(identity)
 	return "exec-" + sha[:32]
 }
 

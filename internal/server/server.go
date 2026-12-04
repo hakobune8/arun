@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hakobune8/arun/internal/rdad/evidence"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -70,6 +71,8 @@ var scenarioVariableNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,62
 
 // Server serves the ARUN web UI and API endpoints.
 type Server struct {
+	openEvidenceArchive func(archiveConfig) (*evidence.Archive, func(), error)
+
 	rdadPath              string
 	rdadProjectsPath      string
 	projects              *projectCatalog

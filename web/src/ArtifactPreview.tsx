@@ -1,17 +1,18 @@
 import { useEffect, useState } from 'react'
-import { explain, read } from './rdadApi'
+import { ApiError, explain, read } from './rdadApi'
 import type { T } from './rdadApi'
 
 type Preview = { digest: string; format: 'text' | 'large' | 'binary' | 'image'; text?: string }
 
-export default function ArtifactPreview({ api, request, manifest, artifact, t }: {
-  api: string; request: string; manifest: string; artifact: { path: string; sha256: string }; t: T
+export default function ArtifactPreview({ api, request, manifest, artifact, member, t }: {
+  api: string; request?: string; member?: { wp: string; kind: 'condition' | 'output'; name: string }; manifest: string; artifact: { path: string; sha256: string }; t: T
 }) {
   const [open, setOpen] = useState(false)
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState<unknown>(null)
-  const query = new URLSearchParams({ request, manifest, digest: artifact.sha256 }).toString()
-  const endpoint = api + 'artifact?' + query
+  const endpoint = member
+    ? api + 'evidence?' + new URLSearchParams({ wp: member.wp, manifest, kind: member.kind, member: member.name }).toString()
+    : api + 'artifact?' + new URLSearchParams({ request: request ?? '', manifest, digest: artifact.sha256 }).toString()
   const imageURL = '/api/rdad/' + endpoint + '&view=image'
   useEffect(() => {
     if (!open) return
@@ -30,7 +31,11 @@ export default function ArtifactPreview({ api, request, manifest, artifact, t }:
     <summary data-testid="rdad-artifact-preview" className="cursor-pointer break-all text-sm text-cyan-os">
       {artifact.path}
     </summary>
-    {open && (error ? <p role="alert">{explain(error, t)}</p> : !preview ? <p role="status">{t('Loading…', '読み込み中…')}</p>
+    {open && (error ? <p role="alert">{member && error instanceof ApiError && error.status === 410
+        ? t('Retention has expired. Contact the evidence operator.', '保持期限が切れました。証拠の運用担当に確認してください。')
+        : member && error instanceof ApiError && error.status === 409
+          ? t('Evidence is on hold. The operator must reconcile its stored version.', '証拠の読戻しを保留しました。運用担当が保存された版を照合してください。')
+          : explain(error, t)}</p> : !preview ? <p role="status">{t('Loading…', '読み込み中…')}</p>
       : preview.format === 'text' ? <pre data-testid="rdad-artifact-text" className="mt-2 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-os border border-line bg-void p-3 text-sm">{preview.text || t('(Empty file)', '（空のファイル）')}</pre>
       : preview.format === 'image' ? <div className="mt-2 grid min-w-0 gap-2">
         <div className="max-h-[65vh] overflow-auto rounded-os border border-line bg-void">

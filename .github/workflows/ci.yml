@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, develop/arun-2.0]
+    branches: [main, develop/arun-2.0, develop/arun-2.1]
 
 env:
   GO_VERSION: "1.22"

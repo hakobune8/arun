@@ -522,3 +522,34 @@ func (c *Controller) View(ctx context.Context, actor string) (*State, error) {
 	}
 	return c.projected(ctx, st, &p, actor, now)
 }
+
+// EvidenceHistory checks that each decision about an archived manifest still
+// has its matching audit event and that no event has lost its decision.
+func (st *State) EvidenceHistory(wp string, result *verify.Result) ([]Event, error) {
+	m := result.Manifest
+	seen := map[string]bool{}
+	var history []Event
+	for i := range st.Events {
+		e := &st.Events[i]
+		if e.Action != "gate_decided" || e.ManifestSHA256 != result.ManifestSHA256 || e.WP != wp {
+			continue
+		}
+		r := st.Requests[e.RequestID]
+		if r == nil || r.Decision == nil || seen[r.ID] || r.WP != wp || r.Target.CandidateSHA != m.Commit || r.Target.ManifestSHA256 != result.ManifestSHA256 || r.Target.ContractSHA256 != m.ContractSHA256 || e.CandidateSHA != m.Commit ||
+			r.Decision.Actor != e.Actor || r.Decision.Action != e.Decision || r.Decision.Reason != e.Reason || r.State != e.Outcome {
+			return nil, ErrConflict
+		}
+		key, err := r.Target.key()
+		if err != nil || key != e.TargetSHA256 {
+			return nil, ErrConflict
+		}
+		seen[r.ID] = true
+		history = append(history, *e)
+	}
+	for _, r := range st.Requests {
+		if r.WP == wp && r.Target.ManifestSHA256 == result.ManifestSHA256 && r.Decision != nil && !seen[r.ID] {
+			return nil, ErrConflict
+		}
+	}
+	return history, nil
+}

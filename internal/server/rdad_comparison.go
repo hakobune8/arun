@@ -58,6 +58,7 @@ type comparisonPair struct {
 	Candidate *browserObservation `json:"candidate,omitempty"`
 }
 type comparisonState struct {
+	EvidenceArchived bool `json:"evidenceArchived,omitempty"`
 	*rdad.State
 	Comparisons map[string]comparisonPair `json:"comparisons,omitempty"`
 }

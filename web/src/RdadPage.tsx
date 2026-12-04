@@ -26,13 +26,13 @@ type Gate = {
   id: string; wp: string; target: Target; state: string; expires: string; owner: string
   allowedDecisions?: Action[]; decision?: Decision
 }
-type Condition = { id: string; path: string; status: string; reason?: string }
+type Condition = { artifact_sha256?: string; id: string; path: string; status: string; reason?: string }
 type Verification = {
   status: string; manifest_sha256?: string; reason?: string
   manifest: {
     commit: string; contract_version: string; contract_sha256: string
     actual_os: string; target_os: string; arch: string; retry: boolean; conditions?: Condition[]; observed_at: string
-    outputs?: { path: string }[]
+    outputs?: { path: string; sha256?: string }[]
   }
 }
 type Attempt = {
@@ -57,6 +57,7 @@ type BrowserObservation = {
 }
 type Comparison = { initial?: BrowserObservation; candidate?: BrowserObservation }
 type Phase = {
+  evidenceArchived?: boolean
   comparisons?: Record<string, Comparison>
   goal: string; phase: string; planVersion: string; planSHA256: string; activePlanSHA256?: string
   work: Record<string, Work>; requests?: Record<string, Gate>
@@ -393,7 +394,7 @@ function BrowserComparison({ comparison, t }: { comparison: Comparison; t: T }) 
   </section>
 }
 
-function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[]; t: T }) {
+function Attempts({ attempts, checks, wp, archivePath, t }: { wp: string; archivePath?: string; attempts: Attempt[]; checks: Check[]; t: T }) {
   return <details data-testid="rdad-verification-history" className="min-w-0 rounded-os border border-line p-3">
     <summary className="cursor-pointer text-sm font-medium">{t('Verification history', '検証履歴')} ({checks.length})</summary>
     {attempts.filter(a => !a.verification && !a.rechecks?.length).map(a => <p key={a.id} className="mt-2 break-all text-sm">
@@ -401,6 +402,17 @@ function Attempts({ attempts, checks, t }: { attempts: Attempt[]; checks: Check[
     {checks.map(check => <div key={check.attempt.id + '/' + check.recheck} className="mt-2" data-testid="rdad-verification-record"
       data-manifest-sha256={check.result.manifest_sha256} data-kind={check.recheck ? 'recheck' : 'initial'}>
       <CheckDetails check={check} t={t} />
+      {archivePath && check.result.manifest_sha256 && <>
+        {(check.result.manifest.conditions ?? []).map(row => row.artifact_sha256 && <ArtifactPreview key={'condition/' + row.id}
+          api={archivePath} manifest={check.result.manifest_sha256!} member={{ wp, kind: 'condition', name: row.id }}
+          artifact={{ path: row.path, sha256: row.artifact_sha256 }} t={t} />)}
+        {(check.result.manifest.outputs ?? []).map(row => row.sha256 && <ArtifactPreview key={'output/' + row.path}
+          api={archivePath} manifest={check.result.manifest_sha256!} member={{ wp, kind: 'output', name: row.path }}
+          artifact={{ path: row.path, sha256: row.sha256 }} t={t} />)}
+        <a className="text-sm text-cyan-os underline" href={'/api/rdad/' + archivePath + 'evidence?' + new URLSearchParams({
+          wp, manifest: check.result.manifest_sha256, download: '1',
+        })}>{t('Download signed evidence', '署名付き証拠をダウンロード')}</a>
+      </>}
     </div>)}
   </details>
 }
@@ -799,7 +811,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
           {Object.entries(work.publications ?? {}).filter(([, record]) => record.status === 'conflict').map(([operation, record]) =>
             <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
-          <Attempts attempts={attempts} checks={checks} t={t} />
+          <Attempts wp={work.id} archivePath={phase?.evidenceArchived ? path : undefined} attempts={attempts} checks={checks} t={t} />
           {request && !evidenceHeld && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
             ? <div className="grid justify-items-start gap-2 text-sm">
               <p>{t('Candidate updated.', '候補が更新されました。')}</p>
