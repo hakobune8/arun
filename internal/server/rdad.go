@@ -141,6 +141,7 @@ func (s *Server) rdadController(
 	}
 	if archive != nil {
 		archive.controller = c
+		c.EvidenceGeneration = cfg.Archive.Generation
 		c.CheckEvidence = archive.check
 		c.ReadVerification = func(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
 			return archive.verify(ctx, contract, req, remote.Read)
