@@ -6,7 +6,9 @@ package server
 import (
 	"context"
 	"errors"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 	"net/http"
+	"runtime"
 	"testing"
 	"time"
 
@@ -14,6 +16,9 @@ import (
 )
 
 func TestWP02CatalogThroughRFCIntake(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("local durable catalog test requires Linux or macOS")
+	}
 	for _, mode := range []string{"change", "cancel", "expired", "revoke-original", "revoke-preset", "no-execution-grant"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newIssueFixture(t)
@@ -27,7 +32,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			b := admission.Identity{Project: "github-20", Generation: 2}
 			oldGeneration := admission.Identity{Project: b.Project, Generation: 1}
 			now := time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
-			cat := admission.NewCatalog(func(actor string, id admission.Identity, role admission.CatalogRole) bool {
+			authority := func(actor string, id admission.Identity, role admission.CatalogRole) bool {
 				switch role {
 				case admission.CatalogOperator:
 					return actor == "operator" && (id == a || id == b)
@@ -35,7 +40,14 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 					return (actor == "owner-a" && id == a) || (actor == "owner-b" && id == b)
 				}
 				return false
-			}, func() time.Time { return now })
+			}
+			nowFunc := func() time.Time { return now }
+			directory := rdadtest.PrivateTempDir(t)
+			cat, err := admission.OpenCatalog(directory, authority, nowFunc)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = cat.Close() })
 			must := func(err error) {
 				t.Helper()
 				if err != nil {
@@ -83,7 +95,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 				deny(cat.Resolve(setup.actor, id, "fixture", "1", true))
 				must(cat.Resolve("operator", id, "fixture", "1", true))
 			}
-			_, err := cat.Candidate("owner-a", b)
+			_, err = cat.Candidate("owner-a", b)
 			deny(err)
 			_, err = cat.Candidate("owner-b", oldGeneration)
 			deny(err)
@@ -100,7 +112,9 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 					}
 					return cat.Candidate(actor, id)
 				},
-				check: cat.Check,
+				check: func(ctx context.Context, id admission.Identity, o admission.Original, p admission.Preset, perm admission.Permission) error {
+					return cat.Check(ctx, id, o, p, perm)
+				},
 				read: func(ctx context.Context, id admission.Identity, d admission.Original) ([]byte, error) {
 					reads++
 					return cat.Read(ctx, id, d)
@@ -150,6 +164,14 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			case "revoke-preset":
 				deny(cat.RevokePreset("owner-b", b, p2))
 				must(cat.RevokePreset("operator", b, p2))
+			}
+			must(cat.Close())
+			cat, err = admission.OpenCatalog(directory, authority, nowFunc)
+			must(err)
+			persisted, err := cat.History("owner-b", b)
+			must(err)
+			if len(persisted) < len(events) || persisted[len(events)-1] != last {
+				t.Fatal("change or cancellation history lost on catalog reopen")
 			}
 			f.restart()
 			f.s.rfcAdmission = adapter

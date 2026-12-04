@@ -1,0 +1,121 @@
+// Copyright 2026 ARUN Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package rdad
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
+	ctx := context.Background()
+	origin := "合成資料"
+	sum := sha256.Sum256([]byte(origin))
+	base := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "V-02 fixture"}
+	execution := "rfc-" + strings.Repeat("a", 64) + "-1"
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		if r.URL.Path != "/v1/responses" || r.Header.Get("X-ARUN-Execution-ID") != execution ||
+			!strings.Contains(string(raw), origin) || !strings.Contains(string(raw), "fixture:report") ||
+			!strings.Contains(string(raw), `"num_retries":0`) || !strings.Contains(string(raw), `"disable_fallbacks":true`) {
+			t.Error("fixed metadata, retry policy or source was not sent")
+		}
+		output := `{"goal":"fixture","scope":["s"],"acceptance":["a"]}`
+		_ = json.NewEncoder(w).Encode(map[string]any{"object": "response", "status": "completed",
+			"id": "completion-" + execution, "model": "backend/pinned", "usage": map[string]int{"input_tokens": 80, "output_tokens": 64},
+			"output": []any{map[string]any{"type": "message", "role": "assistant", "status": "completed",
+				"content": []any{map[string]string{"type": "output_text", "text": output}}}}})
+	}))
+	defer srv.Close()
+	f := rfcGatewayFixture(t, srv)
+	wp := RFCModelContext{AdmissionSHA256: strings.Repeat("d", 64), IndexSHA256: strings.Repeat("e", 64), Endpoint: srv.URL + "/v1/responses",
+		Deployment: "backend/pinned", LimitMicros: 3840, Originals: []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: hex.EncodeToString(sum[:]), Body: origin}}}
+	f.grant["rfc"] = map[string]any{"projectId": base.ProjectID, "generation": base.Generation,
+		"admissionSHA256": wp.AdmissionSHA256, "indexSHA256": wp.IndexSHA256}
+	writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
+	for _, mutate := range []func(*RFCModelContext){
+		func(c *RFCModelContext) { c.AdmissionSHA256 = strings.Repeat("f", 64) },
+		func(c *RFCModelContext) { c.IndexSHA256 = "" },
+		func(c *RFCModelContext) { c.Endpoint += "?alternate=true" },
+		func(c *RFCModelContext) { c.Deployment = "alternate" },
+		func(c *RFCModelContext) { c.LimitMicros-- },
+		func(c *RFCModelContext) {
+			c.Originals = []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: wp.Originals[0].SHA256, Body: "changed"}}
+		},
+	} {
+		bad := wp
+		mutate(&bad)
+		input := base
+		input.WP02 = &bad
+		if _, err := modelGatewayRFC(ctx, f.dir, execution, &input, func() error { return nil }, f.roots); err == nil || calls.Load() != 0 {
+			t.Fatalf("invalid snapshot/route/limit reached TLS fixture: %v", err)
+		}
+	}
+	if _, err := modelGatewayRFC(ctx, f.dir, execution, &base, func() error { return nil }, f.roots); err == nil {
+		t.Fatal("legacy path used WP-02 approval")
+	}
+	input := base
+	input.WP02 = &wp
+	observed, err := modelGatewayRFC(ctx, f.dir, execution, &input, func() error { return nil }, f.roots)
+	if !errors.Is(err, errAwaitingBilling) || !observed.Determinate || observed.Draft == nil || calls.Load() != 1 {
+		t.Fatalf("expected one observed draft and unknown billing: %+v %v", observed, err)
+	}
+	wp.Originals = nil // Reconciliation never restores raw content.
+	seen, err := InspectModelGatewayRFC(ctx, f.dir, execution, &input)
+	if !errors.Is(err, errAwaitingBilling) || seen.Draft == nil || calls.Load() != 1 {
+		t.Fatalf("inspection repeated a send: %+v %v", seen, err)
+	}
+	meter, err := ModelGatewayRFCAccounting(ctx, f.dir, execution, "")
+	if err != nil || meter.ReservedCostMicros == nil || meter.Billing != nil {
+		t.Fatalf("missing independent bill should stay held: %+v %v", meter, err)
+	}
+	bill := f.bill(t, &meter, "v02-line", 80, 64, 208)
+	bill["completionId"] = "wrong"
+	writeProbeJSON(t, f.dir, "bill.json", bill)
+	if _, err = ModelGatewayRFCAccounting(ctx, f.dir, execution, "bill.json"); err == nil {
+		t.Fatal("wrong measurement joined to execution")
+	}
+	bill["completionId"] = "completion-" + execution
+	writeProbeJSON(t, f.dir, "bill.json", bill)
+	for range 2 {
+		settled, err := ModelGatewayRFCAccounting(ctx, f.dir, execution, "bill.json")
+		if err != nil || settled.Status != "settled" || settled.Billing == nil || settled.ReservedCostMicros != nil || calls.Load() != 1 {
+			t.Fatalf("independent bill not reconciled exactly once: %+v %v", settled, err)
+		}
+	}
+}
+
+func TestWP02ModelMissingResponseStaysHeld(t *testing.T) {
+	var sends atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sends.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer srv.Close()
+	f := rfcGatewayFixture(t, srv)
+	sum := sha256.Sum256([]byte("fixture"))
+	wp := &RFCModelContext{AdmissionSHA256: strings.Repeat("d", 64), Endpoint: srv.URL + "/v1/responses", Deployment: "backend/pinned", LimitMicros: 3840,
+		Originals: []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:doc", SHA256: hex.EncodeToString(sum[:]), Body: "fixture"}}}
+	input := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "fixture", WP02: wp}
+	f.grant["rfc"] = map[string]any{"projectId": input.ProjectID, "generation": input.Generation, "admissionSHA256": wp.AdmissionSHA256}
+	writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
+	execution := "rfc-" + strings.Repeat("c", 64) + "-1"
+	for range 2 {
+		o, err := modelGatewayRFC(context.Background(), f.dir, execution, &input, func() error { return nil }, f.roots)
+		if !errors.Is(err, errAwaitingBilling) || !o.Reserved || o.Determinate || sends.Load() != 1 {
+			t.Fatalf("unknown outcome lost reservation or retried: %+v %v sends=%d", o, err, sends.Load())
+		}
+	}
+}

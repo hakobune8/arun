@@ -9,18 +9,20 @@ import (
 	"time"
 )
 
-// Catalog is the local WP-02 lifecycle model. It is not an authorization
-// provider or a durable store; fixtures supply the current actor/role lookup.
+// Catalog stores the WP-02 lifecycle state. The caller is responsible
+// for supplying the current project-scoped actor/role lookup.
 type Catalog struct {
-	mu        sync.Mutex
-	authority func(actor string, id Identity, role CatalogRole) bool
-	now       func() time.Time
-	originals map[catalogKey]catalogOriginal
-	presets   map[catalogKey]Preset
-	revoked   map[catalogKey]bool
-	choices   map[Identity]Selection
-	pending   map[Identity]catalogRequest
-	history   []CatalogEvent
+	storage     *catalogStorage
+	unavailable bool
+	mu          sync.Mutex
+	authority   func(actor string, id Identity, role CatalogRole) bool
+	now         func() time.Time
+	originals   map[catalogKey]catalogOriginal
+	presets     map[catalogKey]Preset
+	revoked     map[catalogKey]bool
+	choices     map[Identity]Selection
+	pending     map[Identity]catalogRequest
+	history     []CatalogEvent
 }
 
 type CatalogRole string
@@ -59,11 +61,18 @@ func NewCatalog(authority func(string, Identity, CatalogRole) bool, now func() t
 }
 
 func (c *Catalog) allowed(actor string, id Identity, role CatalogRole) bool {
-	return c.authority != nil && actor != "" && id.Project != "" && id.Generation > 0 && c.authority(actor, id, role)
+	return !c.unavailable && c.authority != nil && actor != "" && id.Project != "" && id.Generation > 0 && c.authority(actor, id, role)
 }
 
-func (c *Catalog) record(actor, action string, id Identity, resourceID, version string) {
+func (c *Catalog) record(actor, action string, id Identity, resourceID, version string) error {
 	c.history = append(c.history, CatalogEvent{Identity: id, Actor: actor, Action: action, ID: resourceID, Version: version})
+	if c.storage != nil {
+		if err := c.save(); err != nil {
+			c.unavailable = true
+			return err
+		}
+	}
+	return nil
 }
 
 func originalKey(id Identity, o Original) catalogKey {
@@ -95,8 +104,7 @@ func (c *Catalog) RegisterOriginal(actor string, id Identity, o Original, body [
 		routes[perm] = route
 	}
 	c.originals[k] = catalogOriginal{ref: o, body: append([]byte(nil), body...), expires: expiry, destinations: routes}
-	c.record(actor, "register-original", id, o.ID, o.Version)
-	return nil
+	return c.record(actor, "register-original", id, o.ID, o.Version)
 }
 
 func (c *Catalog) ApproveOriginal(actor string, id Identity, o Original) error {
@@ -112,8 +120,7 @@ func (c *Catalog) ApproveOriginal(actor string, id Identity, o Original) error {
 	}
 	d.approved = true
 	c.originals[k] = d
-	c.record(actor, "approve-original", id, o.ID, o.Version)
-	return nil
+	return c.record(actor, "approve-original", id, o.ID, o.Version)
 }
 
 func (c *Catalog) IssuePreset(actor string, id Identity, p Preset) error {
@@ -127,8 +134,7 @@ func (c *Catalog) IssuePreset(actor string, id Identity, p Preset) error {
 		return ErrInvalid
 	}
 	c.presets[k] = p
-	c.record(actor, "issue-preset", id, p.ID, p.Version)
-	return nil
+	return c.record(actor, "issue-preset", id, p.ID, p.Version)
 }
 
 func (c *Catalog) RevokeOriginal(actor string, id Identity, o Original) error {
@@ -155,8 +161,7 @@ func (c *Catalog) revoke(actor string, k catalogKey, exists bool) error {
 		return ErrInvalid
 	}
 	c.revoked[k] = true
-	c.record(actor, "revoke-"+k.Kind, k.Identity, k.ID, k.Version)
-	return nil
+	return c.record(actor, "revoke-"+k.Kind, k.Identity, k.ID, k.Version)
 }
 
 func (c *Catalog) original(id Identity, ref Original) (catalogOriginal, bool) {
@@ -212,8 +217,7 @@ func (c *Catalog) Request(actor string, s Selection) error {
 	}
 	frozen.IssueSHA256 = ""
 	c.pending[s.Identity] = catalogRequest{actor, frozen}
-	c.record(actor, "request-choice", s.Identity, frozen.BundleID, frozen.BundleVersion)
-	return nil
+	return c.record(actor, "request-choice", s.Identity, frozen.BundleID, frozen.BundleVersion)
 }
 
 func (c *Catalog) Resolve(actor string, id Identity, bundle, version string, approve bool) error {
@@ -235,8 +239,7 @@ func (c *Catalog) Resolve(actor string, id Identity, bundle, version string, app
 		action = "approve-choice"
 	}
 	delete(c.pending, id)
-	c.record(actor, action, id, bundle, version)
-	return nil
+	return c.record(actor, action, id, bundle, version)
 }
 
 // Candidate returns a detached default, not a WP execution grant.
@@ -254,7 +257,7 @@ func (c *Catalog) Candidate(actor string, id Identity) (Selection, error) {
 func (c *Catalog) Check(ctx context.Context, id Identity, ref Original, p Preset, perm Permission) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if ctx.Err() != nil {
+	if c.unavailable || ctx.Err() != nil {
 		return ErrDenied
 	}
 	if perm == ReadOriginal || perm == SearchOriginal || perm == SendOriginal {
@@ -278,7 +281,7 @@ func (c *Catalog) Read(ctx context.Context, id Identity, ref Original) ([]byte, 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	d, ok := c.original(id, ref)
-	if ctx.Err() != nil || !ok || d.destinations[ReadOriginal] == "" {
+	if c.unavailable || ctx.Err() != nil || !ok || d.destinations[ReadOriginal] == "" {
 		return nil, ErrDenied
 	}
 	return append([]byte(nil), d.body...), nil
