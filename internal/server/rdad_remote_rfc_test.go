@@ -87,7 +87,11 @@ func TestRemoteRFCRegistrationAndDecision(t *testing.T) {
 	if first.State != "queued" || other.State != "queued" || first.ReceiptID == other.ReceiptID || f.gh.posts != 1 {
 		t.Fatalf("bad registration: %+v, %+v; post count %d", first, other, f.gh.posts)
 	}
+	// An upstream edit after admission must not silently replace the issue
+	// snapshot used for drafting, including after the controller restarts.
+	f.gh.sourceBody = "受付後に更新された内容"
 	f.restart()
+	f.call("POST", "/github-20/issues/read", "owner", map[string]any{"generation": 2, "operationId": "read-first", "issue": "1"}, 200)
 	calls := 0
 	f.s.rfcRunner = func(_ context.Context, req rfcRequest, receive func() error) (rfcResult, error) {
 		calls++
