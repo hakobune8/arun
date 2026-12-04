@@ -23,7 +23,7 @@ import (
 
 // Gate membership supplies the artifact identity. The browser cannot select
 // a repository path or an arbitrary blob from the evidence store.
-func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Controller, cfg *rdadConfig, user *authUser) {
+func (s *Server) serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Controller, cfg *rdadConfig, user *authUser) {
 	ctx := r.Context()
 	view, err := c.View(ctx, user.Login)
 	if err != nil {
@@ -58,7 +58,10 @@ func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Contro
 	}
 	evidence := filepath.Join(cfg.Directory, "evidence")
 	var data []byte
-	if cfg.IndependentVerifier != nil {
+	if cfg.Archive != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		data, err = s.archivedArtifact(ctx, c, cfg, user, contract, req, gate.Target.ManifestSHA256, digest, gate.WP)
+	} else if cfg.IndependentVerifier != nil {
 		client := verifylink.Client{Config: *cfg.IndependentVerifier, Store: filepath.Join(evidence, "independent")}
 		data, err = client.ReadArtifact(contract, req, digest)
 	} else {
@@ -68,6 +71,11 @@ func serveProjectArtifact(w http.ResponseWriter, r *http.Request, c *rdad.Contro
 		rdadFailure(w, 409, "verification evidence unavailable")
 		return
 	}
+	serveArtifactBytes(w, r, digest, data)
+}
+
+func serveArtifactBytes(w http.ResponseWriter, r *http.Request, digest string, data []byte) {
+	q := r.URL.Query()
 	imageType := reviewImageType(data)
 	if q.Get("view") == "image" {
 		if imageType == "" {

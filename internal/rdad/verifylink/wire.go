@@ -47,6 +47,7 @@ func JobID(j *Job) (string, error) {
 }
 
 type Payload struct {
+	Raw     []byte `json:"-"` // Original authenticated envelope for authorized download.
 	Version int
 	JobID   string
 	Result  verify.Result

@@ -26,6 +26,7 @@ import (
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
+	Archive                  *archiveConfig                        `json:"evidenceArchive,omitempty"`
 	ExecutionEnvironment     string                                `json:"executionEnvironment,omitempty"`
 	PlanRevisionEnvironments []planRevisionEnvironment             `json:"planRevisionEnvironments,omitempty"`
 	RecoveryAgent            *recoveryAgentConfig                  `json:"recoveryAgent,omitempty"`
@@ -150,6 +151,9 @@ func decodeRDADConfig(path string, raw []byte) (rdadConfig, error) {
 }
 
 func (cfg *rdadConfig) checkVerifier() error {
+	if cfg.Archive != nil && (!cfg.Archive.valid() || cfg.IndependentVerifier == nil) {
+		return errors.New("archive requires a signed verifier and a versioned evidence installation")
+	}
 	key := ""
 	if cfg.IndependentVerifier != nil {
 		if err := cfg.IndependentVerifier.Validate(); err != nil {

@@ -6,6 +6,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -43,19 +44,25 @@ type projectCatalog struct {
 // Pin all resource bindings durably at registration. Operators can update a
 // grant's delegations without redirecting an existing project's data or workers.
 type projectRegistration struct {
-	ID           string `json:"id"`
-	Config       string `json:"config"`
-	Repository   string `json:"repository"`
-	State        string `json:"state"`
-	Native       string `json:"native,omitempty"`
-	Codex        string `json:"codex,omitempty"`
-	Outputs      string `json:"outputs,omitempty"`
-	Proposals    string `json:"proposals,omitempty"`
-	PlanningOnly bool   `json:"planningOnly,omitempty"`
+	ArchiveBinding string `json:"archiveBinding,omitempty"`
+	ID             string `json:"id"`
+	Config         string `json:"config"`
+	Repository     string `json:"repository"`
+	State          string `json:"state"`
+	Native         string `json:"native,omitempty"`
+	Codex          string `json:"codex,omitempty"`
+	Outputs        string `json:"outputs,omitempty"`
+	Proposals      string `json:"proposals,omitempty"`
+	PlanningOnly   bool   `json:"planningOnly,omitempty"`
 }
 
 func bindingFor(p *projectSpec, cfg *rdadConfig) projectRegistration {
-	return projectRegistration{
+	var archivePin string
+	if cfg.Archive != nil {
+		raw, _ := json.Marshal(cfg.Archive)
+		archivePin = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	return projectRegistration{ArchiveBinding: archivePin,
 		ID: p.ID, Config: p.Config, Repository: cfg.Repository, State: cfg.Directory, PlanningOnly: p.PlanningOnly,
 		Native: cfg.NativeDirectory, Codex: cfg.CodexDirectory,
 		Outputs: cfg.OutputsDirectory, Proposals: cfg.ProposalDirectory,

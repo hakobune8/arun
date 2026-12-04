@@ -56,6 +56,7 @@ func (s *Server) rdadController(
 	check := func(ctx context.Context, approved verify.Contract, in verify.Request) (verify.Result, error) {
 		return verify.RunWithPolicy(ctx, adapter.GitDir(), artifacts, approved, in, cfg.OutputsDirectory, cfg.EvidencePolicy)
 	}
+	var archive *projectEvidence
 	var remote *verifylink.Client
 	if cfg.IndependentVerifier != nil {
 		remote = &verifylink.Client{Config: *cfg.IndependentVerifier, GitDir: adapter.GitDir(), Store: filepath.Join(artifacts, "independent"), Policy: cfg.EvidencePolicy}
@@ -66,6 +67,13 @@ func (s *Server) rdadController(
 			}
 			return result, nil
 		}
+	}
+	if cfg.Archive != nil {
+		if s.projectBinding == nil {
+			return nil, errors.New("evidence archive requires a registered project")
+		}
+		archive = s.projectArchive(nil, &cfg, remote)
+		check = archive.run
 	}
 	c, err := rdad.Open(store, &cfg.Plan, adapter.Build, check)
 	if err != nil {
@@ -131,12 +139,19 @@ func (s *Server) rdadController(
 		c.CheckEvidence = remote.Check
 		c.ReadVerification = remote.Read
 	}
+	if archive != nil {
+		archive.controller = c
+		c.CheckEvidence = archive.check
+		c.ReadVerification = func(ctx context.Context, contract verify.Contract, req verify.Request) (verify.Result, error) {
+			return archive.verify(ctx, contract, req, remote.Read)
+		}
+	}
 	c.CurrentPlan = func() (rdad.Plan, error) {
 		current, err := s.readPhaseConfig()
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if !reflect.DeepEqual(current.WorkerLifecycle, cfg.WorkerLifecycle) || !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
+		if !reflect.DeepEqual(current.Archive, cfg.Archive) || !reflect.DeepEqual(current.WorkerLifecycle, cfg.WorkerLifecycle) || !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
@@ -762,7 +777,12 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 			rdadFailure(w, 404, "unknown RDAD operation")
 			return
 		}
-	case "artifact":
+	case "evidence/restore", "evidence/delete":
+		if s.projectBinding == nil || cfg.Archive == nil {
+			rdadFailure(w, 404, "evidence unavailable")
+			return
+		}
+	case "artifact", "evidence":
 		if s.projectBinding == nil {
 			rdadFailure(w, 404, "unknown RDAD operation")
 			return
@@ -774,7 +794,7 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 		return
 	}
 	isOwner := strings.EqualFold(cfg.Plan.Owner, user.Login)
-	if !isOwner && (path != "state" && path != "overview" && path != "decide" && path != "artifact") {
+	if !isOwner && (path != "state" && path != "overview" && path != "decide" && path != "artifact" && path != "evidence" && path != "evidence/restore" && path != "evidence/delete") {
 		rdadFailure(w, 403, "phase owner required")
 		return
 	}
@@ -847,8 +867,11 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 			_ = json.NewEncoder(w).Encode(review)
 			return
 		}
+	case "evidence", "evidence/restore", "evidence/delete":
+		s.serveArchivedEvidence(w, r, c, &cfg, user, path)
+		return
 	case "artifact":
-		serveProjectArtifact(w, r, c, &cfg, user)
+		s.serveProjectArtifact(w, r, c, &cfg, user)
 		return
 	case "overview":
 		var overview rdadOverview
@@ -860,7 +883,7 @@ func (s *Server) servePhaseOperation(w http.ResponseWriter, r *http.Request, use
 	case "state":
 		state, err = c.View(r.Context(), user.Login)
 		if err == nil {
-			_ = json.NewEncoder(w).Encode(comparisonState{state, browserComparisons(s.rdadPath, &cfg, state)})
+			_ = json.NewEncoder(w).Encode(comparisonState{State: state, Comparisons: browserComparisons(s.rdadPath, &cfg, state), EvidenceArchived: cfg.Archive != nil})
 			return
 		}
 	case "decide":
