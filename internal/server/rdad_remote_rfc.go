@@ -29,28 +29,30 @@ type rfcPreparationGrant struct {
 }
 
 type remoteRFC struct {
-	Admission            *admission.Selection `json:"admission,omitempty"`
-	AdmissionDigest      string               `json:"admissionDigest,omitempty"`
-	OriginalOperation    string               `json:"originalOperation"`
-	SourceOperation      string               `json:"sourceOperation"`
-	InstallationID       int64                `json:"installationId"`
-	Expires              time.Time            `json:"expires"`
-	SourceSHA            string               `json:"sourceSha,omitempty"`
-	ReceiptID            string               `json:"receiptId,omitempty"`
-	Attempt              int                  `json:"attempt,omitempty"`
-	TotalUsedUnits       int64                `json:"totalUsedUnits,omitempty"`
-	State                string               `json:"state,omitempty"`
-	ActionNeededAt       *time.Time           `json:"actionNeededAt,omitempty"`
-	ExecutionID          string               `json:"executionId,omitempty"`
-	ModelBudgetDirectory string               `json:"modelBudgetDirectory,omitempty"`
-	ReservedUnits        int64                `json:"reservedUnits,omitempty"`
-	UsedUnits            *int64               `json:"usedUnits,omitempty"`
-	Reason               string               `json:"reason,omitempty"`
-	Version              string               `json:"version,omitempty"`
-	Draft                *rfcDraft            `json:"draft,omitempty"`
-	Decision             *rfcDecision         `json:"decision,omitempty"`
-	Cancellation         *rfcDecision         `json:"cancellation,omitempty"`
-	History              []rfcAttempt         `json:"history,omitempty"`
+	SearchConfig         *admission.IndexConfig     `json:"searchConfig,omitempty"`
+	SearchEvidence       []admission.SearchEvidence `json:"searchEvidence,omitempty"`
+	Admission            *admission.Selection       `json:"admission,omitempty"`
+	AdmissionDigest      string                     `json:"admissionDigest,omitempty"`
+	OriginalOperation    string                     `json:"originalOperation"`
+	SourceOperation      string                     `json:"sourceOperation"`
+	InstallationID       int64                      `json:"installationId"`
+	Expires              time.Time                  `json:"expires"`
+	SourceSHA            string                     `json:"sourceSha,omitempty"`
+	ReceiptID            string                     `json:"receiptId,omitempty"`
+	Attempt              int                        `json:"attempt,omitempty"`
+	TotalUsedUnits       int64                      `json:"totalUsedUnits,omitempty"`
+	State                string                     `json:"state,omitempty"`
+	ActionNeededAt       *time.Time                 `json:"actionNeededAt,omitempty"`
+	ExecutionID          string                     `json:"executionId,omitempty"`
+	ModelBudgetDirectory string                     `json:"modelBudgetDirectory,omitempty"`
+	ReservedUnits        int64                      `json:"reservedUnits,omitempty"`
+	UsedUnits            *int64                     `json:"usedUnits,omitempty"`
+	Reason               string                     `json:"reason,omitempty"`
+	Version              string                     `json:"version,omitempty"`
+	Draft                *rfcDraft                  `json:"draft,omitempty"`
+	Decision             *rfcDecision               `json:"decision,omitempty"`
+	Cancellation         *rfcDecision               `json:"cancellation,omitempty"`
+	History              []rfcAttempt               `json:"history,omitempty"`
 }
 
 type rfcAttempt struct {
@@ -95,6 +97,8 @@ type remoteRFCView struct {
 // A trusted adapter binds its response to the exact request. Authorization
 // and preparation-unit metering remain in the controller.
 type rfcRequest struct {
+	SearchConfig         *admission.IndexConfig
+	SearchEvidence       []admission.SearchEvidence
 	Admission            *admission.Selection
 	AdmissionDigest      string
 	Originals            map[string][]byte
@@ -194,6 +198,9 @@ func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *gi
 	receipt := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA)
 	if k.AdmissionDigest != "" {
 		receipt += "/" + k.AdmissionDigest
+	}
+	if k.SearchConfig != nil {
+		receipt += "/" + k.SearchConfig.Digest()
 	}
 	k.ReceiptID = fmt.Sprintf("rfc-%x", sha256.Sum256([]byte(receipt)))
 	k.State = "queued"
@@ -376,7 +383,14 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			return nil
 		}
 		request = makeRFCRequest(active, &active.Goals[i].Issue)
-		if k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil {
+		request.ExecutionID = k.executionTarget()
+		if k.SearchConfig != nil {
+			if prepErr := s.rfcAdmission.prepareSearch(runCtx, &request); prepErr != nil {
+				request = rfcRequest{}
+				k.stop("search_unavailable")
+				return nil
+			}
+		} else if k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil {
 			originals, prepErr := s.rfcAdmission.prepare(runCtx, &request)
 			if prepErr != nil {
 				request = rfcRequest{}
@@ -385,8 +399,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			}
 			request.Originals = originals
 		}
-		k.ExecutionID = k.executionTarget()
-		request.ExecutionID = k.ExecutionID
+		k.ExecutionID = request.ExecutionID
 		k.ReservedUnits = 1
 		s.rfcCancels.Store(k.ExecutionID, cancel)
 		registered = k.ExecutionID
@@ -403,8 +416,16 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
 				return rdad.ErrForbidden
 			}
-			if k.AdmissionDigest != request.AdmissionDigest ||
-				(request.Admission != nil && !s.rfcAdmission.authorize(runCtx, &request)) {
+			if k.AdmissionDigest != request.AdmissionDigest {
+				return rdad.ErrForbidden
+			}
+			if k.SearchConfig != nil || request.SearchConfig != nil {
+				if k.SearchConfig == nil || request.SearchConfig == nil || *k.SearchConfig != *request.SearchConfig ||
+					!s.rfcAdmission.authorizeSearch(runCtx, &request) {
+					return rdad.ErrForbidden
+				}
+				k.SearchEvidence = append(k.SearchEvidence, request.SearchEvidence...)
+			} else if request.Admission != nil && !s.rfcAdmission.authorize(runCtx, &request) {
 				return rdad.ErrForbidden
 			}
 			k.State = "running"
@@ -419,7 +440,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 func makeRFCRequest(p *remoteProject, issue *github.ProjectIssue) rfcRequest {
 	return rfcRequest{ProjectID: p.ID, Generation: p.Generation, ExecutionID: p.RFC.ExecutionID,
 		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue,
-		Admission: p.RFC.Admission, AdmissionDigest: p.RFC.AdmissionDigest}
+		Admission: p.RFC.Admission, AdmissionDigest: p.RFC.AdmissionDigest, SearchConfig: p.RFC.SearchConfig}
 }
 
 func (s *Server) sameRFCModelBudget(p *remoteProject, request *rfcRequest) bool {

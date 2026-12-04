@@ -16,6 +16,8 @@ type localRFCAdmission struct {
 	selectInputs func(admission.Identity) (admission.Selection, error)
 	check        admission.Check
 	read         admission.Reader
+	search       *admission.SearchFlow
+	selectSearch func(admission.Identity) admission.IndexConfig
 }
 
 func (l *localRFCAdmission) freeze(p *remoteProject, issue *github.ProjectIssue) error {
@@ -31,6 +33,10 @@ func (l *localRFCAdmission) freeze(p *remoteProject, issue *github.ProjectIssue)
 	frozen, digest, err := admission.Freeze(selection)
 	if err != nil {
 		return err
+	}
+	if l.selectSearch != nil {
+		cfg := l.selectSearch(id)
+		p.RFC.SearchConfig = &cfg
 	}
 	p.RFC.Admission, p.RFC.AdmissionDigest = &frozen, digest
 	return nil
@@ -69,4 +75,60 @@ func (l *localRFCAdmission) prepare(ctx context.Context, request *rfcRequest) (m
 		out[doc.ID] = raw
 	}
 	return out, nil
+}
+
+// A search selected at intake is required for this execution. Lookup uses only
+// the admitted Issue body and the pinned configuration, with no direct fallback.
+func (l *localRFCAdmission) prepareSearch(ctx context.Context, request *rfcRequest) error {
+	if l == nil || l.search == nil || request.SearchConfig == nil {
+		return admission.ErrDenied
+	}
+	id := admission.Identity{Project: request.ProjectID, Generation: request.Generation}
+	evidence, bodies, err := l.search.Lookup(ctx, request.Admission, request.AdmissionDigest, id,
+		*request.SearchConfig, request.ExecutionID, []byte(request.Issue.Body))
+	if err != nil {
+		return err
+	}
+	request.SearchEvidence = evidence
+	request.Originals = make(map[string][]byte, len(bodies))
+	for i, e := range evidence {
+		request.Originals[e.Point.OriginalID] = bodies[i]
+	}
+	return nil
+}
+
+func (l *localRFCAdmission) authorizeSearch(ctx context.Context, request *rfcRequest) bool {
+	if l == nil || l.check == nil || ctx.Err() != nil || request.SearchConfig == nil ||
+		request.Admission == nil || len(request.SearchEvidence) == 0 {
+		return false
+	}
+	s, digest, err := admission.Freeze(*request.Admission)
+	if err != nil || digest != request.AdmissionDigest || s.IssueSHA256 != request.SourceSHA ||
+		s.Identity != (admission.Identity{Project: request.ProjectID, Generation: request.Generation}) {
+		return false
+	}
+	for _, e := range request.SearchEvidence {
+		if e.ExecutionID != request.ExecutionID || e.Point.Identity != s.Identity ||
+			e.AdmissionDigest != digest || e.Index != *request.SearchConfig || e.Model != s.Preset {
+			return false
+		}
+		found := false
+		for _, doc := range s.Originals {
+			if doc.ID != e.Point.OriginalID || doc.Version != e.Point.Version ||
+				doc.SHA256 != e.OriginalSHA256 || doc.Source != e.OriginalSource {
+				continue
+			}
+			if l.check(ctx, s.Identity, doc, s.Preset, admission.SearchOriginal) != nil ||
+				l.check(ctx, s.Identity, doc, s.Preset, admission.ReadOriginal) != nil ||
+				l.check(ctx, s.Identity, doc, s.Preset, admission.SendOriginal) != nil {
+				return false
+			}
+			found = true
+			break
+		}
+		if !found {
+			return false
+		}
+	}
+	return ctx.Err() == nil
 }

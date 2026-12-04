@@ -25,6 +25,11 @@ type IndexConfig struct {
 	Dimensions, Limit                                                           int
 }
 
+func (c *IndexConfig) Digest() string {
+	raw, _ := json.Marshal(c)
+	return hash(raw)
+}
+
 func (c IndexConfig) valid() bool {
 	return c.Environment != "" && c.Revision != "" && c.Chunking == "whole-v1" &&
 		c.EmbedDeployment != "" && c.SearchVersion != "" && c.EmbedRoute != "" &&
