@@ -4,7 +4,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -32,20 +31,14 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 	f.bindRFC(10, "create")
 	f.bindRFC(20, "read")
 	a, b := admission.Identity{Project: "github-10", Generation: 2}, admission.Identity{Project: "github-20", Generation: 2}
-	catalogDir := rdadtest.PrivateTempDir(t)
-	auth := func(actor string, id admission.Identity, role admission.CatalogRole) bool {
-		return (id == a || id == b) && ((role == admission.CatalogOwner && actor == "owner") || (role == admission.CatalogOperator && actor == "operator"))
-	}
-	cat, err := admission.OpenCatalog(catalogDir, auth, time.Now)
+	catalogDir, ledgerDir := rdadtest.PrivateTempDir(t), rdadtest.PrivateTempDir(t)
 	must := func(e error) {
 		t.Helper()
 		if e != nil {
 			t.Fatal(e)
 		}
 	}
-	must(err)
-	t.Cleanup(func() { _ = cat.Close() })
-	var modelCalls, searchCalls, embedCalls atomic.Int32
+	var modelCalls, searchCalls, embedCalls, indexWrites atomic.Int32
 	model := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if r.URL.Path == "/v1/embeddings" {
@@ -55,12 +48,16 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 				Input string
 			}
 			if json.Unmarshal(raw, &request) != nil || request.Model != "embed-fixture" ||
-				(request.Input != "合成本文" && request.Input != "取得時点の内容") {
+				(request.Input != "合成本文" && request.Input != "取得時点の内容" && request.Input != "cited fixture") {
 				t.Error("unbound local embedding query")
 				w.WriteHeader(400)
 				return
 			}
-			_, _ = w.Write([]byte(`{"data":[{"embedding":[1,0]}]}`))
+			if r.Header.Get("Authorization") != "Bearer fixture-embed-key" || r.Header.Get("X-ARUN-Embedding-ID") == "" {
+				t.Error("embedding lacked its approved credential and reservation ID")
+			}
+			w.Header().Set("X-Request-ID", "fixture-embedding")
+			_, _ = w.Write([]byte(`{"model":"embed-fixture","data":[{"index":0,"embedding":[1,0]}],"usage":{"prompt_tokens":8}}`))
 			return
 		}
 		modelCalls.Add(1)
@@ -80,6 +77,11 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 	}))
 	defer model.Close()
 	qdrant := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut && r.URL.Path == "/collections/v02_fixture/points" && r.URL.Query().Get("wait") == "true" {
+			indexWrites.Add(1)
+			_, _ = w.Write([]byte(`{"status":"ok","result":{"status":"completed"}}`))
+			return
+		}
 		searchCalls.Add(1)
 		var body struct {
 			Filter struct {
@@ -110,63 +112,36 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 	roots.AddCert(model.Certificate())
 	roots.AddCert(qdrant.Certificate())
 	cfg := admission.IndexConfig{Environment: "fixture", Revision: "v1", Chunking: "whole-v1", EmbedDeployment: "embed-fixture",
-		SearchVersion: "v1", EmbedRoute: "embed-fixture", Dimensions: 2, Limit: 1}
-	index, err := admission.NewQdrantIndex(qdrant.URL, "v02_fixture", "fixture-key", cfg, roots)
+		SearchVersion: "v1", EmbedRoute: model.URL + "/v1/embeddings", Dimensions: 2, Limit: 1}
+	profile := v02LocalProfile{Mode: "v02-loopback-only", CatalogDirectory: catalogDir, EmbeddingLedgerDirectory: ledgerDir, QdrantOrigin: qdrant.URL,
+		QdrantCollection: "v02_fixture", QdrantKey: "fixture-key", GenerationEndpoint: model.URL + "/v1/responses", EmbeddingKey: "fixture-embed-key",
+		Index: cfg, EmbeddingBudget: admission.EmbedPolicy{Revision: "fixture-1", Currency: "JPY", Expires: time.Now().Add(time.Hour), TotalMicros: 60,
+			Original: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 10}, Query: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 20}},
+		Projects: []v02LocalProject{{Identity: a, Owner: "owner", Operator: "operator", QueryAllowed: true}, {Identity: b, Owner: "owner", Operator: "operator", QueryAllowed: true}},
+	}
+	invalid := profile
+	invalid.QdrantOrigin = "https://qdrant.example:6333"
+	if candidate, e := openV02LocalRuntime(invalid, roots, time.Now); e == nil {
+		_ = candidate.close()
+		t.Fatal("nonloopback profile accepted")
+	}
+	runtimeProfile, err := openV02LocalRuntime(profile, roots, time.Now)
 	must(err)
+	t.Cleanup(func() { _ = runtimeProfile.close() })
+	cat := runtimeProfile.catalog
 	raw := []byte("cited fixture")
 	for idx, id := range []admission.Identity{a, b} {
 		doc := admission.Original{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: fixtureHash(raw)}
 		name := []string{"first", "second"}[idx]
 		p := admission.Preset{ID: name, Version: "v1", Route: model.URL + "/v1/responses", Deployment: "backend/" + name, LimitMicros: 3840}
 		must(cat.RegisterOriginal("operator", id, doc, raw, time.Now().Add(time.Hour), map[admission.Permission]string{
-			admission.ReadOriginal: p.Route, admission.SearchOriginal: p.Route, admission.SendOriginal: p.Route}))
+			admission.ReadOriginal: p.Route, admission.SearchOriginal: p.Route, admission.SendOriginal: p.Route, admission.EmbedOriginal: cfg.EmbedRoute}))
 		must(cat.ApproveOriginal("operator", id, doc))
 		must(cat.IssuePreset("operator", id, p))
 		must(cat.Request("owner", admission.Selection{Identity: id, BundleID: "bundle", BundleVersion: "v1", Originals: []admission.Original{doc}, Preset: p}))
 		must(cat.Resolve("operator", id, "bundle", "v1", true))
 	}
-	check := func(ctx context.Context, id admission.Identity, d admission.Original, p admission.Preset, perm admission.Permission) error {
-		// Only the fixture supplies the embedding permission. No external
-		// embedding or charges are involved in this HTTP contract test.
-		if perm == admission.EmbedQuery && (id == a || id == b) && p.Route == cfg.EmbedRoute && p.Deployment == cfg.EmbedDeployment {
-			return nil
-		}
-		return cat.Check(ctx, id, d, p, perm)
-	}
-	read := func(ctx context.Context, id admission.Identity, d admission.Original) ([]byte, error) {
-		return cat.Read(ctx, id, d)
-	}
-	local := &localRFCAdmission{selectInputs: func(id admission.Identity) (admission.Selection, error) { return cat.Candidate("owner", id) },
-		check: check, read: read, selectSearch: func(admission.Identity) admission.IndexConfig { return cfg },
-		search: &admission.SearchFlow{Check: check, Read: read, Embed: func(ctx context.Context, route string, query []byte) ([]float64, error) {
-			if route != cfg.EmbedRoute {
-				return nil, admission.ErrDenied
-			}
-			data, err := json.Marshal(map[string]string{"model": cfg.EmbedDeployment, "input": string(query)})
-			if err != nil {
-				return nil, err
-			}
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, model.URL+"/v1/embeddings", bytes.NewReader(data))
-			if err != nil {
-				return nil, err
-			}
-			response, err := model.Client().Do(req)
-			if err != nil {
-				return nil, err
-			}
-			defer response.Body.Close()
-			if response.StatusCode != http.StatusOK {
-				return nil, admission.ErrDenied
-			}
-			var result struct {
-				Data []struct{ Embedding []float64 }
-			}
-			if err := json.NewDecoder(response.Body).Decode(&result); err != nil || len(result.Data) != 1 {
-				return nil, admission.ErrInvalid
-			}
-			return result.Data[0].Embedding, nil
-		}, Index: index}}
-	f.s.rfcAdmission = local
+	f.s.rfcAdmission = runtimeProfile.admission
 	f.call("POST", "/github-10/issues/create", "owner", map[string]any{"generation": 2, "operationId": "create", "title": "合成起票", "body": "合成本文"}, http.StatusAccepted)
 	f.call("POST", "/github-10/issues/reconcile", "owner", map[string]any{"generation": 2, "operationId": "create"}, 200)
 	f.call("POST", "/github-20/issues/read", "owner", map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, 200)
@@ -206,16 +181,14 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-ledger.json"), map[string]any{"policySHA256": "", "calls": []any{}})
 	}
 	saveRecoveryJSON(t, remote.path, remote)
-	must(cat.Close())
-	cat, err = admission.OpenCatalog(catalogDir, auth, time.Now)
+	must(runtimeProfile.close())
+	runtimeProfile, err = openV02LocalRuntime(profile, roots, time.Now)
 	must(err)
 	f.restart()
-	f.s.rfcAdmission = local
-	f.s.rfcInspect = inspectModelRFC
-	f.s.rfcRunner = func(ctx context.Context, req rfcRequest, receive func() error) (rfcResult, error) {
-		return runBoundModelRFC(ctx, req, receive, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
-			return rdad.ModelGatewayRFCWithTLSRoots(ctx, directory, execution, input, authorize, roots)
-		})
+	f.s.rfcAdmission, f.s.rfcRunner, f.s.rfcInspect = runtimeProfile.admission, runtimeProfile.runner, inspectModelRFC
+	for _, repo := range []int64{10, 20} {
+		frozen := f.rfc(repo)
+		must(runtimeProfile.admission.search.Build(context.Background(), frozen.Admission, frozen.AdmissionDigest, frozen.Admission.Identity, cfg))
 	}
 	f.driveRFCs()
 	for _, id := range []int64{10, 20} {
@@ -235,7 +208,7 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 	}
 	f.restart()
 	f.driveRFCs()
-	if modelCalls.Load() != 2 || embedCalls.Load() != 2 || searchCalls.Load() != 2 || f.gh.posts != 1 {
+	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != 2 || searchCalls.Load() != 2 || f.gh.posts != 1 {
 		t.Fatalf("replay or missing call: model=%d, embed=%d, search=%d, issues=%d", modelCalls.Load(), embedCalls.Load(), searchCalls.Load(), f.gh.posts)
 	}
 }

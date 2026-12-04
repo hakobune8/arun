@@ -48,3 +48,32 @@ unknown and preserve reservations. See
 [V-02 and IP §5](https://github.com/hakobune8/arun/blob/6acd5cba5c4e9c2f9e814ec3dc7f5104b06609b9/docs/arun-2.1-ip-v0.2.md#L101).
 Protocol references: [Qdrant Query Points](https://api.qdrant.tech/api-reference/search/query-points)
 and [LiteLLM embeddings](https://docs.litellm.ai/docs/embedding/supported_embedding).
+
+## Isolated startup profile and purpose budgets (local evidence)
+
+The in-process boot profile `v02-loopback-only` accepts explicitly trusted
+HTTPS certificates and literal loopback addresses only. An explicit profile
+is required for the fixture boot; no production or CLI toggle is enabled.
+It binds project/generation, different owner/operator roles, the index
+version and generation endpoint. The V-02 integration regression uses the
+same boot profile across a catalog and ledger reopen. Index building is an
+explicit operation in the fixture, not work started automatically on boot.
+
+An original-indexing embedding and a query embedding have separate grants
+and spending envelopes. Before the HTTP request the controller checks the
+current scoped authority and writes the reservation against the frozen item
+or execution. It then rechecks permission. A budget/purpose mismatch makes
+no request. An uncertain response or replay after reopen does not resend,
+reserve again, or silently reuse the other purpose's allowance. The window
+ledger caps aggregate reserved micros and leaves reservations held; a
+successful response or token report is not a provider bill.
+
+Fixture counts are: original embeddings 2, query embeddings 2, Qdrant
+upserts 2, queries 2, Responses 2 and synthetic GitHub issues created 1.
+No real endpoint received requests. The fixture checks the two origin paths
+and both presets without using real GitHub permissions. The next gate must
+still specify the live launch wiring, pinned versions, separate scoped
+credentials and the operator's approved maximum cost, and show how provider
+retry, billing attribution and the retained embedding reservations will be
+verified. The loopback profile must not be broadened to real endpoints as a
+substitute for that gate.

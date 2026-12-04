@@ -384,13 +384,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		}
 		request = makeRFCRequest(active, &active.Goals[i].Issue)
 		request.ExecutionID = k.executionTarget()
-		if k.SearchConfig != nil {
-			if prepErr := s.rfcAdmission.prepareSearch(runCtx, &request); prepErr != nil {
-				request = rfcRequest{}
-				k.stop("search_unavailable")
-				return nil
-			}
-		} else if k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil {
+		if k.SearchConfig == nil && (k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil) {
 			originals, prepErr := s.rfcAdmission.prepare(runCtx, &request)
 			if prepErr != nil {
 				request = rfcRequest{}
@@ -407,6 +401,38 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 	})
 	if err != nil || request.ExecutionID == "" {
 		return err
+	}
+
+	// HTTPS search and query embedding must not hold the project writer lock.
+	// Persist the execution fence first. An interruption cannot invent a fresh
+	// attempt or release a separate, possibly charged embedding reservation.
+	if request.SearchConfig != nil {
+		current := func() error {
+			record, err := s.readRemoteRecord(id)
+			if err != nil || len(record.Generations) == 0 {
+				return rdad.ErrForbidden
+			}
+			active := &record.Generations[len(record.Generations)-1]
+			k := active.RFC
+			if active.State != "active" || active.Generation != request.Generation || k == nil || k.State != "queued" ||
+				k.ExecutionID != request.ExecutionID || k.AdmissionDigest != request.AdmissionDigest ||
+				k.SearchConfig == nil || *k.SearchConfig != *request.SearchConfig || s.rfcPermission(active) != "" ||
+				!s.sameRFCModelBudget(active, &request) {
+				return rdad.ErrForbidden
+			}
+			return nil
+		}
+		if err := s.rfcAdmission.prepareSearch(runCtx, &request, current); err != nil {
+			return update(func(active *remoteProject) error {
+				k := active.RFC
+				if (k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
+					return rdad.ErrConflict
+				}
+				k.ReservedUnits = 0 // No generation dispatched, embedding has its own ledger.
+				k.stop("search_unavailable")
+				return nil
+			})
+		}
 	}
 
 	result, runErr := s.rfcRunner(runCtx, request, func() error {

@@ -10,22 +10,29 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
-// localRFCAdmission is injected by synthetic integration tests only. Callbacks
-// must be local and bounded: they run while committing admission or dispatch.
+// localRFCAdmission is an explicit isolated profile, never the default.
+// Authority callbacks run while committing admission or dispatch and must be local.
 type localRFCAdmission struct {
-	selectInputs func(admission.Identity) (admission.Selection, error)
-	check        admission.Check
-	read         admission.Reader
-	search       *admission.SearchFlow
-	selectSearch func(admission.Identity) admission.IndexConfig
+	selectInputs   func(admission.Identity) (admission.Selection, error)
+	selectForActor func(admission.Identity, string) (admission.Selection, error)
+	check          admission.Check
+	read           admission.Reader
+	search         *admission.SearchFlow
+	selectSearch   func(admission.Identity) admission.IndexConfig
 }
 
 func (l *localRFCAdmission) freeze(p *remoteProject, issue *github.ProjectIssue) error {
-	if l.selectInputs == nil {
+	id := admission.Identity{Project: p.ID, Generation: p.Generation}
+	var selection admission.Selection
+	var err error
+	switch {
+	case l.selectForActor != nil:
+		selection, err = l.selectForActor(id, p.LinkedBy)
+	case l.selectInputs != nil:
+		selection, err = l.selectInputs(id)
+	default:
 		return admission.ErrDenied
 	}
-	id := admission.Identity{Project: p.ID, Generation: p.Generation}
-	selection, err := l.selectInputs(id)
 	if err != nil {
 		return err
 	}
@@ -79,13 +86,13 @@ func (l *localRFCAdmission) prepare(ctx context.Context, request *rfcRequest) (m
 
 // A search selected at intake is required for this execution. Lookup uses only
 // the admitted Issue body and the pinned configuration, with no direct fallback.
-func (l *localRFCAdmission) prepareSearch(ctx context.Context, request *rfcRequest) error {
+func (l *localRFCAdmission) prepareSearch(ctx context.Context, request *rfcRequest, authorize func() error) error {
 	if l == nil || l.search == nil || request.SearchConfig == nil {
 		return admission.ErrDenied
 	}
 	id := admission.Identity{Project: request.ProjectID, Generation: request.Generation}
-	evidence, bodies, err := l.search.Lookup(ctx, request.Admission, request.AdmissionDigest, id,
-		*request.SearchConfig, request.ExecutionID, []byte(request.Issue.Body))
+	evidence, bodies, err := l.search.LookupAuthorized(ctx, request.Admission, request.AdmissionDigest, id,
+		*request.SearchConfig, request.ExecutionID, []byte(request.Issue.Body), authorize)
 	if err != nil {
 		return err
 	}
