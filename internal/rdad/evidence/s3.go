@@ -68,6 +68,14 @@ func (s S3) Lookup(ctx context.Context, bucket, id string) (string, error) {
 }
 
 func (s S3) Read(ctx context.Context, id string, ref Reference, until time.Time) ([]byte, error) {
+	return s.read(ctx, id, ref, until, false)
+}
+
+func (s S3) ReadExactRetention(ctx context.Context, id string, ref Reference, until time.Time) ([]byte, error) {
+	return s.read(ctx, id, ref, until, true)
+}
+
+func (s S3) read(ctx context.Context, id string, ref Reference, until time.Time, exact bool) ([]byte, error) {
 	key := "evidence/v1/" + id
 	opts := minio.GetObjectOptions{VersionID: ref.Version}
 	info, err := s.Client.StatObject(ctx, ref.Bucket, key, opts)
@@ -81,7 +89,7 @@ func (s S3) Read(ctx context.Context, id string, ref Reference, until time.Time)
 	if err != nil {
 		return nil, err
 	}
-	if mode == nil || *mode != minio.Compliance || end == nil || end.Before(until) {
+	if mode == nil || *mode != minio.Compliance || end == nil || end.Before(until) || (exact && !end.Equal(until)) {
 		return nil, ErrConflict
 	}
 	obj, fetched, _, err := (minio.Core{Client: s.Client}).GetObject(ctx, ref.Bucket, key, opts)

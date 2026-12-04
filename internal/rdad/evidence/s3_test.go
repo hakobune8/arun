@@ -34,6 +34,8 @@ func TestS3ConditionalWriteVersionRetentionAndLegalHold(t *testing.T) {
 	reported := version
 	deletes := 0
 	mode := "COMPLIANCE"
+	var retentionDelta time.Duration
+	retentionUnavailable := false
 	client, err := minio.New("fixture.invalid", &minio.Options{Secure: true, Region: "us-east-1", MaxRetries: 1, BucketLookup: minio.BucketLookupPath, Creds: credentials.NewStaticV4("fixture", "fixture", ""), Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
 		q := r.URL.Query()
 		h := http.Header{}
@@ -64,7 +66,11 @@ func TestS3ConditionalWriteVersionRetentionAndLegalHold(t *testing.T) {
 		case q.Get("versionId") != version:
 			t.Fatal("unversioned object operation")
 		case q.Has("retention"):
-			text = "<Retention><Mode>" + mode + "</Mode><RetainUntilDate>" + until.Format(time.RFC3339) + "</RetainUntilDate></Retention>"
+			if retentionUnavailable {
+				return nil, io.ErrUnexpectedEOF
+			}
+			end := until.Add(retentionDelta)
+			text = "<Retention><Mode>" + mode + "</Mode><RetainUntilDate>" + end.Format(time.RFC3339Nano) + "</RetainUntilDate></Retention>"
 		case q.Has("legal-hold"):
 			text = "<LegalHold><Status>" + hold + "</Status></LegalHold>"
 		case r.Method == "HEAD" || r.Method == "GET":
@@ -104,6 +110,31 @@ func TestS3ConditionalWriteVersionRetentionAndLegalHold(t *testing.T) {
 	if err != nil || string(b) != body {
 		t.Fatalf("pinned read %q: %v", b, err)
 	}
+	for _, tc := range []struct {
+		name        string
+		delta       time.Duration
+		unavailable bool
+		wantExact   bool
+	}{
+		{name: "equals", wantExact: true},
+		{name: "shorter", delta: -time.Second},
+		{name: "longer", delta: time.Second},
+		{name: "fractional difference", delta: time.Millisecond},
+		{name: "unavailable", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			retentionDelta, retentionUnavailable = tc.delta, tc.unavailable
+			b, err := s.ReadExactRetention(ctx, id, ref, until.In(time.FixedZone("JST", 9*60*60)))
+			if tc.wantExact && (err != nil || string(b) != body) || !tc.wantExact && (err == nil || len(b) != 0) {
+				t.Fatalf("exact read %q: %v", b, err)
+			}
+		})
+	}
+	retentionDelta, retentionUnavailable = time.Hour, false
+	if _, err := s.Read(ctx, id, ref, until); err != nil {
+		t.Fatalf("ordinary read must still accept longer retention: %v", err)
+	}
+	retentionDelta = 0
 	mode = "GOVERNANCE"
 	if _, err = s.Read(ctx, id, ref, until); err == nil {
 		t.Fatal("accepted weak retention")

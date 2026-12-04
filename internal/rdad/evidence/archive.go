@@ -94,6 +94,8 @@ type Objects interface {
 	// Ensure conditionally creates or reconciles exactly one version of a write-once key.
 	Ensure(context.Context, string, string, []byte, time.Time) (string, error)
 	Read(context.Context, string, Reference, time.Time) ([]byte, error)
+	// ReadExactRetention requires the version's effective COMPLIANCE deadline to match.
+	ReadExactRetention(context.Context, string, Reference, time.Time) ([]byte, error)
 }
 
 // Archive binds the immutable object transport to the authoritative reference ledger.
@@ -134,13 +136,20 @@ func (p *Proof) inspect(raw []byte) (Manifest, verifylink.Payload, error) {
 	return info, signed, nil
 }
 
+type objectRead func(context.Context, string, Reference, time.Time) ([]byte, error)
+
 func (a *Archive) open(ctx context.Context, p *Proof, r *Record, ref Reference) ([]byte, verifylink.Payload, error) {
+	return a.openWith(ctx, p, r, ref, a.Objects.Read)
+}
+
+func (a *Archive) openWith(ctx context.Context, p *Proof, r *Record, ref Reference, read objectRead) ([]byte, verifylink.Payload, error) {
 	if !time.Now().Before(r.Until) {
 		return nil, verifylink.Payload{}, ErrExpired
 	}
-	return a.readVersion(ctx, p, r, ref)
+	return a.readVersion(ctx, p, r, ref, read)
 }
-func (a *Archive) readVersion(ctx context.Context, p *Proof, r *Record, ref Reference) ([]byte, verifylink.Payload, error) {
+
+func (a *Archive) readVersion(ctx context.Context, p *Proof, r *Record, ref Reference, read objectRead) ([]byte, verifylink.Payload, error) {
 	var zero verifylink.Payload
 	if ref.Version == "" || ref.Version == "null" {
 		return nil, zero, ErrPending
@@ -148,7 +157,7 @@ func (a *Archive) readVersion(ctx context.Context, p *Proof, r *Record, ref Refe
 	if r.Manifest.Subject != p.Subject || ref.Bucket != a.Bucket && ref.Bucket != a.RestoreBucket {
 		return nil, zero, ErrConflict
 	}
-	raw, err := a.Objects.Read(ctx, p.Subject.ID(), ref, r.Until)
+	raw, err := read(ctx, p.Subject.ID(), ref, r.Until)
 	if err != nil {
 		return nil, zero, err
 	}
@@ -245,12 +254,12 @@ func (a *Archive) Restore(ctx context.Context, p *Proof, authorize func() error)
 	if err != nil {
 		return Record{}, err
 	}
-	raw, _, err := a.open(ctx, p, &r, r.Original)
+	raw, _, err := a.openWith(ctx, p, &r, r.Original, a.Objects.ReadExactRetention)
 	if err != nil {
 		return Record{}, err
 	}
 	if r.Current.Bucket == a.RestoreBucket {
-		_, _, err = a.open(ctx, p, &r, r.Current)
+		_, _, err = a.openWith(ctx, p, &r, r.Current, a.Objects.ReadExactRetention)
 		return r, err
 	}
 	version, err := a.Objects.Ensure(ctx, a.RestoreBucket, id, raw, r.Until)
@@ -258,7 +267,7 @@ func (a *Archive) Restore(ctx context.Context, p *Proof, authorize func() error)
 		return Record{}, err
 	}
 	to := Reference{a.RestoreBucket, version}
-	if _, _, err = a.open(ctx, p, &r, to); err != nil {
+	if _, _, err = a.openWith(ctx, p, &r, to, a.Objects.ReadExactRetention); err != nil {
 		return Record{}, err
 	}
 	if err := authorize(); err != nil {
@@ -287,7 +296,7 @@ func (a *Archive) DeleteOriginal(ctx context.Context, p *Proof, version string, 
 	if r.Removal == "removed" {
 		return nil
 	}
-	if _, _, err = a.readVersion(ctx, p, &r, r.Current); err != nil {
+	if _, _, err = a.readVersion(ctx, p, &r, r.Current, a.Objects.Read); err != nil {
 		return err
 	}
 	if err := a.Ledger.MarkRemoval(ctx, id, r.Original, r.Current, "pending"); err != nil {

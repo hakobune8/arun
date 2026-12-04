@@ -97,6 +97,12 @@ func (o *fixtureObjects) Read(_ context.Context, id string, ref evidence.Referen
 	}
 	return v.raw, nil
 }
+func (o *fixtureObjects) ReadExactRetention(ctx context.Context, id string, ref evidence.Reference, until time.Time) ([]byte, error) {
+	if !o.versions[objectName{ref.Bucket, id}].until.Equal(until) {
+		return nil, evidence.ErrConflict
+	}
+	return o.Read(ctx, id, ref, until)
+}
 func evidenceReceipt(t *testing.T, project, attempt, status string, key ed25519.PrivateKey) (proof evidence.Proof, envelope []byte) {
 	t.Helper()
 	data := []byte("synthetic result")
@@ -122,6 +128,60 @@ func evidenceReceipt(t *testing.T, project, attempt, status string, key ed25519.
 	payload, _ := json.Marshal(verifylink.Payload{Version: 1, JobID: id, Result: verify.Result{Status: status, Manifest: m, ManifestSHA256: manifestID}, Files: map[string][]byte{"manifests/" + manifestID + ".json": manifest, "blobs/" + sha: data}})
 	raw, _ := json.Marshal(verifylink.Envelope{Payload: payload, Signature: ed25519.Sign(key, payload)})
 	return evidence.Proof{Subject: evidence.Subject{Project: project, Generation: 1, Phase: "phase", WP: "WP-01", Execution: req.ExecutionID, Attempt: req.AttemptID}, Request: req, Contract: c, Signer: hex.EncodeToString(key.Public().(ed25519.PublicKey)), Verification: manifestID}, raw
+}
+
+func TestRDADRestoreRequiresOriginalRetentionBeforeSwitch(t *testing.T) {
+	ctx := context.Background()
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name        string
+		delta       time.Duration
+		unavailable bool
+		wantSwitch  bool
+	}{
+		{name: "equal", wantSwitch: true},
+		{name: "shorter", delta: -time.Second},
+		{name: "longer", delta: time.Second},
+		{name: "longer within the same second", delta: time.Millisecond},
+		{name: "unavailable", unavailable: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ledger := &fixtureLedger{rows: map[string]evidence.Record{}}
+			objects := &fixtureObjects{versions: map[objectName]objectVersion{}}
+			a := &evidence.Archive{Ledger: ledger, Objects: objects, Bucket: "original", RestoreBucket: "restored", Retention: time.Hour}
+			p, raw := evidenceReceipt(t, "alpha", "first", verify.Pass, key)
+			if err := a.Save(ctx, &p, raw); err != nil {
+				t.Fatal(err)
+			}
+			id := p.Subject.ID()
+			original := ledger.rows[id]
+			until := original.Until.Add(tc.delta)
+			if tc.unavailable {
+				until = time.Time{}
+			}
+			if _, err := objects.Ensure(ctx, "restored", id, raw, until); err != nil {
+				t.Fatal(err)
+			}
+
+			_, err := a.Restore(ctx, &p, func() error { return nil })
+			current := ledger.rows[id]
+			if tc.wantSwitch {
+				if err != nil || current.Current.Bucket != "restored" || current.Original != original.Original || !current.Until.Equal(original.Until) {
+					t.Fatalf("unexpected restored reference: %+v; %v", current, err)
+				}
+			} else {
+				if err == nil || current.Current != original.Original || current.Original != original.Original || !current.Until.Equal(original.Until) {
+					t.Fatalf("invalid retention should leave the original reference intact: %+v; %v", current, err)
+				}
+				if _, err := a.Read(ctx, &p); err != nil {
+					t.Fatalf("original is no longer readable: %v", err)
+				}
+			}
+		})
+	}
 }
 
 func TestRDADArchiveRestartIsolationAndRestore(t *testing.T) {
