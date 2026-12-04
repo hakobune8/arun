@@ -45,6 +45,11 @@ func (r *rfcRequest) modelResult(outcome rdad.RFCModelOutcome, err error, sendin
 
 //nolint:gocritic // The runner receives the frozen request by value.
 func runModelRFC(ctx context.Context, request rfcRequest, receive func() error) (rfcResult, error) {
+	// These snapshots are exercised only by the local fixture until the
+	// real model adapter can enforce the pinned route and budget contract.
+	if request.Admission != nil || request.AdmissionDigest != "" {
+		return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
+	}
 	if request.ModelBudgetDirectory == "" {
 		return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
 	}
@@ -54,6 +59,9 @@ func runModelRFC(ctx context.Context, request rfcRequest, receive func() error) 
 
 //nolint:gocritic // The inspector receives the frozen request by value.
 func inspectModelRFC(ctx context.Context, request rfcRequest) (rfcResult, error) {
+	if request.Admission != nil || request.AdmissionDigest != "" {
+		return request.modelResult(rdad.RFCModelOutcome{}, nil, false)
+	}
 	outcome, err := rdad.InspectModelGatewayRFC(ctx, request.ModelBudgetDirectory, request.ExecutionID, request.modelInput())
 	return request.modelResult(outcome, err, false)
 }

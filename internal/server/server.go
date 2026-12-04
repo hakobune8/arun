@@ -84,6 +84,7 @@ type Server struct {
 	projectRegistry       *Server  // on phase servers only
 	projectGitHub         projectGitHubClient
 	decisionGitHub        projectNotificationClient
+	rfcAdmission          *localRFCAdmission
 	rfcRunner             rfcRunner
 	rfcInspect            func(context.Context, rfcRequest) (rfcResult, error)
 	rfcCancels            sync.Map // RFC execution ID -> context.CancelFunc

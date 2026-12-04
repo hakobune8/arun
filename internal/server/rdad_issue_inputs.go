@@ -228,7 +228,9 @@ func (op *issueOperation) finish(s *Server, grant remoteRepositoryGrant, issue *
 		return nil, rdad.ErrConflict
 	}
 	p.Goals = append(p.Goals, remoteGoal{OperationID: op.input.OperationID, RequestSHA256: digest, Issue: *issue})
-	p.acceptRFCSource(op, issue)
+	if err := s.acceptRFCSource(p, op, issue); err != nil {
+		return nil, err
+	}
 	if err := s.saveRemoteProject(p); err != nil {
 		return nil, err
 	}

@@ -19,6 +19,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
 type rfcPreparationGrant struct {
@@ -28,26 +29,28 @@ type rfcPreparationGrant struct {
 }
 
 type remoteRFC struct {
-	OriginalOperation    string       `json:"originalOperation"`
-	SourceOperation      string       `json:"sourceOperation"`
-	InstallationID       int64        `json:"installationId"`
-	Expires              time.Time    `json:"expires"`
-	SourceSHA            string       `json:"sourceSha,omitempty"`
-	ReceiptID            string       `json:"receiptId,omitempty"`
-	Attempt              int          `json:"attempt,omitempty"`
-	TotalUsedUnits       int64        `json:"totalUsedUnits,omitempty"`
-	State                string       `json:"state,omitempty"`
-	ActionNeededAt       *time.Time   `json:"actionNeededAt,omitempty"`
-	ExecutionID          string       `json:"executionId,omitempty"`
-	ModelBudgetDirectory string       `json:"modelBudgetDirectory,omitempty"`
-	ReservedUnits        int64        `json:"reservedUnits,omitempty"`
-	UsedUnits            *int64       `json:"usedUnits,omitempty"`
-	Reason               string       `json:"reason,omitempty"`
-	Version              string       `json:"version,omitempty"`
-	Draft                *rfcDraft    `json:"draft,omitempty"`
-	Decision             *rfcDecision `json:"decision,omitempty"`
-	Cancellation         *rfcDecision `json:"cancellation,omitempty"`
-	History              []rfcAttempt `json:"history,omitempty"`
+	Admission            *admission.Selection `json:"admission,omitempty"`
+	AdmissionDigest      string               `json:"admissionDigest,omitempty"`
+	OriginalOperation    string               `json:"originalOperation"`
+	SourceOperation      string               `json:"sourceOperation"`
+	InstallationID       int64                `json:"installationId"`
+	Expires              time.Time            `json:"expires"`
+	SourceSHA            string               `json:"sourceSha,omitempty"`
+	ReceiptID            string               `json:"receiptId,omitempty"`
+	Attempt              int                  `json:"attempt,omitempty"`
+	TotalUsedUnits       int64                `json:"totalUsedUnits,omitempty"`
+	State                string               `json:"state,omitempty"`
+	ActionNeededAt       *time.Time           `json:"actionNeededAt,omitempty"`
+	ExecutionID          string               `json:"executionId,omitempty"`
+	ModelBudgetDirectory string               `json:"modelBudgetDirectory,omitempty"`
+	ReservedUnits        int64                `json:"reservedUnits,omitempty"`
+	UsedUnits            *int64               `json:"usedUnits,omitempty"`
+	Reason               string               `json:"reason,omitempty"`
+	Version              string               `json:"version,omitempty"`
+	Draft                *rfcDraft            `json:"draft,omitempty"`
+	Decision             *rfcDecision         `json:"decision,omitempty"`
+	Cancellation         *rfcDecision         `json:"cancellation,omitempty"`
+	History              []rfcAttempt         `json:"history,omitempty"`
 }
 
 type rfcAttempt struct {
@@ -92,6 +95,9 @@ type remoteRFCView struct {
 // A trusted adapter binds its response to the exact request. Authorization
 // and preparation-unit metering remain in the controller.
 type rfcRequest struct {
+	Admission            *admission.Selection
+	AdmissionDigest      string
+	Originals            map[string][]byte
 	ProjectID            string
 	Generation           int64
 	ExecutionID          string
@@ -174,16 +180,26 @@ func (s *Server) replaceRFCSource(p *remoteProject, op *issueOperation) error {
 	return s.saveRemoteProject(p)
 }
 
-func (p *remoteProject) acceptRFCSource(op *issueOperation, issue *github.ProjectIssue) {
+func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *github.ProjectIssue) error {
 	k := p.RFC
 	if k == nil || k.State != "" || k.SourceOperation != op.input.OperationID || !strings.EqualFold(p.LinkedBy, op.actor) {
-		return
+		return nil
+	}
+	if s.rfcAdmission != nil {
+		if err := s.rfcAdmission.freeze(p, issue); err != nil {
+			return err
+		}
 	}
 	k.SourceSHA = issue.SnapshotSHA256
-	k.ReceiptID = fmt.Sprintf("rfc-%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA))))
+	receipt := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA)
+	if k.AdmissionDigest != "" {
+		receipt += "/" + k.AdmissionDigest
+	}
+	k.ReceiptID = fmt.Sprintf("rfc-%x", sha256.Sum256([]byte(receipt)))
 	k.State = "queued"
 	k.Attempt = 1
 	k.Expires = op.expires
+	return nil
 }
 
 func (s *Server) runRemoteRFCs(ctx context.Context) {
@@ -359,11 +375,21 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			k.stop("source_unavailable")
 			return nil
 		}
+		request = makeRFCRequest(active, &active.Goals[i].Issue)
+		if k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil {
+			originals, prepErr := s.rfcAdmission.prepare(runCtx, &request)
+			if prepErr != nil {
+				request = rfcRequest{}
+				k.stop("admission_unavailable")
+				return nil
+			}
+			request.Originals = originals
+		}
 		k.ExecutionID = k.executionTarget()
+		request.ExecutionID = k.ExecutionID
 		k.ReservedUnits = 1
 		s.rfcCancels.Store(k.ExecutionID, cancel)
 		registered = k.ExecutionID
-		request = makeRFCRequest(active, &active.Goals[i].Issue)
 		return nil
 	})
 	if err != nil || request.ExecutionID == "" {
@@ -377,6 +403,10 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
 				return rdad.ErrForbidden
 			}
+			if k.AdmissionDigest != request.AdmissionDigest ||
+				(request.Admission != nil && !s.rfcAdmission.authorize(runCtx, &request)) {
+				return rdad.ErrForbidden
+			}
 			k.State = "running"
 			return nil
 		})
@@ -388,7 +418,8 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 
 func makeRFCRequest(p *remoteProject, issue *github.ProjectIssue) rfcRequest {
 	return rfcRequest{ProjectID: p.ID, Generation: p.Generation, ExecutionID: p.RFC.ExecutionID,
-		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue}
+		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue,
+		Admission: p.RFC.Admission, AdmissionDigest: p.RFC.AdmissionDigest}
 }
 
 func (s *Server) sameRFCModelBudget(p *remoteProject, request *rfcRequest) bool {
