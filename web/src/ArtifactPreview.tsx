@@ -11,8 +11,8 @@ export default function ArtifactPreview({ api, request, manifest, artifact, memb
   const [preview, setPreview] = useState<Preview | null>(null)
   const [error, setError] = useState<unknown>(null)
   const endpoint = member
-    ? api + 'evidence?' + new URLSearchParams({ wp: member.wp, manifest, kind: member.kind, member: member.name })
-    : api + 'artifact?' + new URLSearchParams({ request: request ?? '', manifest, digest: artifact.sha256 })
+    ? api + 'evidence?' + new URLSearchParams({ wp: member.wp, manifest, kind: member.kind, member: member.name }).toString()
+    : api + 'artifact?' + new URLSearchParams({ request: request ?? '', manifest, digest: artifact.sha256 }).toString()
   const imageURL = '/api/rdad/' + endpoint + '&view=image'
   useEffect(() => {
     if (!open) return

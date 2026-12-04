@@ -227,9 +227,9 @@ func exerciseArchivedProjects(t *testing.T, live *evidenceServiceFixture) {
 			answer, _ := json.Marshal(rdad.Answer{RequestID: gate.ID, Action: "approve", Target: gate.Target, Reason: "verified fixture"})
 			if live == nil {
 				var damaged objectName
-				for id, r := range ledger.rows {
-					if r.Manifest.Subject.Project == project && r.Manifest.Verification == gate.Target.ManifestSHA256 {
-						damaged = objectName{r.Current.Bucket, id}
+				for id := range ledger.rows {
+					if ledger.rows[id].Manifest.Subject.Project == project && ledger.rows[id].Manifest.Verification == gate.Target.ManifestSHA256 {
+						damaged = objectName{ledger.rows[id].Current.Bucket, id}
 					}
 				}
 				intact := objects.versions[damaged]
