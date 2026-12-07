@@ -428,6 +428,12 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 				if (k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
 					return rdad.ErrConflict
 				}
+				if errors.Is(err, admission.ErrEmbeddingOutcomeUnknown) {
+					// Retain the RFC preparation hold so a restart cannot allocate
+					// a new execution ID while the embedding remains unconfirmed.
+					k.stop("outcome_unknown")
+					return nil
+				}
 				k.ReservedUnits = 0 // No generation dispatched, embedding has its own ledger.
 				k.stop("search_unavailable")
 				return nil

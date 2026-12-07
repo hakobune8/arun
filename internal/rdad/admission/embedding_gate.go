@@ -37,6 +37,9 @@ type EmbedResponse struct {
 
 type EmbedDispatch func(context.Context, EmbedRequest, string) (EmbedResponse, error)
 
+// ErrEmbeddingOutcomeUnknown means a provider call may have been charged.
+var ErrEmbeddingOutcomeUnknown = errors.New("embedding outcome unknown")
+
 // EmbedGate is a single-writer, no-replay ledger for one isolated window.
 // Even after a valid vector, the reservation remains held until an independent
 // bill can be attributed. Reopening cannot reset a grant or a spending counter.
@@ -79,7 +82,7 @@ func OpenEmbedGate(dir string, p EmbedPolicy, send EmbedDispatch, now func() tim
 	}
 	g := &EmbedGate{lock: lock, dir: dir, policy: p, digest: hash(raw), send: send, now: now}
 	bound := filepath.Join(dir, "policy.json")
-	saved, err := privateEmbedRecord(bound)
+	saved, err := privateEmbedRecord(bound, 8192)
 	if errors.Is(err, os.ErrNotExist) {
 		items, e := os.ReadDir(dir)
 		if e != nil || len(items) != 1 || items[0].Name() != "embedding.lock" {
@@ -117,11 +120,18 @@ type embedReservation struct {
 	ReservedAt                                                             time.Time
 }
 
+type embedObservation struct {
+	ProviderRequest string
+	InputTokens     int64
+	ObservedAt      time.Time
+	Vector          []float64 `json:",omitempty"`
+}
+
 func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func() error) ([]float64, error) {
 	if authorize == nil || ctx.Err() != nil {
 		return nil, ErrDenied
 	}
-	claim, err := g.reserve(ctx, r, authorize)
+	claim, existing, err := g.reserve(ctx, r, authorize)
 	if err != nil {
 		return nil, err
 	}
@@ -130,23 +140,35 @@ func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func(
 	if ctx.Err() != nil || !g.now().Before(g.policy.Expires) || authorize() != nil {
 		return nil, ErrDenied
 	}
+	if existing {
+		vector, err := g.indexVector(claim, r.Index.Dimensions)
+		if err != nil {
+			return nil, err
+		}
+		if ctx.Err() != nil || !g.now().Before(g.policy.Expires) || authorize() != nil {
+			return nil, ErrDenied
+		}
+		return vector, nil
+	}
 	o, err := g.send(ctx, r, claim.ID)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(ErrEmbeddingOutcomeUnknown, err)
 	}
 	if !vecOK(o.Vector, r.Index.Dimensions) || o.InputTokens < 1 || len(o.ProviderRequest) > 200 || strings.ContainsAny(o.ProviderRequest, "\r\n\t") {
-		return nil, ErrInvalid
+		return nil, errors.Join(ErrEmbeddingOutcomeUnknown, ErrInvalid)
 	}
-	raw, err := json.Marshal(struct {
-		ProviderRequest string
-		InputTokens     int64
-		ObservedAt      time.Time
-	}{o.ProviderRequest, o.InputTokens, g.now().UTC()})
+	observation := embedObservation{ProviderRequest: o.ProviderRequest, InputTokens: o.InputTokens, ObservedAt: g.now().UTC()}
+	if r.Purpose == EmbedOriginal {
+		// Persist the indexed vector with the observation so an upsert can be
+		// retried without a new provider call, even after the Controller restarts.
+		observation.Vector = o.Vector
+	}
+	raw, err := json.Marshal(observation)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(ErrEmbeddingOutcomeUnknown, err)
 	}
 	if err = embedRecord(filepath.Join(g.dir, claim.ID, "observation.json"), raw); err != nil {
-		return nil, err
+		return nil, errors.Join(ErrEmbeddingOutcomeUnknown, err)
 	}
 	if ctx.Err() != nil || !g.now().Before(g.policy.Expires) || authorize() != nil {
 		return nil, ErrDenied
@@ -154,31 +176,51 @@ func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func(
 	return o.Vector, nil
 }
 
-func (g *EmbedGate) reserve(ctx context.Context, r EmbedRequest, authorize func() error) (embedReservation, error) {
+func (g *EmbedGate) indexVector(claim embedReservation, dimensions int) ([]float64, error) {
+	dir := filepath.Join(g.dir, claim.ID)
+	raw, err := privateEmbedRecord(filepath.Join(dir, "reservation.json"), 8192)
+	var saved embedReservation
+	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.ReservedAt.IsZero() {
+		return nil, ErrDenied
+	}
+	saved.ReservedAt = claim.ReservedAt
+	if saved != claim {
+		return nil, ErrDenied
+	}
+	raw, err = privateEmbedRecord(filepath.Join(dir, "observation.json"), pointPayloadLimit)
+	var observation embedObservation
+	if err != nil || json.Unmarshal(raw, &observation) != nil || !vecOK(observation.Vector, dimensions) ||
+		observation.InputTokens < 1 || observation.ObservedAt.IsZero() {
+		return nil, ErrDenied
+	}
+	return observation.Vector, nil
+}
+
+func (g *EmbedGate) reserve(ctx context.Context, r EmbedRequest, authorize func() error) (embedReservation, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var rec embedReservation
 	if g.lock == nil || !g.now().Before(g.policy.Expires) || ctx.Err() != nil || !validCatalogIdentity(r.Identity) ||
 		!validHash(r.AdmissionDigest) || !r.Index.valid() || len(r.Input) == 0 {
-		return rec, ErrDenied
+		return rec, false, ErrDenied
 	}
 	var b EmbedBudget
 	switch r.Purpose {
 	case EmbedOriginal:
 		b = g.policy.Original
 		if r.ExecutionID != "" || r.Original.ID == "" || r.Original.Version == "" || hash(r.Input) != r.Original.SHA256 {
-			return rec, ErrInvalid
+			return rec, false, ErrInvalid
 		}
 	case EmbedQuery:
 		b = g.policy.Query
 		if r.ExecutionID == "" || r.Original != (Original{}) {
-			return rec, ErrInvalid
+			return rec, false, ErrInvalid
 		}
 	default:
-		return rec, ErrInvalid
+		return rec, false, ErrInvalid
 	}
 	if len(r.Input) > b.MaxBytes || authorize() != nil || ctx.Err() != nil {
-		return rec, ErrDenied
+		return rec, false, ErrDenied
 	}
 	rec = embedReservation{Policy: g.digest, Currency: g.policy.Currency, Identity: r.Identity, Purpose: r.Purpose,
 		AdmissionDigest: r.AdmissionDigest, ExecutionID: r.ExecutionID, Original: r.Original,
@@ -193,47 +235,55 @@ func (g *EmbedGate) reserve(ctx context.Context, r EmbedRequest, authorize func(
 	}
 	raw, err := json.Marshal(idBase)
 	if err != nil {
-		return rec, err
+		return rec, false, err
 	}
 	prefix := string(r.Purpose) + "-"
 	rec.ID = prefix + hash(raw)
 	rec.ReservedAt = g.now().UTC()
+	dir := filepath.Join(g.dir, rec.ID)
+	if info, err := os.Lstat(dir); err == nil {
+		if r.Purpose == EmbedOriginal && info.IsDir() && protectedfs.Private(dir, info) {
+			return rec, true, nil
+		}
+		return rec, false, ErrDenied
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return rec, false, err
+	}
 	entries, err := os.ReadDir(g.dir)
 	if err != nil {
-		return rec, err
+		return rec, false, err
 	}
 	used := 0
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), prefix) {
 			if !e.IsDir() || !validHash(strings.TrimPrefix(e.Name(), prefix)) {
-				return rec, ErrDenied
+				return rec, false, ErrDenied
 			}
 			used++
 		}
 	}
 	if used >= b.Calls {
-		return rec, ErrDenied
+		return rec, false, ErrDenied
 	}
-	dir := filepath.Join(g.dir, rec.ID)
 	if err := protectedfs.ClaimDirectory(dir); err != nil {
-		return rec, ErrDenied
+		return rec, false, ErrDenied
 	}
 	raw, err = json.Marshal(rec)
 	if err != nil {
-		return rec, err
+		return rec, false, err
 	}
 	if err = embedRecord(filepath.Join(dir, "reservation.json"), raw); err != nil {
-		return rec, err
+		return rec, false, err
 	}
-	return rec, nil
+	return rec, false, nil
 }
 
-func privateEmbedRecord(path string) ([]byte, error) {
+func privateEmbedRecord(path string, limit int64) ([]byte, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err
 	}
-	if !info.Mode().IsRegular() || !protectedfs.Private(path, info) || info.Size() > 8192 {
+	if !info.Mode().IsRegular() || !protectedfs.Private(path, info) || info.Size() > limit {
 		return nil, ErrDenied
 	}
 	return os.ReadFile(path)

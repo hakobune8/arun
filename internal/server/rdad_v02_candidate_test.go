@@ -24,6 +24,14 @@ import (
 )
 
 func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
+	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed"} {
+		t.Run(name, func(t *testing.T) {
+			testV02Candidate(t, name)
+		})
+	}
+}
+
+func testV02Candidate(t *testing.T, scenario string) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("local durable catalog requires Linux or macOS")
 	}
@@ -57,6 +65,9 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 				t.Error("embedding lacked its approved credential and reservation ID")
 			}
 			w.Header().Set("X-Request-ID", "fixture-embedding")
+			if scenario == "query_response_lost" && request.Input == "合成本文" {
+				panic(http.ErrAbortHandler)
+			}
 			_, _ = w.Write([]byte(`{"model":"embed-fixture","data":[{"index":0,"embedding":[1,0]}],"usage":{"prompt_tokens":8}}`))
 			return
 		}
@@ -76,9 +87,24 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 				"content": []any{map[string]any{"type": "output_text", "text": `{"goal":"fixture","scope":["sketch"],"acceptance":["review"]}`}}}}})
 	}))
 	defer model.Close()
+	indexRequests := make(chan string, 3)
 	qdrant := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/collections/v02_fixture/points" && r.URL.Query().Get("wait") == "true" {
-			indexWrites.Add(1)
+			if scenario == "index_upsert_failed" {
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Error(err)
+				}
+				select {
+				case indexRequests <- string(body):
+				default:
+					t.Error("unexpected additional index request")
+				}
+			}
+			if indexWrites.Add(1) == 1 && scenario == "index_upsert_failed" {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			_, _ = w.Write([]byte(`{"status":"ok","result":{"status":"completed"}}`))
 			return
 		}
@@ -181,14 +207,61 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-ledger.json"), map[string]any{"policySHA256": "", "calls": []any{}})
 	}
 	saveRecoveryJSON(t, remote.path, remote)
-	must(runtimeProfile.close())
-	runtimeProfile, err = openV02LocalRuntime(profile, roots, time.Now)
-	must(err)
-	f.restart()
-	f.s.rfcAdmission, f.s.rfcRunner, f.s.rfcInspect = runtimeProfile.admission, runtimeProfile.runner, inspectModelRFC
-	for _, repo := range []int64{10, 20} {
+	reopen := func() {
+		must(runtimeProfile.close())
+		runtimeProfile, err = openV02LocalRuntime(profile, roots, time.Now)
+		must(err)
+		f.restart()
+		f.s.rfcAdmission, f.s.rfcRunner, f.s.rfcInspect = runtimeProfile.admission, runtimeProfile.runner, inspectModelRFC
+	}
+	build := func(repo int64) error {
 		frozen := f.rfc(repo)
-		must(runtimeProfile.admission.search.Build(context.Background(), frozen.Admission, frozen.AdmissionDigest, frozen.Admission.Identity, cfg))
+		return runtimeProfile.admission.search.Build(context.Background(), frozen.Admission, frozen.AdmissionDigest, frozen.Admission.Identity, cfg)
+	}
+	reopen()
+	wantIndexWrites := int32(2)
+	if scenario == "index_upsert_failed" {
+		if err := build(10); err == nil || embedCalls.Load() != 1 || indexWrites.Load() != 1 {
+			t.Fatalf("first build should fail at the index after one successful embedding: %v", err)
+		}
+		must(build(20))
+		reopen()
+		must(build(10))
+		if embedCalls.Load() != 2 || indexWrites.Load() != 3 {
+			t.Fatal("index retry must use the saved vector without a new embedding")
+		}
+		first, other, recovered := <-indexRequests, <-indexRequests, <-indexRequests
+		if first != recovered || first == other {
+			t.Fatal("index recovery must submit the same point and vector")
+		}
+		wantIndexWrites++
+	} else {
+		must(build(10))
+		must(build(20))
+	}
+	if scenario == "query_response_lost" {
+		must(f.s.driveRemoteRFC(context.Background(), 10))
+		stopped := f.rfc(10)
+		if stopped.State != "stopped" || stopped.Reason != "outcome_unknown" || stopped.ReservedUnits != 1 ||
+			embedCalls.Load() != 3 || searchCalls.Load() != 0 || modelCalls.Load() != 0 {
+			t.Fatalf("lost response should hold preparation before search and generation: %+v", stopped)
+		}
+		claims, err := filepath.Glob(filepath.Join(ledgerDir, string(admission.EmbedQuery)+"-*", "reservation.json"))
+		if err != nil || len(claims) != 1 {
+			t.Fatalf("expected exactly one persisted query reservation, got %d: %v", len(claims), err)
+		}
+		if _, err := os.Stat(filepath.Join(filepath.Dir(claims[0]), "observation.json")); !os.IsNotExist(err) {
+			t.Fatalf("lost response must not record an observed charge or success: %v", err)
+		}
+		reopen()
+		f.call("POST", "/github-10/rfc/restart", "owner", map[string]any{"generation": 2, "executionId": stopped.executionTarget()}, http.StatusConflict)
+		f.driveRFCs()
+		held := f.rfc(10)
+		if held.ExecutionID != stopped.ExecutionID || held.ReservedUnits != 1 || f.rfc(20).State != "ready" ||
+			embedCalls.Load() != 4 || searchCalls.Load() != 1 || modelCalls.Load() != 1 {
+			t.Fatal("held work must not resend, and the other project must reach review")
+		}
+		return
 	}
 	f.driveRFCs()
 	for _, id := range []int64{10, 20} {
@@ -208,7 +281,7 @@ func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
 	}
 	f.restart()
 	f.driveRFCs()
-	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != 2 || searchCalls.Load() != 2 || f.gh.posts != 1 {
+	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != wantIndexWrites || searchCalls.Load() != 2 || f.gh.posts != 1 {
 		t.Fatalf("replay or missing call: model=%d, embed=%d, search=%d, issues=%d", modelCalls.Load(), embedCalls.Load(), searchCalls.Load(), f.gh.posts)
 	}
 }
