@@ -77,3 +77,41 @@ credentials and the operator's approved maximum cost, and show how provider
 retry, billing attribution and the retained embedding reservations will be
 verified. The loopback profile must not be broadened to real endpoints as a
 substitute for that gate.
+
+## Isolated connection profile based on `39b9dab`
+
+The Fixture explicitly opens `v02IsolatedProfile` and attaches it to the
+existing issue and RFC handlers. The profile binds project generation,
+repository and installation IDs, Qdrant origin and collection, LiteLLM
+HTTPS endpoints, embedding deployment, and each generation preset, alias,
+deployment and budget directory. Count limits and destinations are pinned
+with a digest that excludes credentials. Reopening the same window restores
+the counters and the existing model ledgers. Each GitHub or Qdrant dispatch
+uses a slot even if its outcome is unknown.
+
+| Route | Fixture destination and operation caps | Reserved cost ceiling |
+| --- | --- | --- |
+| GitHub new Issue | In-process repository 10, installation 20. Eight repository checks, one create and one lookup to reconcile it. | Operation limits only |
+| GitHub existing Issue | In-process repository 20, installation 30. Eight repository checks and one read of Issue #1. | Operation limits only |
+| Qdrant | Loopback TLS, collection `v02_fixture`. Two upserts and two queries. The fault case explicitly allows a third upsert for recovery. | Operation limits only |
+| LiteLLM original and query embeddings | Loopback TLS `/v1/embeddings`, deployment `embed-fixture`. Two calls per purpose, with separate reservations. | 20 and 40 micro-USD respectively |
+| LiteLLM generation | Loopback TLS `/v1/responses`. One call each for `fixture/first` and `fixture/second`, with separate protected grant directories. | 3,840 micro-USD per preset |
+
+The combined Fixture model ceiling is **7,740 micro-USD**. These amounts
+exercise the reservation and rejection logic using synthetic rates. The
+isolated environment's actual routes, credentials, quotas and tariffs are
+selected during the #474 decision. GitHub's in-process adapter simulates the
+provider, so HTTP, token issuance and application permissions still need
+verification in the real test.
+
+The contract regression checks destination and repository denial, per-route
+limits across reopen, rejection of an increased limit on a pinned profile,
+and rejection of a generation grant with the wrong model or an excessive
+call count or cost. It also checks recovery from a failed Qdrant upsert
+without another embedding and suppression of resend after a lost embedding
+response.
+
+```sh
+GOPROXY=off GOSUMDB=off go test -race ./internal/server ./internal/rdad/admission ./internal/rdad \
+  -run 'TestWP02V02CandidateFromGitHubFixtureToBoundTLS|TestV02Embedding|TestModelRFC|Test.*Qdrant|TestFinalIssueCreationRecoversWithoutSecondPost' -count=1
+```

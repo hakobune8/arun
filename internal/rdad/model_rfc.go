@@ -15,6 +15,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
@@ -69,6 +70,15 @@ type RFCModelInput struct {
 	ProjectID, Owner, SourceSHA256, Title, Body string
 	Generation                                  int64
 	WP02                                        *RFCModelContext
+	Limits                                      *RFCModelLimits
+}
+
+// RFCModelLimits are operator-supplied ceilings for an isolated connection
+// profile. The protected grant and ledger can impose stricter limits.
+type RFCModelLimits struct {
+	Model, Currency string
+	Expires         time.Time
+	Calls           int
 }
 
 // RFCModelContext is derived by the controller after verifying the admitted
@@ -124,6 +134,11 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 		g.ResolvedModel == "" || g.ResolvedModel != wp.Deployment || wp.LimitMicros < 1 ||
 		g.Pricing.MaxCostMicros == nil || *g.Pricing.MaxCostMicros > wp.LimitMicros {
 		return errors.New("RFC model grant does not match the pinned WP-02 admission, route, deployment or limit")
+	}
+	if limits := j.input.Limits; limits != nil &&
+		(wp == nil || g.Model != limits.Model || g.Pricing.Currency != limits.Currency ||
+			g.MaxCalls > limits.Calls || g.Expires.After(limits.Expires)) {
+		return errors.New("RFC model grant exceeds the isolated profile or permits a different model or currency")
 	}
 	return nil
 }

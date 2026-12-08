@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,13 +19,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
 
 func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
-	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed"} {
+	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed", "generation_calls_exceeded", "generation_budget_exceeded", "generation_model_denied"} {
 		t.Run(name, func(t *testing.T) {
 			testV02Candidate(t, name)
 		})
@@ -89,6 +91,9 @@ func testV02Candidate(t *testing.T, scenario string) {
 	defer model.Close()
 	indexRequests := make(chan string, 3)
 	qdrant := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("api-key") != "fixture-key" {
+			t.Error("Qdrant request used an unexpected credential")
+		}
 		if r.Method == http.MethodPut && r.URL.Path == "/collections/v02_fixture/points" && r.URL.Query().Get("wait") == "true" {
 			if scenario == "index_upsert_failed" {
 				body, err := io.ReadAll(r.Body)
@@ -139,27 +144,56 @@ func testV02Candidate(t *testing.T, scenario string) {
 	roots.AddCert(qdrant.Certificate())
 	cfg := admission.IndexConfig{Environment: "fixture", Revision: "v1", Chunking: "whole-v1", EmbedDeployment: "embed-fixture",
 		SearchVersion: "v1", EmbedRoute: model.URL + "/v1/embeddings", Dimensions: 2, Limit: 1}
-	profile := v02LocalProfile{Mode: "v02-loopback-only", CatalogDirectory: catalogDir, EmbeddingLedgerDirectory: ledgerDir, QdrantOrigin: qdrant.URL,
+	expires := time.Now().Add(time.Hour)
+	profile := v02IsolatedProfile{Local: v02LocalProfile{
+		Mode: "v02-loopback-only", CatalogDirectory: catalogDir, EmbeddingLedgerDirectory: ledgerDir, QdrantOrigin: qdrant.URL,
 		QdrantCollection: "v02_fixture", QdrantKey: "fixture-key", GenerationEndpoint: model.URL + "/v1/responses", EmbeddingKey: "fixture-embed-key",
-		Index: cfg, EmbeddingBudget: admission.EmbedPolicy{Revision: "fixture-1", Currency: "JPY", Expires: time.Now().Add(time.Hour), TotalMicros: 60,
+		Index: cfg, EmbeddingBudget: admission.EmbedPolicy{Revision: "fixture-1", Currency: "USD", Expires: expires, TotalMicros: 60,
 			Original: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 10}, Query: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 20}},
-		Projects: []v02LocalProject{{Identity: a, Owner: "owner", Operator: "operator", QueryAllowed: true}, {Identity: b, Owner: "owner", Operator: "operator", QueryAllowed: true}},
+	}, Projects: [2]v02IsolatedProject{
+		{Project: v02LocalProject{Identity: a, Owner: "owner", Operator: "operator", QueryAllowed: true},
+			GitHub: v02GitHubRoute{Installation: 20, Repository: 10, FullName: "example/repo10", Checks: 8, Creates: 1, Lookups: 1},
+			Generation: v02GenerationRoute{Preset: admission.Preset{ID: "first", Version: "v1", Route: model.URL + "/v1/responses", Deployment: "backend/first", LimitMicros: 3840},
+				Model: "fixture/first", BudgetDirectory: rdadtest.PrivateTempDir(t), Calls: 1}},
+		{Project: v02LocalProject{Identity: b, Owner: "owner", Operator: "operator", QueryAllowed: true},
+			GitHub: v02GitHubRoute{Installation: 30, Repository: 20, FullName: "example/repo20", Checks: 8, Reads: 1, Issue: 1},
+			Generation: v02GenerationRoute{Preset: admission.Preset{ID: "second", Version: "v1", Route: model.URL + "/v1/responses", Deployment: "backend/second", LimitMicros: 3840},
+				Model: "fixture/second", BudgetDirectory: rdadtest.PrivateTempDir(t), Calls: 1}},
+	}, CounterDirectory: rdadtest.PrivateTempDir(t), IndexWrites: 2, Searches: 2, TotalModelBudgetMicros: 7740}
+	if scenario == "index_upsert_failed" {
+		profile.IndexWrites = 3
 	}
-	invalid := profile
-	invalid.QdrantOrigin = "https://qdrant.example:6333"
-	if candidate, e := openV02LocalRuntime(invalid, roots, time.Now); e == nil {
-		_ = candidate.close()
-		t.Fatal("nonloopback profile accepted")
+	for _, invalid := range []func(*v02IsolatedProfile){
+		func(p *v02IsolatedProfile) { p.Local.QdrantOrigin = "https://qdrant.invalid:6333" },
+		func(p *v02IsolatedProfile) {
+			p.Local.GenerationEndpoint = "https://gateway.invalid:443/v1/responses"
+			for i := range p.Projects {
+				p.Projects[i].Generation.Preset.Route = p.Local.GenerationEndpoint
+			}
+		},
+		func(p *v02IsolatedProfile) { p.Local.Index.EmbedRoute = "https://gateway.invalid:443/v1/embeddings" },
+		func(p *v02IsolatedProfile) { p.TotalModelBudgetMicros-- },
+		func(p *v02IsolatedProfile) {
+			p.Projects[1].Generation.BudgetDirectory = p.Projects[0].Generation.BudgetDirectory
+		},
+		func(p *v02IsolatedProfile) { p.Projects[1].GitHub.Repository = 10 },
+	} {
+		rejected := profile
+		invalid(&rejected)
+		if candidate, e := openV02IsolatedRuntime(rejected, roots, time.Now, f.gh); e == nil {
+			_ = candidate.close()
+			t.Fatal("invalid isolated profile accepted")
+		}
 	}
-	runtimeProfile, err := openV02LocalRuntime(profile, roots, time.Now)
+	runtimeProfile, err := openV02IsolatedRuntime(profile, roots, time.Now, f.gh)
 	must(err)
 	t.Cleanup(func() { _ = runtimeProfile.close() })
 	cat := runtimeProfile.catalog
 	raw := []byte("cited fixture")
-	for idx, id := range []admission.Identity{a, b} {
+	for _, scope := range profile.Projects {
+		id := scope.Project.Identity
 		doc := admission.Original{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: fixtureHash(raw)}
-		name := []string{"first", "second"}[idx]
-		p := admission.Preset{ID: name, Version: "v1", Route: model.URL + "/v1/responses", Deployment: "backend/" + name, LimitMicros: 3840}
+		p := scope.Generation.Preset
 		must(cat.RegisterOriginal("operator", id, doc, raw, time.Now().Add(time.Hour), map[admission.Permission]string{
 			admission.ReadOriginal: p.Route, admission.SearchOriginal: p.Route, admission.SendOriginal: p.Route, admission.EmbedOriginal: cfg.EmbedRoute}))
 		must(cat.ApproveOriginal("operator", id, doc))
@@ -167,7 +201,19 @@ func testV02Candidate(t *testing.T, scenario string) {
 		must(cat.Request("owner", admission.Selection{Identity: id, BundleID: "bundle", BundleVersion: "v1", Originals: []admission.Original{doc}, Preset: p}))
 		must(cat.Resolve("operator", id, "bundle", "v1", true))
 	}
-	f.s.rfcAdmission = runtimeProfile.admission
+	runtimeProfile.attach(f.s)
+	if _, err := runtimeProfile.github.ReadIssue(context.Background(), 30, 90, 1); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("unlisted GitHub repository: %v", err)
+	}
+	if _, err := runtimeProfile.github.ReadIssue(context.Background(), 20, 20, 1); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("wrong GitHub installation: %v", err)
+	}
+	if _, err := runtimeProfile.github.ReadIssue(context.Background(), 30, 20, 2); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("unlisted GitHub issue: %v", err)
+	}
+	if _, err := runtimeProfile.github.CreateProjectIssue(context.Background(), 30, 20, "denied", "", ""); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("write to read-only GitHub repository: %v", err)
+	}
 	f.call("POST", "/github-10/issues/create", "owner", map[string]any{"generation": 2, "operationId": "create", "title": "合成起票", "body": "合成本文"}, http.StatusAccepted)
 	f.call("POST", "/github-10/issues/reconcile", "owner", map[string]any{"generation": 2, "operationId": "create"}, 200)
 	f.call("POST", "/github-20/issues/read", "owner", map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, 200)
@@ -184,7 +230,10 @@ func testV02Candidate(t *testing.T, scenario string) {
 		if admitted.Admission == nil || admitted.SearchConfig == nil {
 			t.Fatal("admission not frozen")
 		}
-		dir := rdadtest.PrivateTempDir(t)
+		dir := profile.Projects[0].Generation.BudgetDirectory
+		if repo == 20 {
+			dir = profile.Projects[1].Generation.BudgetDirectory
+		}
 		directories[repo] = dir
 		entry.RFCPreparation = &rfcPreparationGrant{Expires: time.Now().Add(time.Hour), Units: 1, ModelBudgetDirectory: dir}
 		key := filepath.Join(dir, "test-key")
@@ -195,13 +244,22 @@ func testV02Candidate(t *testing.T, scenario string) {
 		grant := map[string]any{
 			"directory": dir, "workPackage": "RFC", "environment": "rancher-desktop", "goal": "v02-fixture", "owner": "owner", "operator": "operator",
 			"contractSHA256": strings.Repeat("b", 64), "provider": "stapis-k3s", "keyFile": key, "model": "fixture/" + p.ID, "resolvedModel": p.Deployment, "endpoint": p.Route,
-			"expires": time.Now().Add(time.Hour).UTC(), "maxCalls": 1, "maxTokens": 2500, "maxSeconds": 30, "inputTokenCap": 2048, "outputTokenCap": 128, "timeoutSeconds": 5,
-			"billingSource": "meter", "billingCorrelation": "execution_policy", "pricing": map[string]any{"version": "v1", "source": "tariff", "currency": "JPY", "maxCostMicros": 3840,
+			"expires": expires.UTC(), "maxCalls": 1, "maxTokens": 2500, "maxSeconds": 30, "inputTokenCap": 2048, "outputTokenCap": 128, "timeoutSeconds": 5,
+			"billingSource": "meter", "billingCorrelation": "execution_policy", "pricing": map[string]any{"version": "v1", "source": "tariff", "currency": "USD", "maxCostMicros": 3840,
 				"inputMicrosPerMillion": 1000000, "outputMicrosPerMillion": 2000000, "gpuMode": "not_applicable"},
 			"controls": map[string]any{"source": "gateway-admin", "evidenceSHA256": fixtureHash(evidence), "maxAttempts": 1,
 				"inputTokenCap": 2048, "outputTokenCap": 128, "timeoutSeconds": 5},
 			"rfc": map[string]any{"projectId": admitted.Admission.Identity.Project, "generation": 2, "sourceSHA256": admitted.SourceSHA,
 				"admissionSHA256": admitted.AdmissionDigest, "indexSHA256": cfg.Digest()},
+		}
+		if repo == 10 && scenario == "generation_calls_exceeded" {
+			grant["maxCalls"] = 2
+		}
+		if repo == 10 && scenario == "generation_budget_exceeded" {
+			grant["pricing"].(map[string]any)["maxCostMicros"] = 3841
+		}
+		if repo == 10 && scenario == "generation_model_denied" {
+			grant["model"] = "fixture/different"
 		}
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-grant.json"), grant)
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-ledger.json"), map[string]any{"policySHA256": "", "calls": []any{}})
@@ -209,10 +267,10 @@ func testV02Candidate(t *testing.T, scenario string) {
 	saveRecoveryJSON(t, remote.path, remote)
 	reopen := func() {
 		must(runtimeProfile.close())
-		runtimeProfile, err = openV02LocalRuntime(profile, roots, time.Now)
+		runtimeProfile, err = openV02IsolatedRuntime(profile, roots, time.Now, f.gh)
 		must(err)
 		f.restart()
-		f.s.rfcAdmission, f.s.rfcRunner, f.s.rfcInspect = runtimeProfile.admission, runtimeProfile.runner, inspectModelRFC
+		runtimeProfile.attach(f.s)
 	}
 	build := func(repo int64) error {
 		frozen := f.rfc(repo)
@@ -264,13 +322,19 @@ func testV02Candidate(t *testing.T, scenario string) {
 		return
 	}
 	f.driveRFCs()
+	if strings.HasPrefix(scenario, "generation_") {
+		if f.rfc(10).State != "stopped" || f.rfc(20).State != "ready" || modelCalls.Load() != 1 {
+			t.Fatalf("out-of-profile generation grant dispatched or blocked the other route: calls=%d", modelCalls.Load())
+		}
+		return
+	}
 	for _, id := range []int64{10, 20} {
 		k := f.rfc(id)
 		if k.State != "ready" || len(k.SearchEvidence) != 1 || k.SearchEvidence[0].ExecutionID != k.ExecutionID {
 			t.Fatalf("repo %d didn't reach review with its search evidence: %s (%s)", id, k.State, k.Reason)
 		}
 		got, e := rdad.ModelGatewayRFCAccounting(context.Background(), directories[id], k.ExecutionID, "")
-		if e != nil || got.Accounting != "actual_cost_unknown" || got.ReservedCostMicros == nil || got.Billing != nil {
+		if e != nil || got.Accounting != "actual_cost_unknown" || got.ReservedCostMicros == nil || *got.ReservedCostMicros != 2304 || got.Billing != nil {
 			t.Fatalf("repo %d lost reservation or assumed a charge: %+v %v", id, got, e)
 		}
 	}
@@ -279,9 +343,37 @@ func testV02Candidate(t *testing.T, scenario string) {
 	if f.rfc(10).State != "adopted" || f.rfc(20).State != "ready" {
 		t.Fatal("decision crossed project")
 	}
-	f.restart()
+	must(runtimeProfile.close())
+	changed := profile
+	changed.Searches++
+	if candidate, err := openV02IsolatedRuntime(changed, roots, time.Now, f.gh); !errors.Is(err, admission.ErrDenied) {
+		if candidate != nil {
+			_ = candidate.close()
+		}
+		t.Fatalf("changing a pinned route cap was accepted: %v", err)
+	}
+	reopen()
 	f.driveRFCs()
-	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != wantIndexWrites || searchCalls.Load() != 2 || f.gh.posts != 1 {
+	ctx := context.Background()
+	if _, err := runtimeProfile.github.ReadIssue(ctx, 30, 20, 1); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("GitHub read cap reset after reopen: %v", err)
+	}
+	if _, err := runtimeProfile.github.CreateProjectIssue(ctx, 20, 10, "denied", "", ""); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("GitHub write cap reset after reopen: %v", err)
+	}
+	if _, _, err := runtimeProfile.github.FindProjectIssue(ctx, 20, 10, "denied"); !errors.Is(err, github.ErrProjectGitHubDenied) {
+		t.Fatalf("GitHub reconciliation cap reset after reopen: %v", err)
+	}
+	point := admission.PointRef{Identity: a, OriginalID: "doc", Version: "v1", ChunkID: "whole-v1"}
+	index := runtimeProfile.admission.search.Index
+	if err := index.Upsert(ctx, cfg, point, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
+		t.Fatalf("Qdrant write cap reset after reopen: %v", err)
+	}
+	if _, err := index.Search(ctx, cfg, []admission.PointRef{point}, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
+		t.Fatalf("Qdrant search cap reset after reopen: %v", err)
+	}
+	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != wantIndexWrites || searchCalls.Load() != 2 ||
+		f.gh.posts != 1 || f.gh.reads != 1 || f.gh.searches != 1 {
 		t.Fatalf("replay or missing call: model=%d, embed=%d, search=%d, issues=%d", modelCalls.Load(), embedCalls.Load(), searchCalls.Load(), f.gh.posts)
 	}
 }

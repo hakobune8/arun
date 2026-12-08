@@ -29,6 +29,7 @@ type v02LocalProfile struct {
 	Index                                      admission.IndexConfig
 	EmbeddingBudget                            admission.EmbedPolicy
 	Projects                                   []v02LocalProject
+	generation                                 map[admission.Identity]v02GenerationRoute
 }
 
 type v02LocalRuntime struct {
@@ -74,6 +75,13 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 		_, ok := projects[id]
 		return ok && now().Before(p.EmbeddingBudget.Expires)
 	}
+	presetAllowed := func(id admission.Identity, preset admission.Preset) bool {
+		if p.generation == nil {
+			return preset.Route == p.GenerationEndpoint
+		}
+		route, ok := p.generation[id]
+		return ok && preset == route.Preset
+	}
 	cat, err := admission.OpenCatalog(p.CatalogDirectory, func(actor string, id admission.Identity, role admission.CatalogRole) bool {
 		scope := projects[id]
 		return active(id) && ((role == admission.CatalogOwner && actor == scope.Owner) ||
@@ -102,7 +110,7 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 				return admission.ErrDenied
 			}
 		default:
-			if s.Route != p.GenerationEndpoint {
+			if !presetAllowed(id, s) {
 				return admission.ErrDenied
 			}
 		}
@@ -111,7 +119,7 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 	adapter := &localRFCAdmission{
 		selectForActor: func(id admission.Identity, actor string) (admission.Selection, error) {
 			choice, err := cat.Candidate(actor, id)
-			if err != nil || choice.Preset.Route != p.GenerationEndpoint {
+			if err != nil || !presetAllowed(id, choice.Preset) {
 				return admission.Selection{}, admission.ErrDenied
 			}
 			return choice, nil
@@ -121,12 +129,20 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 		search:       &admission.SearchFlow{Check: check, Read: cat.Read, EmbedScoped: embed.Execute, Index: index},
 	}
 	return &v02LocalRuntime{admission: adapter, catalog: cat, embedding: embed, runner: func(ctx context.Context, request rfcRequest, receive func() error) (rfcResult, error) {
-		if !active(admission.Identity{Project: request.ProjectID, Generation: request.Generation}) ||
-			request.Admission == nil || request.Admission.Preset.Route != p.GenerationEndpoint || request.SearchConfig == nil ||
+		id := admission.Identity{Project: request.ProjectID, Generation: request.Generation}
+		if !active(id) || request.Admission == nil || !presetAllowed(id, request.Admission.Preset) || request.SearchConfig == nil ||
 			*request.SearchConfig != p.Index {
 			return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
 		}
+		route, bounded := p.generation[id]
+		if bounded && request.ModelBudgetDirectory != route.BudgetDirectory {
+			return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
+		}
 		return runBoundModelRFC(ctx, request, receive, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
+			if bounded {
+				input.Limits = &rdad.RFCModelLimits{Model: route.Model, Currency: p.EmbeddingBudget.Currency,
+					Expires: p.EmbeddingBudget.Expires, Calls: route.Calls}
+			}
 			return rdad.ModelGatewayRFCWithTLSRoots(ctx, directory, execution, input, authorize, roots)
 		})
 	}}, nil
