@@ -372,7 +372,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 				view.PlanningReviewer = !canOperate
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
-					if (view.RFC.Draft != nil || view.RFC.State == "ready") && p.RFC.Admission != nil && p.RFC.Admission.Preset.Profile != nil {
+					if (view.RFC.Draft != nil || view.RFC.State == "ready") && s.requiresRFCReview(p.RFC) {
 						reviews = append(reviews, pendingRFCReview{position: len(list.Projects), rfc: p.RFC,
 							id:    admission.Identity{Project: p.ID, Generation: p.Generation},
 							owner: owner && (g.Planning == nil || initialSameIdentity(g.Planning.Owner, user.GitHubID, user.Login))})

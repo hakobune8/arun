@@ -257,6 +257,11 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		}
 		return
 	}
+	assertWP02DraftRequiresProvenance(t, f, b.Project, "owner-b")
+	legacy := wp02ActiveRFC(t, f, "github-30", "legacy")
+	if legacy.Draft == nil || !legacy.CanDecide || legacy.DraftRestricted {
+		t.Fatal("existing RFC without scoped admission lost its normal review")
+	}
 	clear(points)
 	must(r.admission.search.Build(context.Background(), k.Admission, k.AdmissionDigest, b, k.SearchConfig))
 	if len(points) != 1 || modelCalls != 3 || !reflect.DeepEqual(wp02ActiveRFC(t, f, b.Project, "owner-b").Provenance, proofB) {
@@ -345,6 +350,51 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 	verifyDefault(planning(20, "owner-b", 102), wantB)
 	if _, err := r.catalog.Candidate("owner-b", b); err == nil {
 		t.Fatal("showing the default reopened an expired RFC execution grant")
+	}
+}
+
+func assertWP02DraftRequiresProvenance(t *testing.T, f *issueFixture, project, owner string) {
+	t.Helper()
+	repoID, err := remoteRepoID(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := f.s.readRemoteRecord(repoID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &record.Generations[len(record.Generations)-1]
+	saved := p.RFC
+	defer func() {
+		p.RFC = saved
+		if err := f.s.writeRemoteRecord(repoID, record); err != nil {
+			t.Error(err)
+		}
+	}()
+	for _, missingProfile := range []bool{false, true} {
+		snapshot, selection := *saved, *saved.Admission
+		snapshot.ProvenanceSHA256 = ""
+		if missingProfile {
+			selection.Preset.Profile = nil
+			_, snapshot.AdmissionDigest, err = admission.Freeze(&selection)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		snapshot.Admission = &selection
+		p.RFC = &snapshot
+		if err := f.s.writeRemoteRecord(repoID, record); err != nil {
+			t.Fatal(err)
+		}
+		if view := wp02ActiveRFC(t, f, project, owner); view.Draft != nil || view.Provenance != nil || view.CanDecide || !view.DraftRestricted {
+			t.Fatalf("draft without provenance was released for review (historical profile: %t)", missingProfile)
+		}
+		f.call("POST", "/"+project+"/rfc/decide", owner, map[string]any{
+			"generation": p.Generation, "version": snapshot.Version, "action": "adopt",
+		}, http.StatusForbidden)
+		if got := f.rfc(repoID); got.State != "ready" || got.Decision != nil || got.Version != snapshot.Version {
+			t.Fatal("the stored draft or decision changed after an unverified adoption attempt")
+		}
 	}
 }
 

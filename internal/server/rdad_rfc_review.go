@@ -46,16 +46,24 @@ type rfcOriginalEvidence struct {
 	SearchSHA256 string `json:"searchSha256,omitempty"`
 }
 
+func (s *Server) requiresRFCReview(k *remoteRFC) bool {
+	// Only the older local fixture supplies an admission without a review
+	// provider. A stored admission cannot acquire ordinary approval by being
+	// loaded without its original verification context.
+	return k.Admission != nil && (k.Admission.Preset.Profile != nil || s.rfcAdmission == nil || s.rfcContext != nil)
+}
+
 func (s *Server) reviewRFC(k *remoteRFC, actor string, id admission.Identity) (*rfcDraftProvenance, bool) {
-	if k.Admission == nil || k.Admission.Preset.Profile == nil {
-		return nil, true // Existing RFC records predate scoped review provenance.
+	if !s.requiresRFCReview(k) {
+		return nil, true
 	}
-	if s.rfcAdmission == nil || s.rfcAdmission.review == nil || k.Version == "" ||
+	if s.rfcAdmission == nil || s.rfcAdmission.review == nil || k.Admission.Preset.Profile == nil ||
+		k.ProvenanceSHA256 == "" || k.Version == "" ||
 		k.Version != rfcDraftVersion(k.ExecutionID, k.Draft) {
 		return nil, false
 	}
 	proof, used := k.provenance(id)
-	if proof == nil || (k.ProvenanceSHA256 != "" && k.ProvenanceSHA256 != proof.digest()) ||
+	if proof == nil || k.ProvenanceSHA256 != proof.digest() ||
 		!s.rfcAdmission.review(actor, id, k.Admission.Preset.Route, used) {
 		return nil, false
 	}
