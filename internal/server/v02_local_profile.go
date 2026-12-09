@@ -80,7 +80,7 @@ func openV02LocalRuntime(p *v02LocalProfile, roots *x509.CertPool, now func() ti
 			return preset.Route == p.GenerationEndpoint
 		}
 		route, ok := p.generation[id]
-		return ok && preset == route.Preset
+		return ok && preset.Equal(&route.Preset)
 	}
 	cat, err := admission.OpenCatalog(p.CatalogDirectory, func(actor string, id admission.Identity, role admission.CatalogRole) bool {
 		scope := projects[id]

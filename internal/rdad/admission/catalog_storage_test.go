@@ -30,7 +30,7 @@ func TestWP02CatalogPersistenceFailsClosed(t *testing.T) {
 			id := Identity{"p", 1}
 			b := []byte("fixture")
 			d := Original{"o", "v1", hash(b), "local:test"}
-			p := Preset{"m", "v1", "route", "deployment", 1}
+			p := Preset{ID: "m", Version: "v1", Route: "route", Deployment: "deployment", LimitMicros: 1}
 			must := func(err error) {
 				t.Helper()
 				if err != nil {
@@ -59,7 +59,7 @@ func TestWP02CatalogPersistenceFailsClosed(t *testing.T) {
 				file := filepath.Join(dir, "catalog.json")
 				must(os.Remove(file))
 				must(os.Mkdir(file, 0o700))
-				if e := c.IssuePreset("operator", id, p); e == nil {
+				if e := c.IssuePreset("operator", id, &p); e == nil {
 					t.Fatal("reported an uncommitted operation")
 				}
 				if _, e := c.History("operator", id); !errors.Is(e, ErrDenied) {
@@ -68,8 +68,8 @@ func TestWP02CatalogPersistenceFailsClosed(t *testing.T) {
 			case "retained-revocations":
 				must(c.RegisterOriginal("operator", id, d, b, time.Now().Add(time.Hour), map[Permission]string{ReadOriginal: "route", SendOriginal: "route"}))
 				must(c.ApproveOriginal("operator", id, d))
-				must(c.IssuePreset("operator", id, p))
-				must(c.RevokePreset("operator", id, p))
+				must(c.IssuePreset("operator", id, &p))
+				must(c.RevokePreset("operator", id, &p))
 				must(c.RevokeOriginal("operator", id, d))
 				must(c.Close())
 				reopened, e := OpenCatalog(dir, auth, time.Now)

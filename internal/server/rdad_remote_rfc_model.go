@@ -31,7 +31,8 @@ func (r *rfcRequest) admittedModelInput(inspect bool) (*rdad.RFCModelInput, erro
 		fixed.Identity != (admission.Identity{Project: r.ProjectID, Generation: r.Generation}) {
 		return nil, admission.ErrInvalid
 	}
-	wp := &rdad.RFCModelContext{AdmissionSHA256: digest, Endpoint: fixed.Preset.Route, Deployment: fixed.Preset.Deployment, LimitMicros: fixed.Preset.LimitMicros}
+	wp := &rdad.RFCModelContext{AdmissionSHA256: digest, Endpoint: fixed.Preset.Route, Deployment: fixed.Preset.Deployment,
+		LimitMicros: fixed.Preset.LimitMicros, Profile: fixed.Preset.Profile}
 	wp.SelectionSHA256, err = admission.SelectionBindingDigest(&fixed)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,7 @@ func (r *rfcRequest) admittedModelInput(inspect bool) (*rdad.RFCModelInput, erro
 		o, ok := selected[id]
 		if !ok || reviewed[id] || r.SearchConfig == nil || *r.SearchConfig != e.Index || e.ExecutionID != r.ExecutionID ||
 			e.AdmissionDigest != digest || e.Point.Identity != fixed.Identity || e.Point.Version != o.Version ||
-			e.OriginalSource != o.Source || e.OriginalSHA256 != o.SHA256 || e.Model != fixed.Preset {
+			e.OriginalSource != o.Source || e.OriginalSHA256 != o.SHA256 || !e.Model.Equal(&fixed.Preset) {
 			return nil, admission.ErrInvalid
 		}
 		reviewed[id] = true

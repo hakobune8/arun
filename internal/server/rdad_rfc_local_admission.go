@@ -161,7 +161,7 @@ func (l *localRFCAdmission) authorizeSearch(ctx context.Context, request *rfcReq
 	for i := range request.SearchEvidence {
 		e := &request.SearchEvidence[i]
 		if e.ExecutionID != request.ExecutionID || e.Point.Identity != s.Identity ||
-			e.AdmissionDigest != digest || e.Index != *request.SearchConfig || e.Model != s.Preset {
+			e.AdmissionDigest != digest || e.Index != *request.SearchConfig || !e.Model.Equal(&s.Preset) {
 			return false
 		}
 		found := false

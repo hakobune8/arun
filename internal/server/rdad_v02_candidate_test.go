@@ -26,7 +26,8 @@ import (
 )
 
 func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
-	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed", "generation_calls_exceeded", "generation_budget_exceeded", "generation_model_denied", "generation_selection_denied"} {
+	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed", "generation_calls_exceeded", "generation_budget_exceeded",
+		"generation_model_denied", "generation_selection_denied", "generation_deployment_version_denied"} {
 		t.Run(name, func(t *testing.T) {
 			testV02Candidate(t, name)
 		})
@@ -160,6 +161,15 @@ func testV02Candidate(t *testing.T, scenario string) {
 			Generation: v02GenerationRoute{Preset: admission.Preset{ID: "second", Version: "v1", Route: model.URL + "/v1/responses", Deployment: "backend/second", LimitMicros: 3840},
 				Model: "fixture/second", BudgetDirectory: rdadtest.PrivateTempDir(t), Calls: 1}},
 	}, CounterDirectory: rdadtest.PrivateTempDir(t), IndexWrites: 2, Searches: 2, TotalModelBudgetMicros: 7740}
+	for i := range profile.Projects {
+		route := &profile.Projects[i].Generation
+		route.Preset.Profile = &admission.ModelProfile{
+			GatewayID: "fixture-gateway", Model: route.Model, ModelVersion: route.Preset.ID + "-v1",
+			HarnessVersion: rdad.RFCResponsesHarnessVersion, DataClass: "synthetic-" + route.Preset.ID, Currency: "USD",
+			ContextTokens: 2400, InputTokens: 2048, OutputTokens: 128, TimeoutSeconds: 5, MaxSeconds: 30,
+			MaxCalls: route.Calls, MaxAttempts: 1,
+		}
+	}
 	if scenario == "index_upsert_failed" {
 		profile.IndexWrites = 3
 	}
@@ -198,7 +208,7 @@ func testV02Candidate(t *testing.T, scenario string) {
 		must(cat.RegisterOriginal("operator", id, doc, raw, time.Now().Add(time.Hour), map[admission.Permission]string{
 			admission.ReadOriginal: p.Route, admission.SearchOriginal: p.Route, admission.SendOriginal: p.Route, admission.EmbedOriginal: cfg.EmbedRoute}))
 		must(cat.ApproveOriginal("operator", id, doc))
-		must(cat.IssuePreset("operator", id, p))
+		must(cat.IssuePreset("operator", id, &p))
 		must(cat.Request("owner", &admission.Selection{Identity: id, BundleID: "bundle", BundleVersion: "v1", Originals: []admission.Original{doc}, Preset: p}))
 		must(cat.Resolve("operator", id, "bundle", "v1", true))
 	}
@@ -249,6 +259,8 @@ func testV02Candidate(t *testing.T, scenario string) {
 			"billingSource": "meter", "billingCorrelation": "execution_policy", "pricing": map[string]any{"version": "v1", "source": "tariff", "currency": "USD", "maxCostMicros": 3840,
 				"inputMicrosPerMillion": 1000000, "outputMicrosPerMillion": 2000000, "gpuMode": "not_applicable"},
 			"controls": map[string]any{"source": "gateway-admin", "evidenceSHA256": fixtureHash(evidence), "maxAttempts": 1,
+				"gatewayId": p.Profile.GatewayID, "modelVersion": p.Profile.ModelVersion, "harnessVersion": p.Profile.HarnessVersion,
+				"dataClass": p.Profile.DataClass, "contextTokens": p.Profile.ContextTokens,
 				"inputTokenCap": 2048, "outputTokenCap": 128, "timeoutSeconds": 5},
 			"rfc": map[string]any{"projectId": admitted.Admission.Identity.Project, "generation": 2, "sourceSHA256": admitted.SourceSHA,
 				"admissionSHA256": admitted.AdmissionDigest, "indexSHA256": cfg.Digest()},
@@ -271,6 +283,9 @@ func testV02Candidate(t *testing.T, scenario string) {
 		}
 		if repo == 10 && scenario == "generation_model_denied" {
 			grant["model"] = "fixture/different"
+		}
+		if repo == 10 && scenario == "generation_deployment_version_denied" {
+			grant["controls"].(map[string]any)["modelVersion"] = "replaced-deployment"
 		}
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-grant.json"), grant)
 		saveRecoveryJSON(t, filepath.Join(dir, "model-preflight-ledger.json"), map[string]any{"policySHA256": "", "calls": []any{}})

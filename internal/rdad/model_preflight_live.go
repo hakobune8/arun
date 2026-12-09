@@ -33,6 +33,11 @@ type gatewayControls struct {
 	TimeoutSeconds   int    `json:"timeoutSeconds"`
 	MaxAttempts      int    `json:"maxAttempts"`
 	GPUCallMillisCap *int64 `json:"gpuCallMillisCap,omitempty"`
+	GatewayID        string `json:"gatewayId,omitempty"`
+	ModelVersion     string `json:"modelVersion,omitempty"`
+	HarnessVersion   string `json:"harnessVersion,omitempty"`
+	DataClass        string `json:"dataClass,omitempty"`
+	ContextTokens    int    `json:"contextTokens,omitempty"`
 }
 
 type gatewayGrant struct {

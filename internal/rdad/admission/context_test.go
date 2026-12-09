@@ -99,3 +99,31 @@ func TestFrozenVersionsAndCurrentAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestWP02ModelProfileSurvivesFreeze(t *testing.T) {
+	profile := ModelProfile{GatewayID: "gateway", Model: "alias", ModelVersion: "model-v1", HarnessVersion: "harness-v1",
+		DataClass: "synthetic", Currency: "USD", ContextTokens: 12, InputTokens: 8, OutputTokens: 4,
+		TimeoutSeconds: 2, MaxSeconds: 5, MaxCalls: 1, MaxAttempts: 1}
+	s := Selection{Identity: Identity{Project: "fixture", Generation: 1}, IssueSHA256: hash(nil), BundleID: "bundle", BundleVersion: "1",
+		Preset: Preset{ID: "preset", Version: "1", Route: "fixture", Deployment: "model", LimitMicros: 100, Profile: &profile}}
+	frozen, digest, err := Freeze(&s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	profile.DataClass = "other-class"
+	if !frozen.Preset.Profile.Valid() || frozen.Preset.Profile.DataClass != "synthetic" || frozen.Preset.Equal(&s.Preset) {
+		t.Fatal("the approved profile retained a mutable alias to the caller's settings")
+	}
+	raw, err := json.Marshal(&frozen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Selection
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	_, restored, err := Freeze(&saved)
+	if err != nil || restored != digest || !saved.Preset.Equal(&frozen.Preset) {
+		t.Fatal("the profile or admission digest changed after persistence")
+	}
+}

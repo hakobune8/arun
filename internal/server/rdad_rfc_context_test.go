@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/github"
+	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
@@ -67,7 +68,8 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 		Originals: rfcOriginalsConfig{Endpoint: "originals.example.invalid", Region: "us-east-1", Bucket: "fixture-originals",
 			CredentialsFile: writeSecret("s3", `{"AccessKey":"fixture-s3","SecretKey":"fixture-secret"}`), RetentionDays: 7},
 		QdrantOrigin: "https://index.example.invalid", QdrantCollection: "fixture", QdrantKeyFile: writeSecret("index", "fixture-index"),
-		ResponsesEndpoint: origin + "/v1/responses", EmbeddingKeyFile: writeSecret("embed", "fixture-embed"), EmbeddingResponseModel: "embed-v1",
+		ResponsesEndpoint: origin + "/v1/responses", GatewayID: "fixture-gateway",
+		EmbeddingKeyFile: writeSecret("embed", "fixture-embed"), EmbeddingResponseModel: "embed-v1",
 		Index: admission.IndexConfig{Environment: "fixture", Revision: "1", Chunking: "whole-v1", EmbedDeployment: "embed-v1",
 			SearchVersion: "1", EmbedRoute: origin + "/v1/embeddings", Dimensions: 3, Limit: 1},
 		EmbeddingBudget: admission.EmbedPolicy{Revision: "1", Currency: "USD", Expires: expires, TotalMicros: 4,
@@ -79,9 +81,9 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	projectConfig := &projectCatalog{RFCContext: config, Registrars: []string{"owner-a", "owner-b", "legacy", "operator"},
 		RemoteRepositories: []remoteRepositoryGrant{
 			{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner-a", "operator"}, AllowCreate: true,
-				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator"})},
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", DataClass: "synthetic-github-10"})},
 			{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner-b", "operator"},
-				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", Search: true, Query: true})},
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", DataClass: "synthetic-github-20", Search: true, Query: true})},
 			{RepositoryID: 30, InstallationID: 40, Actors: []string{"legacy"}, RFCPreparation: preparation(nil)},
 		}}
 	gh := &fixtureGitHub{sourceBody: "synthetic source", repositories: map[int64]v02GitHubRoute{
@@ -156,8 +158,17 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 		approve := rfcOriginalInput{SchemaVersion: 1, Generation: id.Generation, ID: doc.ID, Version: version}
 		f.call("POST", base+"originals/approve", actor, approve, http.StatusForbidden)
 		f.call("POST", base+"originals/approve", "operator", approve, http.StatusOK)
-		issue := rfcPresetInput{SchemaVersion: 1, Generation: id.Generation, ID: preset.ID, Version: version, Deployment: "deployment-" + version, LimitMicros: 100}
+		profile := admission.ModelProfile{GatewayID: config.GatewayID, Model: "fixture-model", ModelVersion: version,
+			HarnessVersion: rdad.RFCResponsesHarnessVersion, DataClass: "synthetic-" + id.Project, Currency: "USD",
+			ContextTokens: 2048, InputTokens: 1024, OutputTokens: 256, TimeoutSeconds: 5, MaxSeconds: 15, MaxCalls: 1, MaxAttempts: 1}
+		issue := rfcPresetInput{SchemaVersion: 1, Generation: id.Generation, ID: preset.ID, Version: version,
+			Deployment: "deployment-" + version, LimitMicros: 100, Profile: &profile}
 		f.call("POST", base+"presets/issue", actor, issue, http.StatusForbidden)
+		outOfScope := profile
+		outOfScope.DataClass = "another-class"
+		issue.Profile = &outOfScope
+		f.call("POST", base+"presets/issue", "operator", issue, http.StatusForbidden)
+		issue.Profile = &profile
 		f.call("POST", base+"presets/issue", "operator", issue, http.StatusNoContent)
 		bundle := admission.VersionRef{ID: "fixture", Version: version}
 		request := rfcBundleInput{SchemaVersion: 1, Generation: id.Generation, Bundle: bundle, Preset: &preset, Originals: []admission.VersionRef{doc}}
@@ -180,7 +191,9 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	f.call("POST", "/github-10/issues/reconcile", "owner-a", map[string]any{"generation": 2, "operationId": "create"}, http.StatusOK)
 	f.call("POST", "/github-20/issues/read", "owner-b", map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, http.StatusOK)
 	f.call("POST", "/github-30/issues/read", "legacy", map[string]any{"generation": 2, "operationId": "legacy-read", "issue": "1"}, http.StatusOK)
-	if gh.posts != 1 || f.rfc(10).Admission.BundleVersion != "1" || f.rfc(10).Admission.Preset.Version != "1" ||
+	first := f.rfc(10).Admission
+	if gh.posts != 1 || first == nil || first.BundleVersion != "1" || first.Preset.Version != "1" ||
+		first.Preset.Profile == nil || first.Preset.Profile.ModelVersion != "1" ||
 		f.rfc(20).SearchConfig == nil || f.rfc(30).Admission != nil {
 		t.Fatal("intake repeated creation, changed a frozen selection or changed a legacy grant")
 	}

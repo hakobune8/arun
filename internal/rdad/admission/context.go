@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 // SelectionBindingDigest pins the bundle, provenance, and preset before an
@@ -40,6 +41,62 @@ type Original struct {
 type Preset struct {
 	ID, Version, Route, Deployment string
 	LimitMicros                    int64
+	Profile                        *ModelProfile `json:"profile,omitempty"`
+}
+
+// ModelProfile fixes the route identity, allowed data and upper bounds of an
+// issued preset. The execution grant supplies the credential and live budget.
+type ModelProfile struct {
+	GatewayID      string `json:"gatewayId"`
+	Model          string `json:"model"`
+	ModelVersion   string `json:"modelVersion"`
+	HarnessVersion string `json:"harnessVersion"`
+	DataClass      string `json:"dataClass"`
+	Currency       string `json:"currency"`
+	ContextTokens  int    `json:"contextTokens"`
+	InputTokens    int    `json:"inputTokens"`
+	OutputTokens   int    `json:"outputTokens"`
+	TimeoutSeconds int    `json:"timeoutSeconds"`
+	MaxSeconds     int    `json:"maxSeconds"`
+	MaxCalls       int    `json:"maxCalls"`
+	MaxAttempts    int    `json:"maxAttempts"`
+}
+
+func (p *ModelProfile) Valid() bool {
+	if p == nil {
+		return false
+	}
+	for _, value := range []string{p.GatewayID, p.Model, p.ModelVersion, p.HarnessVersion, p.DataClass} {
+		if value == "" || len(value) > 256 || strings.TrimSpace(value) != value {
+			return false
+		}
+	}
+	return len(p.Currency) == 3 && strings.Trim(p.Currency, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" &&
+		p.InputTokens > 0 && p.OutputTokens > 0 && p.ContextTokens >= p.InputTokens &&
+		p.OutputTokens <= p.ContextTokens-p.InputTokens && p.TimeoutSeconds > 0 && p.MaxSeconds >= p.TimeoutSeconds &&
+		p.MaxCalls > 0 && p.MaxAttempts == 1
+}
+
+func (p *Preset) Equal(other *Preset) bool {
+	profile, otherProfile := p.Profile, other.Profile
+	left, right := *p, *other
+	left.Profile, right.Profile = nil, nil
+	return left == right && (profile == otherProfile ||
+		(profile != nil && otherProfile != nil && *profile == *otherProfile))
+}
+
+func (p *Preset) valid() bool {
+	return p.ID != "" && p.Version != "" && p.Route != "" && p.Deployment != "" && p.LimitMicros > 0 &&
+		(p.Profile == nil || p.Profile.Valid())
+}
+
+func (p *Preset) snapshot() Preset {
+	clone := *p
+	if p.Profile != nil {
+		profile := *p.Profile
+		clone.Profile = &profile
+	}
+	return clone
 }
 
 type Selection struct {
@@ -54,8 +111,7 @@ type Selection struct {
 // Freeze produces a detached snapshot and its digest for durable admission.
 func Freeze(s *Selection) (snapshot Selection, digest string, err error) {
 	if s.Identity.Project == "" || s.Identity.Generation < 1 || !validHash(s.IssueSHA256) ||
-		s.BundleID == "" || s.BundleVersion == "" || s.Preset.ID == "" || s.Preset.Version == "" ||
-		s.Preset.Route == "" || s.Preset.Deployment == "" || s.Preset.LimitMicros < 1 {
+		s.BundleID == "" || s.BundleVersion == "" || !s.Preset.valid() {
 		return Selection{}, "", ErrInvalid
 	}
 	seen := make(map[string]bool)
@@ -67,6 +123,7 @@ func Freeze(s *Selection) (snapshot Selection, digest string, err error) {
 	}
 	snapshot = *s
 	snapshot.Originals = append([]Original(nil), s.Originals...)
+	snapshot.Preset = s.Preset.snapshot()
 	raw, err := json.Marshal(&snapshot)
 	if err != nil {
 		return Selection{}, "", err

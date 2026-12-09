@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
 func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
@@ -40,8 +42,15 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 	}))
 	defer srv.Close()
 	f := rfcGatewayFixture(t, srv)
+	profile := admission.ModelProfile{GatewayID: "fixture-gateway", Model: "route/alias", ModelVersion: "fixture-v1",
+		HarnessVersion: RFCResponsesHarnessVersion, DataClass: "synthetic", Currency: "JPY",
+		ContextTokens: 2048, InputTokens: 1024, OutputTokens: 128, TimeoutSeconds: 5, MaxSeconds: 30, MaxCalls: 3, MaxAttempts: 1}
+	controls := f.grant["controls"].(map[string]any)
+	controls["gatewayId"], controls["modelVersion"], controls["harnessVersion"] = profile.GatewayID, profile.ModelVersion, profile.HarnessVersion
+	controls["dataClass"], controls["contextTokens"] = profile.DataClass, profile.ContextTokens
 	wp := RFCModelContext{AdmissionSHA256: strings.Repeat("d", 64), IndexSHA256: strings.Repeat("e", 64), Endpoint: srv.URL + "/v1/responses",
-		Deployment: "backend/pinned", LimitMicros: 3840, Originals: []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: hex.EncodeToString(sum[:]), Body: origin}}}
+		Deployment: "backend/pinned", LimitMicros: 3840, Profile: &profile,
+		Originals: []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: hex.EncodeToString(sum[:]), Body: origin}}}
 	f.grant["rfc"] = map[string]any{"projectId": base.ProjectID, "generation": base.Generation,
 		"admissionSHA256": wp.AdmissionSHA256, "indexSHA256": wp.IndexSHA256}
 	writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
@@ -68,6 +77,40 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 	}
 	input := base
 	input.WP02 = &wp
+	for _, tc := range []struct {
+		field string
+		value any
+		bag   map[string]any
+	}{
+		{"gatewayId", "other-gateway", controls},
+		{"modelVersion", "fixture-v2", controls},
+		{"harnessVersion", "other-harness", controls},
+		{"dataClass", "private", controls},
+		{"contextTokens", 4096, controls},
+		{"contextTokens", 512, controls},
+		{"inputTokenCap", 1025, f.grant},
+		{"outputTokenCap", 129, f.grant},
+		{"timeoutSeconds", 6, f.grant},
+		{"maxSeconds", 31, f.grant},
+		{"maxCalls", 4, f.grant},
+		{"model", "route/alternate", f.grant},
+		{"currency", "USD", f.grant["pricing"].(map[string]any)},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			previous := tc.bag[tc.field]
+			t.Cleanup(func() { tc.bag[tc.field] = previous })
+			tc.bag[tc.field] = tc.value
+			writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
+			outcome, err := modelGatewayRFC(ctx, f.dir, execution, &input, func() error {
+				t.Fatal("out-of-profile execution reached the send authorization")
+				return nil
+			}, f.roots)
+			if err == nil || outcome.Reserved || calls.Load() != 0 {
+				t.Fatalf("%s exceeds or differs from the preset: %+v %v", tc.field, outcome, err)
+			}
+		})
+	}
+	writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
 	observed, err := modelGatewayRFC(ctx, f.dir, execution, &input, func() error { return nil }, f.roots)
 	if !errors.Is(err, errAwaitingBilling) || !observed.Determinate || observed.Draft == nil || calls.Load() != 1 {
 		t.Fatalf("expected one observed draft and unknown billing: %+v %v", observed, err)

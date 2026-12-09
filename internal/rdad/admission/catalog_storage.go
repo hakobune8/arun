@@ -270,8 +270,8 @@ func (c *Catalog) load() error {
 		c.originals[k] = record
 	}
 	for _, v := range st.Presets {
-		k := presetKey(v.Identity, v.Preset)
-		if !validCatalogIdentity(v.Identity) || k.ID == "" || k.Version == "" || v.Route == "" || v.Deployment == "" || v.LimitMicros <= 0 {
+		k := presetKey(v.Identity, v.ID, v.Version)
+		if !validCatalogIdentity(v.Identity) || !v.valid() {
 			return ErrInvalid
 		}
 		if _, ok := c.presets[k]; ok {
@@ -314,7 +314,8 @@ func (c *Catalog) validSavedChoice(s *Selection) bool {
 	if _, _, err := Freeze(&candidate); err != nil {
 		return false
 	}
-	if c.presets[presetKey(s.Identity, s.Preset)] != s.Preset {
+	preset := c.presets[presetKey(s.Identity, s.Preset.ID, s.Preset.Version)]
+	if !preset.Equal(&s.Preset) {
 		return false
 	}
 	for _, o := range s.Originals {

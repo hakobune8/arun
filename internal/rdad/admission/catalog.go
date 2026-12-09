@@ -88,7 +88,9 @@ func (c *Catalog) record(actor, action string, id Identity, resourceID, version 
 func originalKey(id Identity, o Original) catalogKey {
 	return catalogKey{id, "original", o.ID, o.Version}
 }
-func presetKey(id Identity, p Preset) catalogKey { return catalogKey{id, "preset", p.ID, p.Version} }
+func presetKey(id Identity, name, version string) catalogKey {
+	return catalogKey{id, "preset", name, version}
+}
 
 func (c *Catalog) RegisterOriginal(actor string, id Identity, o Original, body []byte, expiry time.Time, destinations map[Permission]string) error {
 	c.mu.Lock()
@@ -141,17 +143,17 @@ func (c *Catalog) ApproveOriginal(actor string, id Identity, o Original) error {
 	return c.record(actor, "approve-original", id, o.ID, o.Version)
 }
 
-func (c *Catalog) IssuePreset(actor string, id Identity, p Preset) error {
+func (c *Catalog) IssuePreset(actor string, id Identity, p *Preset) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.allowed(actor, id, CatalogOperator) {
 		return ErrDenied
 	}
-	k := presetKey(id, p)
-	if _, exists := c.presets[k]; exists || p.ID == "" || p.Version == "" || p.Route == "" || p.Deployment == "" || p.LimitMicros < 1 {
+	k := presetKey(id, p.ID, p.Version)
+	if _, exists := c.presets[k]; exists || !p.valid() {
 		return ErrInvalid
 	}
-	c.presets[k] = p
+	c.presets[k] = p.snapshot()
 	return c.record(actor, "issue-preset", id, p.ID, p.Version)
 }
 
@@ -163,18 +165,18 @@ func (c *Catalog) RevokeOriginal(actor string, id Identity, o Original) error {
 	return c.revoke(actor, k, ok && d.ref == o)
 }
 
-func (c *Catalog) RevokePreset(actor string, id Identity, p Preset) error {
+func (c *Catalog) RevokePreset(actor string, id Identity, p *Preset) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	k := presetKey(id, p)
+	k := presetKey(id, p.ID, p.Version)
 	found, ok := c.presets[k]
-	return c.revoke(actor, k, ok && found == p)
+	return c.revoke(actor, k, ok && found.Equal(p))
 }
 
 func (c *Catalog) RevokePresetVersion(actor string, id Identity, ref VersionRef) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	k := presetKey(id, Preset{ID: ref.ID, Version: ref.Version})
+	k := presetKey(id, ref.ID, ref.Version)
 	_, exists := c.presets[k]
 	return c.revoke(actor, k, exists)
 }
@@ -195,14 +197,14 @@ func (c *Catalog) original(id Identity, ref Original) (catalogOriginal, bool) {
 	d, ok := c.originals[k]
 	return d, ok && d.ref == ref && d.approved && !c.revoked[k] && c.now().Before(d.expires)
 }
-func (c *Catalog) preset(id Identity, p Preset) bool {
-	k := presetKey(id, p)
+func (c *Catalog) preset(id Identity, p *Preset) bool {
+	k := presetKey(id, p.ID, p.Version)
 	found, ok := c.presets[k]
-	return ok && found == p && !c.revoked[k]
+	return ok && found.Equal(p) && !c.revoked[k]
 }
 
 func (c *Catalog) eligible(s *Selection) bool {
-	if !c.preset(s.Identity, s.Preset) {
+	if !c.preset(s.Identity, &s.Preset) {
 		return false
 	}
 	for _, ref := range s.Originals {
@@ -230,7 +232,7 @@ func (c *Catalog) RequestVersions(actor string, id Identity, bundle, preset Vers
 	if !c.allowed(actor, id, CatalogOwner) {
 		return ErrDenied
 	}
-	p, ok := c.presets[presetKey(id, Preset{ID: preset.ID, Version: preset.Version})]
+	p, ok := c.presets[presetKey(id, preset.ID, preset.Version)]
 	if !ok || len(originals) == 0 || len(originals) > 128 {
 		return ErrInvalid
 	}
@@ -306,21 +308,23 @@ func (c *Catalog) Candidate(actor string, id Identity) (Selection, error) {
 		return Selection{}, ErrDenied
 	}
 	s.Originals = append([]Original(nil), s.Originals...)
+	s.Preset = s.Preset.snapshot()
 	return s, nil
 }
 
 // DefaultPreset projects the approved choice without admitting documents or
 // granting a model execution. A later approved choice is used for future work.
-func (c *Catalog) DefaultPreset(actor string, id Identity) (VersionRef, error) {
+func (c *Catalog) DefaultPreset(actor string, id Identity) (Preset, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s, ok := c.choices[id]
-	if !ok || !c.allowed(actor, id, CatalogViewDefaultPreset) || !c.preset(id, s.Preset) {
-		return VersionRef{}, ErrDenied
+	if !ok || !c.allowed(actor, id, CatalogViewDefaultPreset) || !c.preset(id, &s.Preset) {
+		return Preset{}, ErrDenied
 	}
-	return VersionRef{ID: s.Preset.ID, Version: s.Preset.Version}, nil
+	return s.Preset.snapshot(), nil
 }
 
+//nolint:gocritic // Check implements the shared value-typed authorization callback.
 func (c *Catalog) Check(ctx context.Context, id Identity, ref Original, p Preset, perm Permission) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -328,7 +332,7 @@ func (c *Catalog) Check(ctx context.Context, id Identity, ref Original, p Preset
 		return ErrDenied
 	}
 	if perm == ReadOriginal || perm == SearchOriginal || perm == SendOriginal {
-		if !c.preset(id, p) {
+		if !c.preset(id, &p) {
 			return ErrDenied
 		}
 	}

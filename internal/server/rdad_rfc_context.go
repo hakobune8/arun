@@ -27,6 +27,7 @@ import (
 type rfcContextGrant struct {
 	Generation int64  `json:"generation"`
 	Operator   string `json:"operator"`
+	DataClass  string `json:"dataClass"`
 	Search     bool   `json:"search"`
 	Query      bool   `json:"query"`
 }
@@ -50,6 +51,7 @@ type rfcContextConfig struct {
 	QdrantKeyFile            string                `json:"qdrantKeyFile"`
 	QdrantCAFile             string                `json:"qdrantCAFile,omitempty"`
 	ResponsesEndpoint        string                `json:"responsesEndpoint"`
+	GatewayID                string                `json:"gatewayId"`
 	LiteLLMCAFile            string                `json:"liteLLMCAFile,omitempty"`
 	EmbeddingKeyFile         string                `json:"embeddingKeyFile"`
 	EmbeddingResponseModel   string                `json:"embeddingResponseModel"`
@@ -69,7 +71,7 @@ func (cat *projectCatalog) validateRFCContext() error {
 	c := cat.RFCContext
 	if c != nil {
 		origin := rfcHTTPSOrigin(c.ResponsesEndpoint, "/v1/responses")
-		if c.Version != 1 || origin == "" || rfcHTTPSOrigin(c.Index.EmbedRoute, "/v1/embeddings") != origin ||
+		if c.Version != 1 || !remoteOperationID.MatchString(c.GatewayID) || origin == "" || rfcHTTPSOrigin(c.Index.EmbedRoute, "/v1/embeddings") != origin ||
 			rfcHTTPSOrigin(c.QdrantOrigin, "") == "" || rfcHTTPSOrigin("https://"+c.Originals.Endpoint, "") == "" ||
 			c.Originals.Region == "" || c.Originals.RetentionDays < 1 || c.Originals.RetentionDays > 36500 ||
 			s3utils.CheckValidBucketNameStrict(c.Originals.Bucket) != nil {
@@ -82,7 +84,7 @@ func (cat *projectCatalog) validateRFCContext() error {
 			continue
 		}
 		grant := repo.RFCPreparation.Context
-		if c == nil || grant.Generation < 1 || (grant.Query && !grant.Search) || grant.Operator == "" ||
+		if c == nil || grant.Generation < 1 || !remoteOperationID.MatchString(grant.DataClass) || (grant.Query && !grant.Search) || grant.Operator == "" ||
 			strings.TrimSpace(grant.Operator) != grant.Operator || repo.RFCPreparation.ModelBudgetDirectory == "" {
 			return errors.New("invalid repository RFC context grant")
 		}
@@ -91,10 +93,11 @@ func (cat *projectCatalog) validateRFCContext() error {
 }
 
 type rfcContextRuntime struct {
-	admission *localRFCAdmission
-	catalog   *admission.Catalog
-	embedding *admission.EmbedGate
-	modelCA   *x509.CertPool
+	admission     *localRFCAdmission
+	catalog       *admission.Catalog
+	embedding     *admission.EmbedGate
+	modelCA       *x509.CertPool
+	presetAllowed func(admission.Identity, admission.Preset) bool
 }
 
 func (r *rfcContextRuntime) close() error {
@@ -108,6 +111,9 @@ func (r *rfcContextRuntime) attach(s *Server) {
 	s.rfcRunner = func(ctx context.Context, request rfcRequest, authorize func() error) (rfcResult, error) {
 		if request.Admission == nil {
 			return runModelRFC(ctx, request, authorize)
+		}
+		if !r.presetAllowed(request.Admission.Identity, request.Admission.Preset) {
+			return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
 		}
 		return runBoundModelRFC(ctx, &request, authorize, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
 			return rdad.ModelGatewayRFCWithTLSRoots(ctx, directory, execution, input, authorize, r.modelCA)
@@ -256,6 +262,10 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		_ = cat.Close()
 		return nil, err
 	}
+	presetAllowed := func(id admission.Identity, p admission.Preset) bool {
+		return p.Profile.Valid() && p.Route == c.ResponsesEndpoint && p.Profile.GatewayID == c.GatewayID &&
+			p.Profile.HarnessVersion == rdad.RFCResponsesHarnessVersion && p.Profile.DataClass == scopes[id].grant.DataClass
+	}
 	check := func(ctx context.Context, id admission.Identity, doc admission.Original, preset admission.Preset, perm admission.Permission) error {
 		_, query, ok := current(id, false)
 		if ctx.Err() != nil || !ok {
@@ -273,7 +283,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 				return admission.ErrDenied
 			}
 		default:
-			if preset.Route != c.ResponsesEndpoint {
+			if !presetAllowed(id, preset) {
 				return admission.ErrDenied
 			}
 		}
@@ -284,7 +294,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		requireSearch: func(id admission.Identity) bool { return scopes[id].grant.Search },
 		selectForActor: func(id admission.Identity, actor string) (admission.Selection, error) {
 			selection, err := cat.Candidate(actor, id)
-			if err != nil || selection.Preset.Route != c.ResponsesEndpoint {
+			if err != nil || !presetAllowed(id, selection.Preset) {
 				return admission.Selection{}, admission.ErrDenied
 			}
 			return selection, nil
@@ -295,7 +305,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		buildBeforeSearch: true,
 		search:            &admission.SearchFlow{Check: check, Read: cat.Read, EmbedScoped: embedding.Execute, Index: index},
 	}
-	return &rfcContextRuntime{admission: l, catalog: cat, embedding: embedding, modelCA: modelCA}, nil
+	return &rfcContextRuntime{admission: l, catalog: cat, embedding: embedding, modelCA: modelCA, presetAllowed: presetAllowed}, nil
 }
 
 func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope, forPresetView bool) (owner string, query, ok bool) {
@@ -317,7 +327,8 @@ func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, s
 		return "", false, false
 	}
 	grant := repo.RFCPreparation.Context
-	if grant.Generation != id.Generation || grant.Search != scope.grant.Search || !strings.EqualFold(grant.Operator, scope.grant.Operator) {
+	if grant.Generation != id.Generation || grant.Search != scope.grant.Search || grant.DataClass != scope.grant.DataClass ||
+		!strings.EqualFold(grant.Operator, scope.grant.Operator) {
 		return "", false, false
 	}
 	if !current.canRegister(grant.Operator) || !slices.ContainsFunc(repo.Actors, func(actor string) bool { return strings.EqualFold(actor, grant.Operator) }) {

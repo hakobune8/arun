@@ -12,12 +12,13 @@ import (
 )
 
 type rfcPresetInput struct {
-	SchemaVersion int    `json:"schemaVersion"`
-	Generation    int64  `json:"generation"`
-	ID            string `json:"id"`
-	Version       string `json:"version"`
-	Deployment    string `json:"deployment,omitempty"`
-	LimitMicros   int64  `json:"limitMicros,omitempty"`
+	SchemaVersion int                     `json:"schemaVersion"`
+	Generation    int64                   `json:"generation"`
+	ID            string                  `json:"id"`
+	Version       string                  `json:"version"`
+	Deployment    string                  `json:"deployment,omitempty"`
+	LimitMicros   int64                   `json:"limitMicros,omitempty"`
+	Profile       *admission.ModelProfile `json:"profile,omitempty"`
 }
 
 func (in *rfcPresetInput) valid(action string) bool {
@@ -26,9 +27,9 @@ func (in *rfcPresetInput) valid(action string) bool {
 	}
 	switch action {
 	case "issue":
-		return in.Deployment != "" && in.LimitMicros > 0
+		return in.Deployment != "" && in.LimitMicros > 0 && in.Profile.Valid()
 	case "revoke":
-		return in.Deployment == "" && in.LimitMicros == 0
+		return in.Deployment == "" && in.LimitMicros == 0 && in.Profile == nil
 	default:
 		return false
 	}
@@ -52,9 +53,13 @@ func (s *Server) handleRFCPreset(w http.ResponseWriter, r *http.Request, user *a
 		return
 	}
 	if action == "issue" {
-		err = s.rfcContext.catalog.IssuePreset(user.Login, id, admission.Preset{
-			ID: in.ID, Version: in.Version, Deployment: in.Deployment, LimitMicros: in.LimitMicros, Route: s.projects.RFCContext.ResponsesEndpoint,
-		})
+		preset := admission.Preset{ID: in.ID, Version: in.Version, Deployment: in.Deployment, LimitMicros: in.LimitMicros,
+			Route: s.projects.RFCContext.ResponsesEndpoint, Profile: in.Profile}
+		if !s.rfcContext.presetAllowed(id, preset) {
+			remoteFailure(w, rdad.ErrForbidden)
+			return
+		}
+		err = s.rfcContext.catalog.IssuePreset(user.Login, id, &preset)
 	} else {
 		err = s.rfcContext.catalog.RevokePresetVersion(user.Login, id, admission.VersionRef{ID: in.ID, Version: in.Version})
 	}

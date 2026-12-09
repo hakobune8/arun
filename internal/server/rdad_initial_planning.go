@@ -348,8 +348,8 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 	if s.rfcContext != nil && p.RFC.Admission != nil &&
 		initialSameIdentity(grant.Owner, user.GitHubID, user.Login) && now.Before(user.ExpiresAt) {
 		id := admission.Identity{Project: p.ID, Generation: p.Generation}
-		if preset, err := s.rfcContext.catalog.DefaultPreset(user.Login, id); err == nil {
-			view.DefaultModelPreset = &preset
+		if preset, err := s.rfcContext.catalog.DefaultPreset(user.Login, id); err == nil && s.rfcContext.presetAllowed(id, preset) {
+			view.DefaultModelPreset = &admission.VersionRef{ID: preset.ID, Version: preset.Version}
 		}
 	}
 	if planning == nil || planning.Subject != subject {

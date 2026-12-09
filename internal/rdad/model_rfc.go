@@ -18,10 +18,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
 const MaxRFCDraftBytes = 16 << 10
+const RFCResponsesHarnessVersion = "arun-rfc-responses-v1"
 
 var rfcExecutionID = regexp.MustCompile(`^rfc-[0-9a-f]{64}-[1-9]\d{0,17}$`)
 var rfcProjectID = regexp.MustCompile(`^github-[1-9]\d{0,18}$`)
@@ -90,6 +92,7 @@ type RFCModelContext struct {
 	AdmissionSHA256, IndexSHA256, Endpoint, Deployment string
 	SelectionSHA256                                    string
 	LimitMicros                                        int64
+	Profile                                            *admission.ModelProfile
 	Originals                                          []RFCModelOriginal
 }
 
@@ -139,12 +142,25 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 		g.Pricing.MaxCostMicros == nil || *g.Pricing.MaxCostMicros > wp.LimitMicros {
 		return errors.New("RFC model grant does not match the pinned WP-02 admission, route, deployment or limit")
 	}
+	if wp != nil && wp.Profile != nil && !g.matchesPresetProfile(wp.Profile) {
+		return errors.New("RFC model grant exceeds or differs from the issued WP-02 model profile")
+	}
 	if limits := j.input.Limits; limits != nil &&
 		(wp == nil || g.Model != limits.Model || g.Pricing.Currency != limits.Currency ||
 			g.MaxCalls > limits.Calls || g.Expires.After(limits.Expires)) {
 		return errors.New("RFC model grant exceeds the isolated profile or permits a different model or currency")
 	}
 	return nil
+}
+
+func (g *gatewayGrant) matchesPresetProfile(p *admission.ModelProfile) bool {
+	c := &g.Controls
+	return p.Valid() && p.HarnessVersion == RFCResponsesHarnessVersion &&
+		p.GatewayID == c.GatewayID && p.Model == g.Model && p.ModelVersion == c.ModelVersion &&
+		p.HarnessVersion == c.HarnessVersion && p.DataClass == c.DataClass && p.Currency == g.Pricing.Currency &&
+		c.ContextTokens >= g.InputTokenCap+g.OutputTokenCap && c.ContextTokens <= p.ContextTokens &&
+		g.InputTokenCap <= p.InputTokens && g.OutputTokenCap <= p.OutputTokens && c.MaxAttempts <= p.MaxAttempts &&
+		g.TimeoutSeconds <= p.TimeoutSeconds && g.MaxSeconds <= p.MaxSeconds && g.MaxCalls <= p.MaxCalls
 }
 
 func (j *rfcModelJob) checkClaims(ledger *probeLedger) error {

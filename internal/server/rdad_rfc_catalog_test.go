@@ -78,8 +78,8 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			sA := admission.Selection{Identity: a, BundleID: "fixture", BundleVersion: "1", Originals: []admission.Original{d1}, Preset: p1}
 			sB := admission.Selection{Identity: b, BundleID: "fixture", BundleVersion: "1", Originals: []admission.Original{d1}, Preset: p2}
 			deny(cat.RegisterOriginal("owner-a", a, d1, raw, now.Add(time.Hour), routes))
-			deny(cat.IssuePreset("owner-b", b, p2))
-			deny(cat.IssuePreset("operator", oldGeneration, p2))
+			deny(cat.IssuePreset("owner-b", b, &p2))
+			deny(cat.IssuePreset("operator", oldGeneration, &p2))
 			for _, setup := range []struct {
 				s     admission.Selection
 				actor string
@@ -87,7 +87,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			}{{sA, "owner-a", 2 * time.Hour}, {sB, "owner-b", time.Hour}} {
 				id := setup.s.Identity
 				must(cat.RegisterOriginal("operator", id, d1, raw, now.Add(setup.ttl), routes))
-				must(cat.IssuePreset("operator", id, setup.s.Preset))
+				must(cat.IssuePreset("operator", id, &setup.s.Preset))
 				deny(cat.Request(setup.actor, &setup.s)) // registered does not mean approved
 				deny(cat.ApproveOriginal(setup.actor, id, d1))
 				must(cat.ApproveOriginal("operator", id, d1))
@@ -102,7 +102,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			deny(err)
 			altered := p2
 			altered.LimitMicros++
-			invalid(cat.IssuePreset("operator", b, altered))
+			invalid(cat.IssuePreset("operator", b, &altered))
 
 			var reads, sends int
 			adapter := &localRFCAdmission{
@@ -144,7 +144,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			must(cat.ApproveOriginal("operator", b, d2))
 			next := p2
 			next.Version, next.Deployment, next.LimitMicros = "2", "standard-v2", 200
-			must(cat.IssuePreset("operator", b, next))
+			must(cat.IssuePreset("operator", b, &next))
 			change := admission.Selection{Identity: b, BundleID: "fixture", BundleVersion: "2", Originals: []admission.Original{d2}, Preset: next}
 			must(cat.Request("owner-b", &change))
 			candidate, err := cat.Candidate("owner-b", b)
@@ -173,8 +173,8 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 				deny(cat.RevokeOriginal("owner-b", b, d1))
 				must(cat.RevokeOriginal("operator", b, d1))
 			case "revoke-preset":
-				deny(cat.RevokePreset("owner-b", b, p2))
-				must(cat.RevokePreset("operator", b, p2))
+				deny(cat.RevokePreset("owner-b", b, &p2))
+				must(cat.RevokePreset("operator", b, &p2))
 			}
 			must(cat.Close())
 			cat, err = admission.OpenCatalog(directory, authority, nowFunc)
