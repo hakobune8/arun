@@ -1,4 +1,6 @@
-# ARUN 2.1 V-02 candidate: local connection-contract evidence
+# ARUN 2.1 V-02: 先行候補の接続契約
+
+通常起動の実装と受入候補での確認手順は [WP-02 検証記録](arun-2.1-wp02-local-verification.md#通常起動での索引再構築) を参照。このページは試験用プロファイルを用いた先行候補の記録。
 
 Decision record: [#474](https://github.com/hakobune8/arun/issues/474).
 Baseline fixture result: [#477](https://github.com/hakobune8/arun/issues/477#issuecomment-7406834740).

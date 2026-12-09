@@ -55,6 +55,9 @@ func TestV02EmbeddingPurposeBudgetAndRestart(t *testing.T) {
 	if _, err = g.Execute(ctx, &r, func() error { return ErrDenied }); !errors.Is(err, ErrDenied) || calls.Load() != 0 {
 		t.Fatalf("denied embedding sent: %v", err)
 	}
+	if _, err = g.ReplayOriginal(ctx, &r, allow); !errors.Is(err, ErrDenied) || calls.Load() != 0 {
+		t.Fatalf("rebuilding without a cached vector dispatched: %v", err)
+	}
 	if _, err = g.Execute(ctx, &r, allow); err != nil || calls.Load() != 1 {
 		t.Fatalf("first index reservation: %v", err)
 	}
@@ -79,6 +82,9 @@ func TestV02EmbeddingPurposeBudgetAndRestart(t *testing.T) {
 	g, err = OpenEmbedGate(dir, &policy, transport, clock)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if vector, err := g.ReplayOriginal(ctx, &r, allow); err != nil || !vecOK(vector, 2) || vector[0] != 1 || calls.Load() != 2 {
+		t.Fatalf("rebuilding with a cached vector did not reuse its reservation: %v, %v", vector, err)
 	}
 	query.Input = []byte("changed")
 	query.Index.Revision = "changed"

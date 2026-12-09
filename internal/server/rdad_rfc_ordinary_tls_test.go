@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -220,32 +221,41 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 
 	stop()
 	fixture.mu.Lock()
+	indexed := maps.Clone(fixture.points)
 	clear(fixture.points)
 	fixture.mu.Unlock()
 	server = newController()
 	origin, _ = startWP02TLSController(t, ctx, server)
+	rebuild := func(p project, actor, execution string, want int) {
+		t.Helper()
+		call("POST", "/"+remoteID(p.repo)+"/rfc/index/rebuild", actor,
+			map[string]any{"schemaVersion": 1, "generation": 1, "executionId": execution}, want)
+	}
+	first, second := projects[0], projects[1]
+	rebuild(first, first.owner, proofs[first.repo].ExecutionID, http.StatusForbidden)
+	rebuild(first, "operator", proofs[second.repo].ExecutionID, http.StatusConflict)
 	for _, p := range projects {
-		record, err := server.readRemoteRecord(p.repo)
-		if err != nil {
-			t.Fatal(err)
-		}
-		k := record.Generations[0].RFC
-		id := admission.Identity{Project: remoteID(p.repo), Generation: 1}
-		if err := server.rfcContext.admission.search.Build(ctx, k.Admission, k.AdmissionDigest, id, k.SearchConfig); err != nil {
-			t.Fatalf("rebuild of %s from its admitted originals: %v", id.Project, err)
-		}
+		rebuild(p, "operator", proofs[p.repo].ExecutionID, http.StatusNoContent)
 		if restored := read(p); restored == nil || restored.State != "adopted" || !reflect.DeepEqual(restored.Provenance, proofs[p.repo]) {
-			t.Fatalf("%s lost its adopted RFC or search proof on rebuild and restart", id.Project)
+			t.Fatalf("%s lost its adopted RFC or search proof on rebuild and restart", remoteID(p.repo))
 		}
 	}
+	rebuild(second, "operator", proofs[second.repo].ExecutionID, http.StatusNoContent)
+	call("POST", "/"+remoteID(second.repo)+"/rfc/originals/revoke", "operator",
+		rfcOriginalInput{SchemaVersion: 1, Generation: 1, ID: "document", Version: "1"}, http.StatusOK)
+	fixture.mu.Lock()
+	reads := fixture.reads
+	fixture.mu.Unlock()
+	rebuild(second, "operator", proofs[second.repo].ExecutionID, http.StatusForbidden)
 	fixture.mu.Lock()
 	defer fixture.mu.Unlock()
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	if gh.posts != 1 || gh.reads != 1 || gh.searches != 1 || fixture.passages != 2 || fixture.queries != 2 ||
-		fixture.searches != 2 || len(fixture.points) != 2 || !reflect.DeepEqual(fixture.generations, map[string]int{"fixture/create": 1, "fixture/read": 1}) {
-		t.Fatalf("unexpected external operations: GitHub %d/%d/%d, embeddings %d/%d, search %d, points %d, generation %v",
-			gh.posts, gh.reads, gh.searches, fixture.passages, fixture.queries, fixture.searches, len(fixture.points), fixture.generations)
+		fixture.reads != reads || fixture.searches != 2 || fixture.upserts != 5 || !reflect.DeepEqual(fixture.points, indexed) ||
+		!reflect.DeepEqual(fixture.generations, map[string]int{"fixture/create": 1, "fixture/read": 1}) {
+		t.Fatalf("unexpected external operations: GitHub %d/%d/%d, embeddings %d/%d, reads after revocation %d, search %d, upserts %d, points %d, generation %v",
+			gh.posts, gh.reads, gh.searches, fixture.passages, fixture.queries, fixture.reads-reads, fixture.searches, fixture.upserts, len(fixture.points), fixture.generations)
 	}
 }
 
@@ -324,6 +334,7 @@ type wp02TLSFixture struct {
 	points                      map[string]map[string]any
 	generations                 map[string]int
 	passages, queries, searches int
+	reads, upserts              int
 	pauseOn                     string
 	paused, release             chan struct{}
 	pauseOnce                   sync.Once
@@ -403,6 +414,9 @@ func (f *wp02TLSFixture) original(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodHead:
 		w.Header().Set("Content-Length", strconv.Itoa(len(object.body)))
 	case r.Method == http.MethodGet:
+		f.mu.Lock()
+		f.reads++
+		f.mu.Unlock()
 		if pause {
 			f.pauseOnce.Do(func() { close(f.paused) })
 			select {
@@ -439,6 +453,7 @@ func (f *wp02TLSFixture) index(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.points[body.Points[0].ID] = body.Points[0].Payload
+		f.upserts++
 		_, _ = io.WriteString(w, `{"status":"ok","result":{"status":"completed"}}`)
 		return
 	}

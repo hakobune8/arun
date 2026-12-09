@@ -131,7 +131,7 @@ func (g *EmbedGate) Execute(ctx context.Context, r *EmbedRequest, authorize func
 	if authorize == nil || ctx.Err() != nil {
 		return nil, ErrDenied
 	}
-	claim, existing, err := g.reserve(ctx, r, authorize)
+	claim, existing, err := g.reserve(ctx, r, authorize, true)
 	if err != nil {
 		return nil, err
 	}
@@ -141,14 +141,7 @@ func (g *EmbedGate) Execute(ctx context.Context, r *EmbedRequest, authorize func
 		return nil, ErrDenied
 	}
 	if existing {
-		vector, err := g.indexVector(&claim, r.Index.Dimensions)
-		if err != nil {
-			return nil, err
-		}
-		if ctx.Err() != nil || !g.now().Before(g.policy.Expires) || authorize() != nil {
-			return nil, ErrDenied
-		}
-		return vector, nil
+		return g.replayIndexVector(ctx, &claim, r.Index.Dimensions, authorize)
 	}
 	o, err := g.send(ctx, *r, claim.ID)
 	if err != nil {
@@ -176,6 +169,30 @@ func (g *EmbedGate) Execute(ctx context.Context, r *EmbedRequest, authorize func
 	return o.Vector, nil
 }
 
+// ReplayOriginal restores a previously indexed vector without claiming slots
+// or invoking the embedding provider.
+func (g *EmbedGate) ReplayOriginal(ctx context.Context, r *EmbedRequest, authorize func() error) ([]float64, error) {
+	if r.Purpose != EmbedOriginal || authorize == nil || ctx.Err() != nil {
+		return nil, ErrDenied
+	}
+	claim, _, err := g.reserve(ctx, r, authorize, false)
+	if err != nil {
+		return nil, err
+	}
+	return g.replayIndexVector(ctx, &claim, r.Index.Dimensions, authorize)
+}
+
+func (g *EmbedGate) replayIndexVector(ctx context.Context, claim *embedReservation, dimensions int, authorize func() error) ([]float64, error) {
+	vector, err := g.indexVector(claim, dimensions)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil || !g.now().Before(g.policy.Expires) || authorize() != nil {
+		return nil, ErrDenied
+	}
+	return vector, nil
+}
+
 func (g *EmbedGate) indexVector(claim *embedReservation, dimensions int) ([]float64, error) {
 	dir := filepath.Join(g.dir, claim.ID)
 	raw, err := privateEmbedRecord(filepath.Join(dir, "reservation.json"), 8192)
@@ -196,7 +213,7 @@ func (g *EmbedGate) indexVector(claim *embedReservation, dimensions int) ([]floa
 	return observation.Vector, nil
 }
 
-func (g *EmbedGate) reserve(ctx context.Context, r *EmbedRequest, authorize func() error) (embedReservation, bool, error) {
+func (g *EmbedGate) reserve(ctx context.Context, r *EmbedRequest, authorize func() error, allowNew bool) (embedReservation, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var rec embedReservation
@@ -248,6 +265,9 @@ func (g *EmbedGate) reserve(ctx context.Context, r *EmbedRequest, authorize func
 		return rec, false, ErrDenied
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return rec, false, err
+	}
+	if !allowNew {
+		return rec, false, ErrDenied
 	}
 	entries, err := os.ReadDir(g.dir)
 	if err != nil {

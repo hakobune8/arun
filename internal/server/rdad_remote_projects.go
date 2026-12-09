@@ -246,6 +246,10 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 		s.handleRemoteRFCRestart(w, r, user, id)
 		return
 	}
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/rfc/index/rebuild"); ok {
+		s.handleRFCIndexRebuild(w, r, user, id)
+		return
+	}
 	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/originals/"); ok {
 		s.handleRFCOriginal(w, r, user, id, action)
 		return
