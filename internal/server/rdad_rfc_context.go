@@ -227,20 +227,20 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 	if len(scopes) == 0 {
 		return nil, errors.New("RFC context requires an explicitly scoped repository generation")
 	}
-	current := func(id admission.Identity) (owner string, query, ok bool) {
+	current := func(id admission.Identity, forPresetView bool) (owner string, query, ok bool) {
 		scope, ok := scopes[id]
 		if !ok {
 			return "", false, false
 		}
-		return s.currentRFCContext(c, id, &scope)
+		return s.currentRFCContext(c, id, &scope, forPresetView)
 	}
 	cat, err := admission.OpenVersionedCatalog(catalogPath, func(actor string, id admission.Identity, role admission.CatalogRole) bool {
-		owner, _, ok := current(id)
+		owner, _, ok := current(id, role == admission.CatalogViewDefaultPreset)
 		if !ok {
 			return false
 		}
 		switch role {
-		case admission.CatalogOwner:
+		case admission.CatalogOwner, admission.CatalogViewDefaultPreset:
 			return strings.EqualFold(actor, owner)
 		case admission.CatalogOperator:
 			return strings.EqualFold(actor, scopes[id].grant.Operator)
@@ -257,7 +257,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		return nil, err
 	}
 	check := func(ctx context.Context, id admission.Identity, doc admission.Original, preset admission.Preset, perm admission.Permission) error {
-		_, query, ok := current(id)
+		_, query, ok := current(id, false)
 		if ctx.Err() != nil || !ok {
 			return admission.ErrDenied
 		}
@@ -298,7 +298,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 	return &rfcContextRuntime{admission: l, catalog: cat, embedding: embedding, modelCA: modelCA}, nil
 }
 
-func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope) (owner string, query, ok bool) {
+func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope, forPresetView bool) (owner string, query, ok bool) {
 	project, err := s.readRemoteRecord(scope.repository)
 	if err != nil {
 		return "", false, false
@@ -313,7 +313,7 @@ func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, s
 	}
 	repo, err := current.remoteGrant(p.LinkedBy, scope.repository)
 	if err != nil || repo.InstallationID != scope.installation || repo.RFCPreparation == nil ||
-		repo.RFCPreparation.Context == nil || !time.Now().Before(repo.RFCPreparation.Expires) {
+		repo.RFCPreparation.Context == nil || (!forPresetView && !time.Now().Before(repo.RFCPreparation.Expires)) {
 		return "", false, false
 	}
 	grant := repo.RFCPreparation.Context

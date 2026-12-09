@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
 )
@@ -200,11 +202,26 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	if modelCalls != 3 || f.rfc(10).State != "ready" || f.rfc(20).State != "ready" || f.rfc(30).State != "ready" {
 		t.Fatalf("expected two scoped drafts and a legacy draft, got %d sends", modelCalls)
 	}
-	for _, item := range []struct {
+	live, err := f.s.currentRemoteCatalog()
+	must(err)
+	owners := []struct {
 		repo  int64
 		owner string
-	}{{10, "owner-a"}, {20, "owner-b"}} {
-		f.call("POST", "/"+remoteID(item.repo)+"/rfc/decide", item.owner, map[string]any{
+		id    int64
+		phase string
+	}{{10, "owner-a", 101, "create-phase"}, {20, "owner-b", 102, "read-phase"}}
+	for i, item := range owners {
+		drafts, err := rdadRealPath(rdadtest.PrivateTempDir(t))
+		must(err)
+		live.Projects = append(live.Projects, projectSpec{projectName: projectName{ID: item.phase, Name: item.phase},
+			Config: filepath.Join(rdadtest.PrivateTempDir(t), "phase.json"), PlanningOnly: true})
+		live.RemoteRepositories[i].Planning = &initialPlanningGrant{Generation: 2, Phase: item.phase,
+			Owner:  github.ProjectNotificationRecipient{Login: item.owner, UserID: item.id},
+			Drafts: drafts, Expires: expires}
+	}
+	saveRecoveryJSON(t, live.path, live)
+	for _, item := range owners {
+		f.callAs("POST", "/"+remoteID(item.repo)+"/rfc/decide", item.owner, item.id, map[string]any{
 			"generation": 2, "version": f.rfc(item.repo).Version, "action": "adopt",
 		}, http.StatusOK)
 		if decision := f.rfc(item.repo).Decision; decision == nil || decision.Actor != item.owner {
@@ -212,9 +229,42 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 		}
 	}
 
+	planning := func(repo int64, actor string, actorID int64) *initialPlanningView {
+		t.Helper()
+		raw := f.callAs("GET", "", actor, actorID, nil, http.StatusOK)
+		var list struct{ Projects []remoteProjectView }
+		must(json.Unmarshal([]byte(raw), &list))
+		for i := range list.Projects {
+			if list.Projects[i].RepositoryID == repo && list.Projects[i].State == "active" {
+				return list.Projects[i].Planning
+			}
+		}
+		return nil
+	}
+	wantA, wantB := admission.VersionRef{ID: "preset-github-10", Version: "2"}, admission.VersionRef{ID: "preset-github-20", Version: "1"}
+	verifyDefault := func(view *initialPlanningView, want admission.VersionRef) {
+		t.Helper()
+		if view == nil || view.DefaultModelPreset == nil || *view.DefaultModelPreset != want || view.Start != nil && view.Start.CanStart {
+			t.Fatalf("unexpected default or independent start permission: %+v", view)
+		}
+	}
+	verifyDefault(planning(10, "owner-a", 101), wantA)
+	verifyDefault(planning(20, "owner-b", 102), wantB)
+	if planning(10, "owner-a", 999) != nil || planning(10, "operator", 0) != nil {
+		t.Fatal("project permissions alone exposed the owner's preset")
+	}
+	testWP02PlanningDeniesStartWithoutGrant(t, f, &live.RemoteRepositories[1])
+	verifyDefault(planning(20, "owner-b", 102), wantB)
+	f.call("POST", "/github-10/rfc/presets/revoke", "operator", rfcPresetInput{
+		SchemaVersion: 1, Generation: a.Generation, ID: wantA.ID, Version: wantA.Version,
+	}, http.StatusNoContent)
+	if view := planning(10, "owner-a", 101); view == nil || view.DefaultModelPreset != nil || f.rfc(10).Admission.Preset.Version != "1" {
+		t.Fatal("revocation left a default visible or changed the historical RFC preset")
+	}
+
 	// Revocation of a scoped grant cannot silently switch the same running
 	// Controller to the legacy path or stop work in another repository.
-	live, err := f.s.currentRemoteCatalog()
+	live, err = f.s.currentRemoteCatalog()
 	must(err)
 	live.RemoteRepositories[0].RFCPreparation.Context = nil
 	saveRecoveryJSON(t, live.path, live)
@@ -229,4 +279,62 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	if _, err := r.catalog.Candidate("owner-b", b); err != nil {
 		t.Fatalf("another repository lost its context: %v", err)
 	}
+	live.RemoteRepositories[1].RFCPreparation.Expires = time.Now().Add(-time.Minute)
+	saveRecoveryJSON(t, live.path, live)
+	verifyDefault(planning(20, "owner-b", 102), wantB)
+	if _, err := r.catalog.Candidate("owner-b", b); err == nil {
+		t.Fatal("showing the default reopened an expired RFC execution grant")
+	}
+}
+
+func testWP02PlanningDeniesStartWithoutGrant(t *testing.T, f *issueFixture, grant *remoteRepositoryGrant) {
+	t.Helper()
+	rec, err := f.s.readRemoteRecord(grant.RepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &rec.Generations[len(rec.Generations)-1]
+	subject, ok := p.planningSubject(grant)
+	if !ok {
+		t.Fatal("the RFC choice did not reach initial planning")
+	}
+	parent := ""
+	var action initialPlanningAction
+	owner := grant.Planning.Owner
+	path := "/" + p.ID + "/planning/"
+	for _, kind := range []initialGateKind{initialContract, initialPlan} {
+		draft := initialDraft{Schema: 1, Kind: kind, Subject: subject, Title: "synthetic draft", Summary: "summary",
+			Outcome: "recommendation", SelfReview: "review", Impact: "impact", Contract: parent, Evidence: map[string]string{}}
+		for _, field := range initialEvidence[kind] {
+			draft.Evidence[field] = "synthetic evidence"
+		}
+		if kind == initialPlan {
+			draft.PhaseGrant = fixtureHash([]byte("fixture phase grant"))
+			draft.Work = []initialPlanWork{{ID: "WP-following"}}
+		}
+		saveRecoveryJSON(t, filepath.Join(grant.Planning.Drafts, string(kind)+".json"), &draft)
+		if err := f.s.driveInitialPlanning(context.Background(), grant.RepositoryID); err != nil {
+			t.Fatal(err)
+		}
+		rec, err = f.s.readRemoteRecord(grant.RepositoryID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state := rec.Generations[len(rec.Generations)-1].Planning
+		if state == nil {
+			t.Fatalf("missing state after reading the %s draft", kind)
+		}
+		gate := state.Contract
+		if kind == initialPlan {
+			gate = state.Plan
+		}
+		if gate == nil {
+			t.Fatalf("missing gate for %s", kind)
+		}
+		action = initialPlanningAction{Generation: p.Generation, RequestID: gate.Request, Version: gate.Version, Action: "approve"}
+		f.callAs("POST", path+string(kind), owner.Login, owner.UserID, action, http.StatusOK)
+		parent = gate.Version
+	}
+	action.Action = ""
+	f.callAs("POST", path+"start", owner.Login, owner.UserID, action, http.StatusForbidden)
 }

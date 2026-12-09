@@ -29,8 +29,9 @@ type Catalog struct {
 type CatalogRole string
 
 const (
-	CatalogOperator CatalogRole = "operator"
-	CatalogOwner    CatalogRole = "owner"
+	CatalogOperator          CatalogRole = "operator"
+	CatalogOwner             CatalogRole = "owner"
+	CatalogViewDefaultPreset CatalogRole = "view-default-preset"
 )
 
 type catalogKey struct {
@@ -306,6 +307,18 @@ func (c *Catalog) Candidate(actor string, id Identity) (Selection, error) {
 	}
 	s.Originals = append([]Original(nil), s.Originals...)
 	return s, nil
+}
+
+// DefaultPreset projects the approved choice without admitting documents or
+// granting a model execution. A later approved choice is used for future work.
+func (c *Catalog) DefaultPreset(actor string, id Identity) (VersionRef, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s, ok := c.choices[id]
+	if !ok || !c.allowed(actor, id, CatalogViewDefaultPreset) || !c.preset(id, s.Preset) {
+		return VersionRef{}, ErrDenied
+	}
+	return VersionRef{ID: s.Preset.ID, Version: s.Preset.Version}, nil
 }
 
 func (c *Catalog) Check(ctx context.Context, id Identity, ref Original, p Preset, perm Permission) error {

@@ -560,6 +560,19 @@ export async function checkPlanningRefresh(browser, origin) {
     await page.clock.runFor(2100)
     await progressRead
     assert.equal(reads, heldReads + 3, 'active planning should refresh automatically')
+
+    planning = {state: 'awaiting_start', defaultModelPreset: {id: 'preset-review', version: 'v2'}, start: {canStart: false}}
+    await focus()
+    await page.getByRole('link', {name: '承認テスト', exact: true}).click()
+    const startPanel = page.getByTestId('initial-planning-state')
+    await startPanel.getByText('後続 WP の既定モデルプリセット', {exact: true}).waitFor()
+    await startPanel.getByText('preset-review', {exact: true}).waitFor()
+    await startPanel.getByText('v2', {exact: true}).waitFor()
+    assert.equal(await startPanel.getByRole('button', {name: '実装を開始', exact: true}).count(), 0)
+
+    planning = {...planning, defaultModelPreset: undefined}
+    await focus()
+    await startPanel.getByText('後続 WP の既定モデルプリセット', {exact: true}).waitFor({state: 'hidden'})
   } finally {
     await page.close()
   }
