@@ -53,7 +53,7 @@ type EmbedGate struct {
 	now    func() time.Time
 }
 
-func (p EmbedPolicy) valid() bool {
+func (p *EmbedPolicy) valid() bool {
 	ok := func(b EmbedBudget) bool {
 		return b.Calls >= 1 && b.Calls <= 128 && b.MaxBytes >= 1 && b.MaxBytes <= 65536 &&
 			b.ReserveMicros >= 1 && b.ReserveMicros <= math.MaxInt64/int64(2*b.Calls)
@@ -63,7 +63,7 @@ func (p EmbedPolicy) valid() bool {
 		int64(p.Query.Calls)*p.Query.ReserveMicros <= p.TotalMicros
 }
 
-func OpenEmbedGate(dir string, p EmbedPolicy, send EmbedDispatch, now func() time.Time) (*EmbedGate, error) {
+func OpenEmbedGate(dir string, p *EmbedPolicy, send EmbedDispatch, now func() time.Time) (*EmbedGate, error) {
 	if !filepath.IsAbs(dir) || !p.valid() || send == nil || now == nil || !now().Before(p.Expires) {
 		return nil, ErrInvalid
 	}
@@ -80,7 +80,7 @@ func OpenEmbedGate(dir string, p EmbedPolicy, send EmbedDispatch, now func() tim
 		_ = lock.Close()
 		return nil, err
 	}
-	g := &EmbedGate{lock: lock, dir: dir, policy: p, digest: hash(raw), send: send, now: now}
+	g := &EmbedGate{lock: lock, dir: dir, policy: *p, digest: hash(raw), send: send, now: now}
 	bound := filepath.Join(dir, "policy.json")
 	saved, err := privateEmbedRecord(bound, 8192)
 	if errors.Is(err, os.ErrNotExist) {
@@ -127,7 +127,7 @@ type embedObservation struct {
 	Vector          []float64 `json:",omitempty"`
 }
 
-func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func() error) ([]float64, error) {
+func (g *EmbedGate) Execute(ctx context.Context, r *EmbedRequest, authorize func() error) ([]float64, error) {
 	if authorize == nil || ctx.Err() != nil {
 		return nil, ErrDenied
 	}
@@ -141,7 +141,7 @@ func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func(
 		return nil, ErrDenied
 	}
 	if existing {
-		vector, err := g.indexVector(claim, r.Index.Dimensions)
+		vector, err := g.indexVector(&claim, r.Index.Dimensions)
 		if err != nil {
 			return nil, err
 		}
@@ -150,7 +150,7 @@ func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func(
 		}
 		return vector, nil
 	}
-	o, err := g.send(ctx, r, claim.ID)
+	o, err := g.send(ctx, *r, claim.ID)
 	if err != nil {
 		return nil, errors.Join(ErrEmbeddingOutcomeUnknown, err)
 	}
@@ -176,7 +176,7 @@ func (g *EmbedGate) Execute(ctx context.Context, r EmbedRequest, authorize func(
 	return o.Vector, nil
 }
 
-func (g *EmbedGate) indexVector(claim embedReservation, dimensions int) ([]float64, error) {
+func (g *EmbedGate) indexVector(claim *embedReservation, dimensions int) ([]float64, error) {
 	dir := filepath.Join(g.dir, claim.ID)
 	raw, err := privateEmbedRecord(filepath.Join(dir, "reservation.json"), 8192)
 	var saved embedReservation
@@ -184,7 +184,7 @@ func (g *EmbedGate) indexVector(claim embedReservation, dimensions int) ([]float
 		return nil, ErrDenied
 	}
 	saved.ReservedAt = claim.ReservedAt
-	if saved != claim {
+	if saved != *claim {
 		return nil, ErrDenied
 	}
 	raw, err = privateEmbedRecord(filepath.Join(dir, "observation.json"), pointPayloadLimit)
@@ -196,7 +196,7 @@ func (g *EmbedGate) indexVector(claim embedReservation, dimensions int) ([]float
 	return observation.Vector, nil
 }
 
-func (g *EmbedGate) reserve(ctx context.Context, r EmbedRequest, authorize func() error) (embedReservation, bool, error) {
+func (g *EmbedGate) reserve(ctx context.Context, r *EmbedRequest, authorize func() error) (embedReservation, bool, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var rec embedReservation
@@ -272,7 +272,7 @@ func (g *EmbedGate) reserve(ctx context.Context, r EmbedRequest, authorize func(
 	if err != nil {
 		return rec, false, err
 	}
-	if err = embedRecord(filepath.Join(dir, "reservation.json"), raw); err != nil {
+	if err := embedRecord(filepath.Join(dir, "reservation.json"), raw); err != nil {
 		return rec, false, err
 	}
 	return rec, false, nil

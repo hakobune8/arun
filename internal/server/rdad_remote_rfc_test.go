@@ -28,8 +28,13 @@ func (f *issueFixture) driveRFCs() {
 
 func (f *issueFixture) bindRFC(repo int64, op string) {
 	f.t.Helper()
-	f.call("POST", "/unlink", "owner", map[string]any{"projectId": remoteID(repo), "generation": 1, "operationId": fmt.Sprintf("old-unbind-%d", repo)}, 200)
-	f.call("POST", "/link", "owner", map[string]any{"repositoryId": repo, "generation": 1, "operationId": fmt.Sprintf("rfc-bind-%d", repo), "initialIssueOperation": op}, 200)
+	f.bindRFCAs(repo, op, "owner")
+}
+
+func (f *issueFixture) bindRFCAs(repo int64, op, actor string) {
+	f.t.Helper()
+	f.call("POST", "/unlink", actor, map[string]any{"projectId": remoteID(repo), "generation": 1, "operationId": fmt.Sprintf("old-unbind-%d", repo)}, 200)
+	f.call("POST", "/link", actor, map[string]any{"repositoryId": repo, "generation": 1, "operationId": fmt.Sprintf("rfc-bind-%d", repo), "initialIssueOperation": op}, 200)
 }
 
 func (f *issueFixture) grantRFC(repo, units int64) {

@@ -20,6 +20,76 @@ type transportFunc func(*http.Request) (*http.Response, error)
 
 func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestS3OriginalsUsesOwnVersionNamespace(t *testing.T) {
+	const bucket, version, body = "documents", "document-version", "fixture original"
+	id := strings.Repeat("a", 64)
+	key := "originals/v1/" + id
+	until := time.Now().UTC().Add(time.Hour).Truncate(time.Second)
+	retention := until
+	payloadReads := 0
+	client, err := minio.New("fixture.invalid", &minio.Options{Secure: true, Region: "us-east-1", MaxRetries: 1, BucketLookup: minio.BucketLookupPath, Creds: credentials.NewStaticV4("fixture", "fixture", ""), Transport: transportFunc(func(r *http.Request) (*http.Response, error) {
+		q, h := r.URL.Query(), http.Header{}
+		h.Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+		text := ""
+		if q.Has("versions") {
+			if q.Get("prefix") != key {
+				t.Fatal("lookup used an unrelated key")
+			}
+			text = "<ListVersionsResult><Name>documents</Name></ListVersionsResult>"
+		} else {
+			if r.URL.Path != "/"+bucket+"/"+key {
+				t.Fatal("original accessed outside the documents namespace")
+			}
+			if r.Method == http.MethodPut {
+				if r.Header.Get("If-None-Match") != "*" || r.Header.Get("X-Amz-Object-Lock-Mode") != "COMPLIANCE" ||
+					r.Header.Get("X-Amz-Object-Lock-Retain-Until-Date") != until.Format(time.RFC3339) ||
+					r.Header.Get("Content-Type") != "application/octet-stream" {
+					t.Fatal("original PUT lacked its content type or retention controls")
+				}
+			} else if q.Get("versionId") != version {
+				t.Fatal("attempted a read without the bound version")
+			}
+			h.Set("X-Amz-Version-Id", version)
+			h.Set("ETag", `"fixture"`)
+			switch {
+			case q.Has("retention"):
+				text = "<Retention><Mode>COMPLIANCE</Mode><RetainUntilDate>" + retention.Format(time.RFC3339) + "</RetainUntilDate></Retention>"
+			case r.Method == http.MethodHead:
+				h.Set("Content-Length", fmt.Sprint(len(body)))
+			case r.Method == http.MethodGet:
+				payloadReads++
+				h.Set("Content-Length", fmt.Sprint(len(body)))
+				text = body
+			}
+		}
+		size := len(text)
+		if r.Method == http.MethodHead {
+			size = len(body)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(text)), ContentLength: int64(size), Request: r}, nil
+	})})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := S3Originals{S3: S3{Client: client}, Bucket: bucket}
+	ctx := context.Background()
+	got, err := store.EnsureOriginal(ctx, id, []byte(body), until)
+	if err != nil || got != version {
+		t.Fatalf("original version %q: %v", got, err)
+	}
+	raw, err := store.ReadOriginal(ctx, id, version, until, len(body))
+	if err != nil || string(raw) != body || payloadReads != 1 {
+		t.Fatalf("exact original read failed: %v", err)
+	}
+	retention = until.Add(-time.Second)
+	if _, err := store.ReadOriginal(ctx, id, version, until, len(body)); err == nil || payloadReads != 1 {
+		t.Fatal("read the payload without sufficient retention")
+	}
+	if _, err := store.ReadOriginal(ctx, id, "", until, len(body)); err == nil || payloadReads != 1 {
+		t.Fatal("accepted an unspecified version")
+	}
+}
+
 // Exercises the real SDK serializer and decoder without opening a socket.
 func TestS3ConditionalWriteVersionRetentionAndLegalHold(t *testing.T) {
 	ctx := context.Background()

@@ -36,15 +36,17 @@ type rfcModelBinding struct {
 	ProjectOwner    string `json:"projectOwner,omitempty"`
 	SourceSHA256    string `json:"sourceSHA256,omitempty"`
 	AdmissionSHA256 string `json:"admissionSHA256,omitempty"`
+	SelectionSHA256 string `json:"selectionSHA256,omitempty"`
 	IndexSHA256     string `json:"indexSHA256,omitempty"`
 }
 
-func (b rfcModelBinding) valid() bool {
+func (b *rfcModelBinding) valid() bool {
 	return rfcProjectID.MatchString(b.ProjectID) && b.Generation > 0 &&
 		(b.ProjectOwner == "" || (len(b.ProjectOwner) <= 39 && rfcProjectLogin.MatchString(b.ProjectOwner))) &&
 		(b.SourceSHA256 == "" || sha256Text.MatchString(b.SourceSHA256)) &&
 		(b.AdmissionSHA256 == "" || sha256Text.MatchString(b.AdmissionSHA256)) &&
-		(b.IndexSHA256 == "" || (b.AdmissionSHA256 != "" && sha256Text.MatchString(b.IndexSHA256)))
+		(b.SelectionSHA256 == "" || (b.AdmissionSHA256 == "" && sha256Text.MatchString(b.SelectionSHA256))) &&
+		(b.IndexSHA256 == "" || ((b.AdmissionSHA256 != "" || b.SelectionSHA256 != "") && sha256Text.MatchString(b.IndexSHA256)))
 }
 
 type RFCDraft struct {
@@ -86,6 +88,7 @@ type RFCModelLimits struct {
 // must name the same admission and index, HTTPS endpoint and deployed model.
 type RFCModelContext struct {
 	AdmissionSHA256, IndexSHA256, Endpoint, Deployment string
+	SelectionSHA256                                    string
 	LimitMicros                                        int64
 	Originals                                          []RFCModelOriginal
 }
@@ -126,10 +129,11 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 	}
 	wp := j.input.WP02
 	if wp == nil {
-		if b.AdmissionSHA256 != "" || b.IndexSHA256 != "" {
+		if b.AdmissionSHA256 != "" || b.SelectionSHA256 != "" || b.IndexSHA256 != "" {
 			return errors.New("WP-02 grant requires its fixed admission")
 		}
-	} else if b.AdmissionSHA256 == "" || b.AdmissionSHA256 != wp.AdmissionSHA256 ||
+	} else if ((b.AdmissionSHA256 == "" || b.AdmissionSHA256 != wp.AdmissionSHA256) &&
+		(b.SelectionSHA256 == "" || b.SelectionSHA256 != wp.SelectionSHA256)) ||
 		b.IndexSHA256 != wp.IndexSHA256 || g.Endpoint != wp.Endpoint ||
 		g.ResolvedModel == "" || g.ResolvedModel != wp.Deployment || wp.LimitMicros < 1 ||
 		g.Pricing.MaxCostMicros == nil || *g.Pricing.MaxCostMicros > wp.LimitMicros {

@@ -4,6 +4,7 @@
 package admission
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,13 +21,13 @@ func TestFrozenVersionsAndCurrentAuthority(t *testing.T) {
 		Originals: []Original{{ID: "spec", Version: "1", SHA256: hash(old), Source: "fixture:spec"}},
 		Preset:    Preset{ID: "default", Version: "1", Route: "fixture", Deployment: "model-1", LimitMicros: 100},
 	}
-	frozen, digest, err := Freeze(s)
+	frozen, digest, err := Freeze(&s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Add a new Bundle, original and preset version after the old intake.
 	s.BundleVersion, s.Originals[0].Version, s.Preset.Version, s.Preset.Deployment = "2", "2", "2", "model-2"
-	next, nextDigest, err := Freeze(s)
+	next, nextDigest, err := Freeze(&s)
 	if err != nil || nextDigest == digest || next.BundleVersion != "2" {
 		t.Fatalf("version change not distinguished: %v", err)
 	}
@@ -92,7 +93,7 @@ func TestFrozenVersionsAndCurrentAuthority(t *testing.T) {
 			if !errors.Is(err, tc.want) || reads != tc.wantReads {
 				t.Fatalf("reads=%d, err=%v; want reads=%d, err=%v", reads, err, tc.wantReads, tc.want)
 			}
-			if tc.want != nil && got != nil || tc.want == nil && string(got) != string(old) {
+			if tc.want != nil && got != nil || tc.want == nil && !bytes.Equal(got, old) {
 				t.Fatalf("unexpected returned original: %q", got)
 			}
 		})

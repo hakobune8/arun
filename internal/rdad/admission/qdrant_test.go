@@ -81,33 +81,33 @@ func TestWP02QdrantTLSMetadataContract(t *testing.T) {
 	defer server.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
-	q, err := NewQdrantIndex(server.URL, "v02_r1", "local-fixture", cfg, roots)
+	q, err := NewQdrantIndex(server.URL, "v02_r1", "local-fixture", &cfg, roots)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	if err = q.Upsert(ctx, cfg, scope, []float64{1, 0}); err != nil {
+	if err = q.Upsert(ctx, &cfg, scope, []float64{1, 0}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := q.Search(ctx, cfg, []PointRef{scope}, []float64{0, 1})
+	got, err := q.Search(ctx, &cfg, []PointRef{scope}, []float64{0, 1})
 	if err != nil || len(got) != 1 || got[0] != scope {
 		t.Fatalf("expected exact match: %v, %v", got, err)
 	}
 	unexpected := cfg
 	unexpected.Revision = "r2"
-	if _, err = q.Search(ctx, unexpected, []PointRef{scope}, []float64{0, 1}); err == nil {
+	if _, err = q.Search(ctx, &unexpected, []PointRef{scope}, []float64{0, 1}); err == nil {
 		t.Fatal("wrong collection config sent")
 	}
-	if _, err = q.Search(ctx, cfg, nil, []float64{0, 1}); err == nil {
+	if _, err = q.Search(ctx, &cfg, nil, []float64{0, 1}); err == nil {
 		t.Fatal("empty scope sent")
 	}
 	foreign := scope
 	foreign.Identity.Project = "p2"
-	if _, err = q.Search(ctx, cfg, []PointRef{scope, foreign}, []float64{0, 1}); err == nil || calls.Load() != 2 {
+	if _, err = q.Search(ctx, &cfg, []PointRef{scope, foreign}, []float64{0, 1}); err == nil || calls.Load() != 2 {
 		t.Fatal("mixed identity or preflight rejection reached Qdrant")
 	}
 	wrong.Store(true)
-	got, err = q.Search(ctx, cfg, []PointRef{scope}, []float64{0, 1})
+	got, err = q.Search(ctx, &cfg, []PointRef{scope}, []float64{0, 1})
 	if err == nil || len(got) != 0 || calls.Load() != 3 {
 		t.Fatal("wrong hit was accepted")
 	}

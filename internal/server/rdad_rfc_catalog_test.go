@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
@@ -19,7 +20,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("local durable catalog test requires Linux or macOS")
 	}
-	for _, mode := range []string{"change", "cancel", "expired", "revoke-original", "revoke-preset", "no-execution-grant"} {
+	for _, mode := range []string{"change", "cancel", "expired", "revoke-original", "revoke-preset", "no-execution-grant", "cancel-during-original-read"} {
 		t.Run(mode, func(t *testing.T) {
 			f := newIssueFixture(t)
 			f.bindRFC(10, "create")
@@ -87,11 +88,11 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 				id := setup.s.Identity
 				must(cat.RegisterOriginal("operator", id, d1, raw, now.Add(setup.ttl), routes))
 				must(cat.IssuePreset("operator", id, setup.s.Preset))
-				deny(cat.Request(setup.actor, setup.s)) // registered does not mean approved
+				deny(cat.Request(setup.actor, &setup.s)) // registered does not mean approved
 				deny(cat.ApproveOriginal(setup.actor, id, d1))
 				must(cat.ApproveOriginal("operator", id, d1))
 				invalid(cat.RegisterOriginal("operator", id, d1, raw, now.Add(setup.ttl), routes))
-				must(cat.Request(setup.actor, setup.s))
+				must(cat.Request(setup.actor, &setup.s))
 				deny(cat.Resolve(setup.actor, id, "fixture", "1", true))
 				must(cat.Resolve("operator", id, "fixture", "1", true))
 			}
@@ -116,7 +117,17 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 					return cat.Check(ctx, id, o, p, perm)
 				},
 				read: func(ctx context.Context, id admission.Identity, d admission.Original) ([]byte, error) {
+					if !f.s.remoteMu.TryLock() {
+						t.Fatal("the project writer lock was held during the original read")
+					}
+					f.s.remoteMu.Unlock()
 					reads++
+					if mode == "cancel-during-original-read" && id == b {
+						active := f.rfc(20)
+						f.call("POST", "/github-20/rfc/stop", "owner", map[string]any{
+							"generation": 2, "executionId": active.executionTarget(), "reason": "stop a pending original read",
+						}, http.StatusOK)
+					}
 					return cat.Read(ctx, id, d)
 				},
 			}
@@ -135,7 +146,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 			next.Version, next.Deployment, next.LimitMicros = "2", "standard-v2", 200
 			must(cat.IssuePreset("operator", b, next))
 			change := admission.Selection{Identity: b, BundleID: "fixture", BundleVersion: "2", Originals: []admission.Original{d2}, Preset: next}
-			must(cat.Request("owner-b", change))
+			must(cat.Request("owner-b", &change))
 			candidate, err := cat.Candidate("owner-b", b)
 			must(err)
 			if candidate.Preset != p2 {
@@ -180,7 +191,7 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 				if req.ProjectID == b.Project {
 					want = p2
 				}
-				if req.Admission.Preset != want || req.Admission.BundleVersion != "1" || string(req.Originals["reference"]) != string(raw) {
+				if req.Admission.Preset != want || req.Admission.BundleVersion != "1" || !bytes.Equal(req.Originals["reference"], raw) {
 					t.Fatal("accepted versions were silently replaced")
 				}
 				if err := receive(); err != nil {
@@ -202,6 +213,10 @@ func TestWP02CatalogThroughRFCIntake(t *testing.T) {
 				f.call("POST", "/github-20/rfc/decide", "owner", map[string]any{"generation": 2, "version": y.Version, "action": "adopt"}, 200)
 				if f.rfc(20).State != "adopted" || f.rfc(10).State != "ready" {
 					t.Fatal("formal state advanced without the correct Web decision")
+				}
+			case "cancel-during-original-read":
+				if y.State != "canceled" || y.Cancellation == nil || reads != 2 || sends != 1 || y.ReservedUnits != 0 {
+					t.Fatalf("canceled read admitted a send or kept a reservation: %s, reads=%d, sends=%d", y.State, reads, sends)
 				}
 			default:
 				wantReason := "admission_unavailable"

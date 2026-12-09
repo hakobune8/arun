@@ -30,7 +30,7 @@ type QdrantIndex struct {
 	client                *http.Client
 }
 
-func NewQdrantIndex(origin, collection, key string, cfg IndexConfig, roots *x509.CertPool) (*QdrantIndex, error) {
+func NewQdrantIndex(origin, collection, key string, cfg *IndexConfig, roots *x509.CertPool) (*QdrantIndex, error) {
 	u, err := url.Parse(origin)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" ||
 		u.ForceQuery || u.Fragment != "" || !safeCollection.MatchString(collection) || key == "" || !cfg.valid() {
@@ -41,7 +41,7 @@ func NewQdrantIndex(origin, collection, key string, cfg IndexConfig, roots *x509
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots}}
 	client := &http.Client{Transport: tr, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &QdrantIndex{base: u.String(), key: key, collection: collection, cfg: cfg, client: client}, nil
+	return &QdrantIndex{base: u.String(), key: key, collection: collection, cfg: *cfg, client: client}, nil
 }
 
 type pointPayload struct {
@@ -73,7 +73,7 @@ func vecOK(v []float64, n int) bool {
 	return true
 }
 
-func (q *QdrantIndex) request(ctx context.Context, method, suffix string, body any, out any) error {
+func (q *QdrantIndex) request(ctx context.Context, method, suffix string, body, out any) error {
 	raw, err := json.Marshal(body)
 	if err != nil || len(raw) > pointPayloadLimit {
 		return ErrInvalid
@@ -99,9 +99,9 @@ func (q *QdrantIndex) request(ctx context.Context, method, suffix string, body a
 	return json.Unmarshal(raw, out)
 }
 
-func (q *QdrantIndex) Upsert(ctx context.Context, cfg IndexConfig, r PointRef, v []float64) error {
+func (q *QdrantIndex) Upsert(ctx context.Context, cfg *IndexConfig, r PointRef, v []float64) error {
 	p := payload(r)
-	if q.cfg != cfg || !p.valid() || !vecOK(v, cfg.Dimensions) {
+	if q.cfg != *cfg || !p.valid() || !vecOK(v, cfg.Dimensions) {
 		return ErrInvalid
 	}
 	raw, err := json.Marshal(p)
@@ -117,7 +117,7 @@ func (q *QdrantIndex) Upsert(ctx context.Context, cfg IndexConfig, r PointRef, v
 		Result struct{ Status string }
 	}
 	body := map[string]any{"points": []any{map[string]any{"id": id, "vector": v, "payload": p}}}
-	if err = q.request(ctx, http.MethodPut, "?wait=true", body, &result); err != nil {
+	if err := q.request(ctx, http.MethodPut, "?wait=true", body, &result); err != nil {
 		return err
 	}
 	if result.Status != "ok" || result.Result.Status != "completed" {
@@ -138,8 +138,8 @@ func uuidString(h []byte) string {
 	return string(b)
 }
 
-func (q *QdrantIndex) Search(ctx context.Context, cfg IndexConfig, allow []PointRef, v []float64) ([]PointRef, error) {
-	if q.cfg != cfg || len(allow) == 0 || len(allow) > 128 || !vecOK(v, cfg.Dimensions) {
+func (q *QdrantIndex) Search(ctx context.Context, cfg *IndexConfig, allow []PointRef, v []float64) ([]PointRef, error) {
+	if q.cfg != *cfg || len(allow) == 0 || len(allow) > 128 || !vecOK(v, cfg.Dimensions) {
 		return nil, ErrDenied
 	}
 	var should []any

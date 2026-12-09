@@ -33,7 +33,24 @@ func LoopbackEndpoint(raw, path string) (string, error) {
 }
 
 func NewLoopbackEmbedding(endpoint, model, bearer string, roots *x509.CertPool) (EmbedDispatch, error) {
-	if _, err := LoopbackEndpoint(endpoint, "/v1/embeddings"); err != nil || model == "" || bearer == "" ||
+	if _, err := LoopbackEndpoint(endpoint, "/v1/embeddings"); err != nil {
+		return nil, ErrDenied
+	}
+	return newHTTPSEmbedding(endpoint, model, model, bearer, roots, false)
+}
+
+// NewE5Embedding adds the E5 purpose prefix at the dispatch edge, after the
+// unmodified original or query has been checked and reserved by EmbedGate.
+func NewE5Embedding(endpoint, model, responseModel, bearer string, roots *x509.CertPool) (EmbedDispatch, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Path != "/v1/embeddings" || endpoint != "https://"+u.Host+u.Path {
+		return nil, ErrDenied
+	}
+	return newHTTPSEmbedding(endpoint, model, responseModel, bearer, roots, true)
+}
+
+func newHTTPSEmbedding(endpoint, model, responseModel, bearer string, roots *x509.CertPool, e5 bool) (EmbedDispatch, error) {
+	if model == "" || responseModel == "" || bearer == "" ||
 		strings.ContainsAny(bearer, "\r\n\t ") || roots == nil {
 		return nil, ErrDenied
 	}
@@ -44,7 +61,21 @@ func NewLoopbackEmbedding(endpoint, model, bearer string, roots *x509.CertPool) 
 		if r.Index.EmbedRoute != endpoint || r.Index.EmbedDeployment != model || ctx.Err() != nil {
 			return out, ErrDenied
 		}
-		body, err := json.Marshal(map[string]any{"model": model, "input": string(r.Input), "num_retries": 0, "max_retries": 0, "disable_fallbacks": true})
+		text := string(r.Input)
+		if e5 {
+			if strings.HasPrefix(text, "passage: ") || strings.HasPrefix(text, "query: ") {
+				return out, ErrDenied
+			}
+			switch r.Purpose {
+			case EmbedOriginal:
+				text = "passage: " + text
+			case EmbedQuery:
+				text = "query: " + text
+			default:
+				return out, ErrDenied
+			}
+		}
+		body, err := json.Marshal(map[string]any{"model": model, "input": text, "num_retries": 0, "max_retries": 0, "disable_fallbacks": true})
 		if err != nil {
 			return out, err
 		}
@@ -77,7 +108,8 @@ func NewLoopbackEmbedding(endpoint, model, bearer string, roots *x509.CertPool) 
 				PromptTokens int64 `json:"prompt_tokens"`
 			}
 		}
-		if json.Unmarshal(raw, &reply) != nil || reply.Model != model || len(reply.Data) != 1 || reply.Data[0].Index != 0 {
+		if json.Unmarshal(raw, &reply) != nil || reply.Model != responseModel || len(reply.Data) != 1 || reply.Data[0].Index != 0 ||
+			(e5 && reply.Usage.PromptTokens > 512) {
 			return out, ErrInvalid
 		}
 		return EmbedResponse{Vector: reply.Data[0].Embedding, ProviderRequest: response.Header.Get("X-Request-ID"), InputTokens: reply.Usage.PromptTokens}, nil

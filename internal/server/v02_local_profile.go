@@ -41,7 +41,7 @@ type v02LocalRuntime struct {
 
 func (v *v02LocalRuntime) close() error { return errors.Join(v.embedding.Close(), v.catalog.Close()) }
 
-func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() time.Time) (*v02LocalRuntime, error) {
+func openV02LocalRuntime(p *v02LocalProfile, roots *x509.CertPool, now func() time.Time) (*v02LocalRuntime, error) {
 	if p.Mode != "v02-loopback-only" || roots == nil || now == nil || len(p.Projects) != 2 ||
 		p.CatalogDirectory == p.EmbeddingLedgerDirectory || !now().Before(p.EmbeddingBudget.Expires) {
 		return nil, admission.ErrDenied
@@ -63,7 +63,7 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 		projects[scope.Identity] = scope
 	}
 	roots = roots.Clone()
-	index, err := admission.NewQdrantIndex(p.QdrantOrigin, p.QdrantCollection, p.QdrantKey, p.Index, roots)
+	index, err := admission.NewQdrantIndex(p.QdrantOrigin, p.QdrantCollection, p.QdrantKey, &p.Index, roots)
 	if err != nil {
 		return nil, err
 	}
@@ -90,7 +90,7 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 	if err != nil {
 		return nil, err
 	}
-	embed, err := admission.OpenEmbedGate(p.EmbeddingLedgerDirectory, p.EmbeddingBudget, dispatch, now)
+	embed, err := admission.OpenEmbedGate(p.EmbeddingLedgerDirectory, &p.EmbeddingBudget, dispatch, now)
 	if err != nil {
 		_ = cat.Close()
 		return nil, err
@@ -138,7 +138,7 @@ func openV02LocalRuntime(p v02LocalProfile, roots *x509.CertPool, now func() tim
 		if bounded && request.ModelBudgetDirectory != route.BudgetDirectory {
 			return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
 		}
-		return runBoundModelRFC(ctx, request, receive, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
+		return runBoundModelRFC(ctx, &request, receive, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
 			if bounded {
 				input.Limits = &rdad.RFCModelLimits{Model: route.Model, Currency: p.EmbeddingBudget.Currency,
 					Expires: p.EmbeddingBudget.Expires, Calls: route.Calls}

@@ -32,11 +32,12 @@ type remoteGoal struct {
 // Persist the intent before the one outbound POST. The marker is server-generated
 // and scoped by repository and App identity when looking for a lost response.
 type remotePending struct {
-	InstallationID int64  `json:"installationId"`
-	OperationID    string `json:"operationId"`
-	Title          string `json:"title"`
-	Marker         string `json:"marker"`
-	RequestSHA256  string `json:"requestSha256"`
+	Admission      *rfcIntakeBinding `json:"admission,omitempty"`
+	InstallationID int64             `json:"installationId"`
+	OperationID    string            `json:"operationId"`
+	Title          string            `json:"title"`
+	Marker         string            `json:"marker"`
+	RequestSHA256  string            `json:"requestSha256"`
 }
 
 type issueInput struct {
@@ -88,6 +89,7 @@ func projectIssueNumber(raw, fullName string) (int64, error) {
 var errIssueNotSubmitted = errors.New("issue creation never submitted")
 
 type issueOperation struct {
+	admission                        *rfcIntakeBinding
 	input                            issueInput
 	action, projectID, actor, digest string
 	expires                          time.Time
@@ -164,6 +166,16 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 	if op.action == "create" && (!canCreate || !liveGrant.AllowCreate) {
 		return nil, nil, false, rdad.ErrForbidden
 	}
+	if s.rfcAdmission.applies(p) && s.rfcAdmission.required != nil && p.RFC != nil && p.RFC.State == "" &&
+		(p.RFC.SourceOperation == op.input.OperationID || op.input.PreviousSourceOperation != "") {
+		if !strings.EqualFold(p.LinkedBy, op.actor) {
+			return nil, nil, false, rdad.ErrForbidden
+		}
+		op.admission, err = s.rfcAdmission.bindIntake(p)
+		if err != nil {
+			return nil, nil, false, errors.Join(rdad.ErrForbidden, err)
+		}
+	}
 	if err := s.replaceRFCSource(p, op); err != nil {
 		return nil, nil, false, err
 	}
@@ -174,7 +186,7 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, nil, false, err
 	}
-	p.Pending = &remotePending{InstallationID: grant.InstallationID, OperationID: op.input.OperationID, Title: op.input.Title, Marker: hex.EncodeToString(nonce[:]), RequestSHA256: op.digest}
+	p.Pending = &remotePending{Admission: op.admission, InstallationID: grant.InstallationID, OperationID: op.input.OperationID, Title: op.input.Title, Marker: hex.EncodeToString(nonce[:]), RequestSHA256: op.digest}
 	if err := s.saveRemoteProject(p); err != nil {
 		return nil, nil, false, err
 	}
@@ -223,6 +235,7 @@ func (op *issueOperation) finish(s *Server, grant remoteRepositoryGrant, issue *
 			return nil, rdad.ErrConflict
 		}
 		digest = p.Pending.RequestSHA256
+		op.admission = p.Pending.Admission
 		p.Pending = nil
 	} else if slices.Contains(p.CanceledIssueOperations, op.input.OperationID) || (p.Pending != nil && p.Pending.OperationID == op.input.OperationID) {
 		return nil, rdad.ErrConflict

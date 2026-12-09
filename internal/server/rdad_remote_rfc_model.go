@@ -26,12 +26,16 @@ func (r *rfcRequest) admittedModelInput(inspect bool) (*rdad.RFCModelInput, erro
 	if r.Admission == nil {
 		return nil, admission.ErrInvalid
 	}
-	fixed, digest, err := admission.Freeze(*r.Admission)
+	fixed, digest, err := admission.Freeze(r.Admission)
 	if err != nil || digest != r.AdmissionDigest || fixed.IssueSHA256 != r.SourceSHA ||
 		fixed.Identity != (admission.Identity{Project: r.ProjectID, Generation: r.Generation}) {
 		return nil, admission.ErrInvalid
 	}
 	wp := &rdad.RFCModelContext{AdmissionSHA256: digest, Endpoint: fixed.Preset.Route, Deployment: fixed.Preset.Deployment, LimitMicros: fixed.Preset.LimitMicros}
+	wp.SelectionSHA256, err = admission.SelectionBindingDigest(&fixed)
+	if err != nil {
+		return nil, err
+	}
 	if r.SearchConfig != nil {
 		wp.IndexSHA256 = r.SearchConfig.Digest()
 	}
@@ -47,7 +51,8 @@ func (r *rfcRequest) admittedModelInput(inspect bool) (*rdad.RFCModelInput, erro
 		return nil, admission.ErrInvalid
 	}
 	reviewed := make(map[string]bool)
-	for _, e := range r.SearchEvidence {
+	for i := range r.SearchEvidence {
+		e := &r.SearchEvidence[i]
 		id := e.Point.OriginalID
 		o, ok := selected[id]
 		if !ok || reviewed[id] || r.SearchConfig == nil || *r.SearchConfig != e.Index || e.ExecutionID != r.ExecutionID ||
@@ -104,12 +109,12 @@ func (r *rfcRequest) modelResult(outcome rdad.RFCModelOutcome, err error, sendin
 
 //nolint:gocritic // The runner receives the frozen request by value.
 func runModelRFC(ctx context.Context, request rfcRequest, receive func() error) (rfcResult, error) {
-	return runBoundModelRFC(ctx, request, receive, rdad.ModelGatewayRFC)
+	return runBoundModelRFC(ctx, &request, receive, rdad.ModelGatewayRFC)
 }
 
 type rfcModelConnector func(context.Context, string, string, *rdad.RFCModelInput, func() error) (rdad.RFCModelOutcome, error)
 
-func runBoundModelRFC(ctx context.Context, request rfcRequest, receive func() error, gateway rfcModelConnector) (rfcResult, error) {
+func runBoundModelRFC(ctx context.Context, request *rfcRequest, receive func() error, gateway rfcModelConnector) (rfcResult, error) {
 	input, err := request.admittedModelInput(false)
 	if err != nil || request.ModelBudgetDirectory == "" {
 		return request.modelResult(rdad.RFCModelOutcome{}, nil, true)

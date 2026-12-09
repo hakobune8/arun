@@ -1,0 +1,232 @@
+// Copyright 2026 ARUN Authors
+// SPDX-License-Identifier: Apache-2.0
+
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/x509"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/hakobune8/arun/internal/rdad/admission"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+)
+
+type rfcContextFixtureStore struct {
+	bodies   map[string][]byte
+	firstKey string
+}
+
+func (*rfcContextFixtureStore) OriginalStoreID() string {
+	return fixtureHash([]byte("fixture document store"))
+}
+
+func (s *rfcContextFixtureStore) EnsureOriginal(_ context.Context, key string, raw []byte, _ time.Time) (string, error) {
+	if s.firstKey == "" {
+		s.firstKey = key
+	}
+	if _, exists := s.bodies[key]; !exists {
+		s.bodies[key] = bytes.Clone(raw)
+	}
+	return "fixture-version", nil
+}
+
+func (s *rfcContextFixtureStore) ReadOriginal(_ context.Context, key, version string, _ time.Time, _ int) ([]byte, error) {
+	if raw := s.bodies[key]; version == "fixture-version" && raw != nil {
+		return bytes.Clone(raw), nil
+	}
+	return nil, os.ErrNotExist
+}
+
+func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
+	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
+		t.Skip("local catalog locks require Linux or macOS")
+	}
+	const origin = "https://models.example.invalid"
+	expires := time.Now().Add(time.Hour).UTC()
+	material, ledger := rdadtest.PrivateTempDir(t), rdadtest.PrivateTempDir(t)
+	secrets := rdadtest.PrivateTempDir(t)
+	writeSecret := func(name, text string) string {
+		t.Helper()
+		path := filepath.Join(secrets, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	config := &rfcContextConfig{
+		Version: 1, CatalogDirectory: material, EmbeddingLedgerDirectory: ledger,
+		Originals: rfcOriginalsConfig{Endpoint: "originals.example.invalid", Region: "us-east-1", Bucket: "fixture-originals",
+			CredentialsFile: writeSecret("s3", `{"AccessKey":"fixture-s3","SecretKey":"fixture-secret"}`), RetentionDays: 7},
+		QdrantOrigin: "https://index.example.invalid", QdrantCollection: "fixture", QdrantKeyFile: writeSecret("index", "fixture-index"),
+		ResponsesEndpoint: origin + "/v1/responses", EmbeddingKeyFile: writeSecret("embed", "fixture-embed"), EmbeddingResponseModel: "embed-v1",
+		Index: admission.IndexConfig{Environment: "fixture", Revision: "1", Chunking: "whole-v1", EmbedDeployment: "embed-v1",
+			SearchVersion: "1", EmbedRoute: origin + "/v1/embeddings", Dimensions: 3, Limit: 1},
+		EmbeddingBudget: admission.EmbedPolicy{Revision: "1", Currency: "USD", Expires: expires, TotalMicros: 4,
+			Original: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 1}, Query: admission.EmbedBudget{Calls: 2, MaxBytes: 1024, ReserveMicros: 1}},
+	}
+	preparation := func(grant *rfcContextGrant) *rfcPreparationGrant {
+		return &rfcPreparationGrant{Expires: expires, Units: 1, ModelBudgetDirectory: rdadtest.PrivateTempDir(t), Context: grant}
+	}
+	projectConfig := &projectCatalog{RFCContext: config, Registrars: []string{"owner-a", "owner-b", "legacy", "operator"},
+		RemoteRepositories: []remoteRepositoryGrant{
+			{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner-a", "operator"}, AllowCreate: true,
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator"})},
+			{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner-b", "operator"},
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", Search: true, Query: true})},
+			{RepositoryID: 30, InstallationID: 40, Actors: []string{"legacy"}, RFCPreparation: preparation(nil)},
+		}}
+	gh := &fixtureGitHub{sourceBody: "synthetic source", repositories: map[int64]v02GitHubRoute{
+		10: {Installation: 20, FullName: "example/create", Creates: 1},
+		20: {Installation: 30, FullName: "example/read"},
+		30: {Installation: 40, FullName: "example/legacy"},
+	}}
+	f := newIssueFixtureWithCatalog(t, projectConfig, gh)
+	f.bindRFCAs(10, "create", "owner-a")
+	f.bindRFCAs(20, "read", "owner-b")
+	f.bindRFCAs(30, "legacy-read", "legacy")
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Open the same protected paths as ordinary startup. Service clients do
+	// not make network requests while loading the catalog and spend policy.
+	bootConfig := *config
+	bootConfig.CatalogDirectory, bootConfig.EmbeddingLedgerDirectory = rdadtest.PrivateTempDir(t), rdadtest.PrivateTempDir(t)
+	f.s.projects.RFCContext = &bootConfig
+	boot, err := f.s.openRFCContext()
+	must(err)
+	boot.attach(f.s)
+	must(boot.close())
+	f.s.projects.RFCContext = config
+
+	store := &rfcContextFixtureStore{bodies: make(map[string][]byte)}
+	points := make(map[admission.PointRef]bool)
+	index := localRFCIndex{
+		upsert: func(point admission.PointRef) { points[point] = true },
+		search: func(_ admission.IndexConfig, scope []admission.PointRef) []admission.PointRef {
+			var hits []admission.PointRef
+			for _, point := range scope {
+				if points[point] {
+					hits = append(hits, point)
+				}
+			}
+			return hits
+		},
+	}
+	attachLocal := func() *rfcContextRuntime {
+		t.Helper()
+		r, err := f.s.bindRFCContext(f.s.projects.RFCContext, material, ledger, store, index,
+			func(_ context.Context, _ admission.EmbedRequest, _ string) (admission.EmbedResponse, error) {
+				return admission.EmbedResponse{Vector: []float64{1, 0, 0}, InputTokens: 2, ProviderRequest: "fixture"}, nil
+			}, x509.NewCertPool())
+		must(err)
+		r.attach(f.s)
+		t.Cleanup(func() { _ = r.close() })
+		return r
+	}
+	r := attachLocal()
+	create := map[string]any{"generation": 2, "operationId": "create", "title": "synthetic Issue", "body": "synthetic body"}
+	f.call("POST", "/github-10/issues/create", "owner-a", create, http.StatusForbidden)
+	if gh.posts != 0 {
+		t.Fatal("posted an Issue without an approved context")
+	}
+
+	a := admission.Identity{Project: "github-10", Generation: 2}
+	b := admission.Identity{Project: "github-20", Generation: 2}
+	selectVersion := func(id admission.Identity, actor, version string, body []byte) {
+		t.Helper()
+		doc := admission.VersionRef{ID: "fixture", Version: version}
+		preset := admission.VersionRef{ID: "preset-" + id.Project, Version: version}
+		base := "/" + id.Project + "/rfc/"
+		register := rfcOriginalInput{SchemaVersion: 1, Generation: id.Generation, ID: doc.ID, Version: version, Source: "synthetic:fixture",
+			Body: string(body), ExpiresAt: expires, Purposes: []admission.Permission{admission.ReadOriginal, admission.SendOriginal, admission.SearchOriginal, admission.EmbedOriginal}}
+		f.call("POST", base+"originals/register", actor, register, http.StatusForbidden)
+		f.call("POST", base+"originals/register", "operator", register, http.StatusOK)
+		approve := rfcOriginalInput{SchemaVersion: 1, Generation: id.Generation, ID: doc.ID, Version: version}
+		f.call("POST", base+"originals/approve", actor, approve, http.StatusForbidden)
+		f.call("POST", base+"originals/approve", "operator", approve, http.StatusOK)
+		issue := rfcPresetInput{SchemaVersion: 1, Generation: id.Generation, ID: preset.ID, Version: version, Deployment: "deployment-" + version, LimitMicros: 100}
+		f.call("POST", base+"presets/issue", actor, issue, http.StatusForbidden)
+		f.call("POST", base+"presets/issue", "operator", issue, http.StatusNoContent)
+		bundle := admission.VersionRef{ID: "fixture", Version: version}
+		request := rfcBundleInput{SchemaVersion: 1, Generation: id.Generation, Bundle: bundle, Preset: &preset, Originals: []admission.VersionRef{doc}}
+		f.call("POST", base+"bundles/request", "operator", request, http.StatusForbidden)
+		f.call("POST", base+"bundles/request", actor, request, http.StatusNoContent)
+		accepted := true
+		resolve := rfcBundleInput{SchemaVersion: 1, Generation: id.Generation, Bundle: bundle, Approve: &accepted}
+		f.call("POST", base+"bundles/resolve", actor, resolve, http.StatusForbidden)
+		f.call("POST", base+"bundles/resolve", "operator", resolve, http.StatusNoContent)
+	}
+	original := []byte("same approved source on each project")
+	selectVersion(a, "owner-a", "1", original)
+	selectVersion(b, "owner-b", "1", original)
+	f.call("POST", "/github-10/issues/create", "owner-a", create, http.StatusAccepted)
+	selectVersion(a, "owner-a", "2", []byte("later source"))
+	must(r.close())
+
+	f.restart()
+	r = attachLocal()
+	f.call("POST", "/github-10/issues/reconcile", "owner-a", map[string]any{"generation": 2, "operationId": "create"}, http.StatusOK)
+	f.call("POST", "/github-20/issues/read", "owner-b", map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, http.StatusOK)
+	f.call("POST", "/github-30/issues/read", "legacy", map[string]any{"generation": 2, "operationId": "legacy-read", "issue": "1"}, http.StatusOK)
+	if gh.posts != 1 || f.rfc(10).Admission.BundleVersion != "1" || f.rfc(10).Admission.Preset.Version != "1" ||
+		f.rfc(20).SearchConfig == nil || f.rfc(30).Admission != nil {
+		t.Fatal("intake repeated creation, changed a frozen selection or changed a legacy grant")
+	}
+
+	// In this test the gateway boundary is a Fixture. Normal startup uses the
+	// protected model ledger and the TLS Responses connector in attach.
+	modelCalls := 0
+	f.s.rfcRunner = func(_ context.Context, req rfcRequest, authorize func() error) (rfcResult, error) {
+		if req.ProjectID != "github-30" && (!bytes.Equal(req.Originals["fixture"], original) || req.Admission.Preset.Version != "1") {
+			t.Fatal("generation received a different original or preset")
+		}
+		if err := authorize(); err != nil {
+			return rfcResult{}, err
+		}
+		modelCalls++
+		return fixtureRFCResult(&req, 1), nil
+	}
+	f.driveRFCs()
+	if modelCalls != 3 || f.rfc(10).State != "ready" || f.rfc(20).State != "ready" || f.rfc(30).State != "ready" {
+		t.Fatalf("expected two scoped drafts and a legacy draft, got %d sends", modelCalls)
+	}
+	for _, item := range []struct {
+		repo  int64
+		owner string
+	}{{10, "owner-a"}, {20, "owner-b"}} {
+		f.call("POST", "/"+remoteID(item.repo)+"/rfc/decide", item.owner, map[string]any{
+			"generation": 2, "version": f.rfc(item.repo).Version, "action": "adopt",
+		}, http.StatusOK)
+		if decision := f.rfc(item.repo).Decision; decision == nil || decision.Actor != item.owner {
+			t.Fatal("Web decision linked to the wrong owner")
+		}
+	}
+
+	// Revocation of a scoped grant cannot silently switch the same running
+	// Controller to the legacy path or stop work in another repository.
+	live, err := f.s.currentRemoteCatalog()
+	must(err)
+	live.RemoteRepositories[0].RFCPreparation.Context = nil
+	saveRecoveryJSON(t, live.path, live)
+	record, err := f.s.readRemoteRecord(10)
+	must(err)
+	if !f.s.rfcAdmission.applies(&record.Generations[len(record.Generations)-1]) {
+		t.Fatal("removed live grant bypassed the configured admission gate")
+	}
+	if _, err := r.catalog.Candidate("owner-a", a); err == nil {
+		t.Fatal("removed live grant still allowed a selection")
+	}
+	if _, err := r.catalog.Candidate("owner-b", b); err != nil {
+		t.Fatalf("another repository lost its context: %v", err)
+	}
+}

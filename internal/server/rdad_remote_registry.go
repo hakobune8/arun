@@ -200,6 +200,9 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 			p.LegacyProjectID != "" && !projectIDPattern.MatchString(p.LegacyProjectID) {
 			return nil, errors.New("invalid remote project identity")
 		}
+		if p.Pending != nil && p.Pending.Admission != nil && !p.Pending.Admission.validFor(p) {
+			return nil, errors.New("invalid RFC context on pending Issue")
+		}
 		switch p.State {
 		case "active":
 			if i != len(record.Generations)-1 || p.UnlinkOperation != "" || p.UnlinkedBy != "" {

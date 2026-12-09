@@ -30,7 +30,7 @@ func (c *IndexConfig) Digest() string {
 	return hash(raw)
 }
 
-func (c IndexConfig) valid() bool {
+func (c *IndexConfig) valid() bool {
 	return c.Environment != "" && c.Revision != "" && c.Chunking == "whole-v1" &&
 		c.EmbedDeployment != "" && c.SearchVersion != "" && c.EmbedRoute != "" &&
 		c.Dimensions > 0 && c.Limit > 0
@@ -48,20 +48,13 @@ type EmbedRequest struct {
 	Index                        IndexConfig
 	Input                        []byte
 }
-type ScopedEmbed func(context.Context, EmbedRequest, func() error) ([]float64, error)
-
-func (f *SearchFlow) embed(ctx context.Context, r EmbedRequest, authorize func() error) ([]float64, error) {
-	if f.EmbedScoped != nil {
-		return f.EmbedScoped(ctx, r, authorize)
-	}
-	return f.Embed(ctx, r.Index.EmbedRoute, r.Input)
-}
+type ScopedEmbed func(context.Context, *EmbedRequest, func() error) ([]float64, error)
 
 // SearchIndex supplies untrusted metadata; neither its results nor its filters
 // constitute permission to retrieve or send an original.
 type SearchIndex interface {
-	Upsert(context.Context, IndexConfig, PointRef, []float64) error
-	Search(context.Context, IndexConfig, []PointRef, []float64) ([]PointRef, error)
+	Upsert(context.Context, *IndexConfig, PointRef, []float64) error
+	Search(context.Context, *IndexConfig, []PointRef, []float64) ([]PointRef, error)
 }
 
 type SearchEvidence struct {
@@ -84,36 +77,50 @@ type SearchFlow struct {
 	Index       SearchIndex
 }
 
+func (f *SearchFlow) embed(ctx context.Context, r *EmbedRequest, authorize func() error) ([]float64, error) {
+	if f.EmbedScoped != nil {
+		return f.EmbedScoped(ctx, r, authorize)
+	}
+	return f.Embed(ctx, r.Index.EmbedRoute, r.Input)
+}
+
 func point(id Identity, d Original) PointRef {
 	// Whole-document chunks are sufficient for the local synthetic fixture.
 	return PointRef{Identity: id, OriginalID: d.ID, Version: d.Version, ChunkID: "whole:0"}
 }
 
-func (f *SearchFlow) inputs(accepted *Selection, digest string, id Identity, cfg IndexConfig) (Selection, error) {
+func (f *SearchFlow) inputs(accepted *Selection, digest string, id Identity, cfg *IndexConfig) (Selection, error) {
 	if accepted == nil || f.Check == nil || f.Read == nil || (f.Embed == nil) == (f.EmbedScoped == nil) || f.Index == nil || !cfg.valid() {
 		return Selection{}, ErrInvalid
 	}
-	s, got, err := Freeze(*accepted)
+	s, got, err := Freeze(accepted)
 	if err != nil || got != digest || s.Identity != id {
 		return Selection{}, ErrInvalid
 	}
 	return s, nil
 }
 
-func embeddingPreset(c IndexConfig) Preset {
+func embeddingPreset(c *IndexConfig) Preset {
 	return Preset{Route: c.EmbedRoute, Deployment: c.EmbedDeployment}
 }
 
 // Build reconstructs the index from the admitted originals without mutating
 // earlier search evidence. It authorizes both reading and actual embedding.
-func (f *SearchFlow) Build(ctx context.Context, accepted *Selection, digest string, id Identity, cfg IndexConfig) error {
+func (f *SearchFlow) Build(ctx context.Context, accepted *Selection, digest string, id Identity, cfg *IndexConfig) error {
+	return f.BuildAuthorized(ctx, accepted, digest, id, cfg, func() error { return nil })
+}
+
+func (f *SearchFlow) BuildAuthorized(ctx context.Context, accepted *Selection, digest string, id Identity, cfg *IndexConfig, authorize func() error) error {
+	if authorize == nil {
+		return ErrInvalid
+	}
 	s, err := f.inputs(accepted, digest, id, cfg)
 	if err != nil {
 		return err
 	}
 	for _, d := range s.Originals {
 		embedding := embeddingPreset(cfg)
-		if ctx.Err() != nil || f.Check(ctx, id, d, s.Preset, ReadOriginal) != nil ||
+		if ctx.Err() != nil || authorize() != nil || f.Check(ctx, id, d, s.Preset, ReadOriginal) != nil ||
 			f.Check(ctx, id, d, embedding, EmbedOriginal) != nil {
 			return ErrDenied
 		}
@@ -127,8 +134,8 @@ func (f *SearchFlow) Build(ctx context.Context, accepted *Selection, digest stri
 		if ctx.Err() != nil || f.Check(ctx, id, d, embedding, EmbedOriginal) != nil {
 			return ErrDenied
 		}
-		vec, err := f.embed(ctx, EmbedRequest{Identity: id, Purpose: EmbedOriginal, Original: d, AdmissionDigest: digest, Index: cfg, Input: raw}, func() error {
-			if f.Check(ctx, id, d, s.Preset, ReadOriginal) != nil {
+		vec, err := f.embed(ctx, &EmbedRequest{Identity: id, Purpose: EmbedOriginal, Original: d, AdmissionDigest: digest, Index: *cfg, Input: raw}, func() error {
+			if authorize() != nil || f.Check(ctx, id, d, s.Preset, ReadOriginal) != nil {
 				return ErrDenied
 			}
 			return f.Check(ctx, id, d, embedding, EmbedOriginal)
@@ -138,6 +145,9 @@ func (f *SearchFlow) Build(ctx context.Context, accepted *Selection, digest stri
 		}
 		if len(vec) != cfg.Dimensions {
 			return ErrInvalid
+		}
+		if authorize() != nil || f.Check(ctx, id, d, embedding, EmbedOriginal) != nil {
+			return ErrDenied
 		}
 		if err := f.Index.Upsert(ctx, cfg, point(id, d), vec); err != nil {
 			return err
@@ -149,13 +159,13 @@ func (f *SearchFlow) Build(ctx context.Context, accepted *Selection, digest stri
 // Lookup treats query embedding, search, original read and model use as
 // distinct checks. It returns nothing when the required search cannot be
 // verified and never falls back to a different original or version.
-func (f *SearchFlow) Lookup(ctx context.Context, accepted *Selection, digest string, id Identity, cfg IndexConfig, execution string, query []byte) ([]SearchEvidence, [][]byte, error) {
+func (f *SearchFlow) Lookup(ctx context.Context, accepted *Selection, digest string, id Identity, cfg *IndexConfig, execution string, query []byte) ([]SearchEvidence, [][]byte, error) {
 	return f.LookupAuthorized(ctx, accepted, digest, id, cfg, execution, query, func() error { return nil })
 }
 
 // LookupAuthorized rechecks the controller's current execution permission at
 // the embedding dispatch edge and before returning the source to generation.
-func (f *SearchFlow) LookupAuthorized(ctx context.Context, accepted *Selection, digest string, id Identity, cfg IndexConfig, execution string, query []byte, authorize func() error) ([]SearchEvidence, [][]byte, error) {
+func (f *SearchFlow) LookupAuthorized(ctx context.Context, accepted *Selection, digest string, id Identity, cfg *IndexConfig, execution string, query []byte, authorize func() error) ([]SearchEvidence, [][]byte, error) {
 	s, err := f.inputs(accepted, digest, id, cfg)
 	if err != nil || execution == "" || len(query) == 0 || authorize == nil {
 		return nil, nil, ErrInvalid
@@ -172,7 +182,7 @@ func (f *SearchFlow) LookupAuthorized(ctx context.Context, accepted *Selection, 
 	if len(filter) == 0 || ctx.Err() != nil || authorize() != nil || f.Check(ctx, id, Original{}, embeddingPreset(cfg), EmbedQuery) != nil {
 		return nil, nil, ErrDenied
 	}
-	vec, err := f.embed(ctx, EmbedRequest{Identity: id, Purpose: EmbedQuery, AdmissionDigest: digest, ExecutionID: execution, Index: cfg, Input: query}, func() error {
+	vec, err := f.embed(ctx, &EmbedRequest{Identity: id, Purpose: EmbedQuery, AdmissionDigest: digest, ExecutionID: execution, Index: *cfg, Input: query}, func() error {
 		if authorize() != nil {
 			return ErrDenied
 		}
@@ -220,7 +230,7 @@ func (f *SearchFlow) LookupAuthorized(ctx context.Context, accepted *Selection, 
 			return nil, nil, err
 		}
 		evidence = append(evidence, SearchEvidence{ExecutionID: execution, AdmissionDigest: digest,
-			OriginalSHA256: d.SHA256, OriginalSource: d.Source, Index: cfg, Point: hit, Model: s.Preset})
+			OriginalSHA256: d.SHA256, OriginalSource: d.Source, Index: *cfg, Point: hit, Model: s.Preset})
 		bodies = append(bodies, raw)
 	}
 	// A later hit may have taken time to read. Check all current permissions

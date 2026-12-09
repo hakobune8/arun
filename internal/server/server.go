@@ -84,6 +84,7 @@ type Server struct {
 	projectRegistry       *Server  // on phase servers only
 	projectGitHub         projectGitHubClient
 	decisionGitHub        projectNotificationClient
+	rfcContext            *rfcContextRuntime
 	rfcAdmission          *localRFCAdmission
 	rfcRunner             rfcRunner
 	rfcInspect            func(context.Context, rfcRequest) (rfcResult, error)
@@ -169,6 +170,14 @@ func (s *Server) Start() error {
 			return fmt.Errorf("acquire project catalog writer lease: %w", err)
 		}
 		defer lease.Close()
+		if s.projects.RFCContext != nil {
+			contextRuntime, err := s.openRFCContext()
+			if err != nil {
+				return err
+			}
+			defer contextRuntime.close()
+			contextRuntime.attach(s)
+		}
 		s.recoveryWorkers = new(sync.WaitGroup)
 		defer func() {
 			s.rdadCancel()

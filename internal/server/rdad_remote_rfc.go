@@ -23,9 +23,10 @@ import (
 )
 
 type rfcPreparationGrant struct {
-	Expires              time.Time `json:"expires"`
-	Units                int64     `json:"units"`
-	ModelBudgetDirectory string    `json:"modelBudgetDirectory,omitempty"`
+	Expires              time.Time        `json:"expires"`
+	Units                int64            `json:"units"`
+	ModelBudgetDirectory string           `json:"modelBudgetDirectory,omitempty"`
+	Context              *rfcContextGrant `json:"context,omitempty"`
 }
 
 type remoteRFC struct {
@@ -189,8 +190,16 @@ func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *gi
 	if k == nil || k.State != "" || k.SourceOperation != op.input.OperationID || !strings.EqualFold(p.LinkedBy, op.actor) {
 		return nil
 	}
-	if s.rfcAdmission != nil {
-		if err := s.rfcAdmission.freeze(p, issue); err != nil {
+	if op.admission != nil {
+		if err := op.admission.freeze(p, issue); err != nil {
+			return err
+		}
+	} else if s.rfcAdmission.applies(p) && s.rfcAdmission.required == nil {
+		binding, err := s.rfcAdmission.bindIntake(p)
+		if err != nil {
+			return err
+		}
+		if err := binding.freeze(p, issue); err != nil {
 			return err
 		}
 	}
@@ -384,15 +393,6 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		}
 		request = makeRFCRequest(active, &active.Goals[i].Issue)
 		request.ExecutionID = k.executionTarget()
-		if k.SearchConfig == nil && (k.Admission != nil || k.AdmissionDigest != "" || s.rfcAdmission != nil) {
-			originals, prepErr := s.rfcAdmission.prepare(runCtx, &request)
-			if prepErr != nil {
-				request = rfcRequest{}
-				k.stop("admission_unavailable")
-				return nil
-			}
-			request.Originals = originals
-		}
 		k.ExecutionID = request.ExecutionID
 		k.ReservedUnits = 1
 		s.rfcCancels.Store(k.ExecutionID, cancel)
@@ -403,7 +403,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		return err
 	}
 
-	// HTTPS search and query embedding must not hold the project writer lock.
+	// Object reads, HTTPS search and embedding must not hold the project writer lock.
 	// Persist the execution fence first. An interruption cannot invent a fresh
 	// attempt or release a separate, possibly charged embedding reservation.
 	if request.SearchConfig != nil {
@@ -439,6 +439,24 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 				return nil
 			})
 		}
+	} else if request.Admission != nil || request.AdmissionDigest != "" || (s.rfcAdmission != nil && s.rfcAdmission.required == nil) {
+		originals, err := s.rfcAdmission.prepare(runCtx, &request)
+		if err != nil || runCtx.Err() != nil {
+			return update(func(active *remoteProject) error {
+				k := active.RFC
+				if (k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
+					return rdad.ErrConflict
+				}
+				k.ExecutionID, k.ReservedUnits = "", 0
+				if k.State == "stopping" {
+					k.State = "canceled"
+					return nil
+				}
+				k.stop("admission_unavailable")
+				return nil
+			})
+		}
+		request.Originals = originals
 	}
 
 	result, runErr := s.rfcRunner(runCtx, request, func() error {

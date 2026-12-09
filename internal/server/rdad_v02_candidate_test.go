@@ -26,7 +26,7 @@ import (
 )
 
 func TestWP02V02CandidateFromGitHubFixtureToBoundTLS(t *testing.T) {
-	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed", "generation_calls_exceeded", "generation_budget_exceeded", "generation_model_denied"} {
+	for _, name := range []string{"normal", "query_response_lost", "index_upsert_failed", "generation_calls_exceeded", "generation_budget_exceeded", "generation_model_denied", "generation_selection_denied"} {
 		t.Run(name, func(t *testing.T) {
 			testV02Candidate(t, name)
 		})
@@ -180,17 +180,18 @@ func testV02Candidate(t *testing.T, scenario string) {
 	} {
 		rejected := profile
 		invalid(&rejected)
-		if candidate, e := openV02IsolatedRuntime(rejected, roots, time.Now, f.gh); e == nil {
+		if candidate, e := openV02IsolatedRuntime(&rejected, roots, time.Now, f.gh); e == nil {
 			_ = candidate.close()
 			t.Fatal("invalid isolated profile accepted")
 		}
 	}
-	runtimeProfile, err := openV02IsolatedRuntime(profile, roots, time.Now, f.gh)
+	runtimeProfile, err := openV02IsolatedRuntime(&profile, roots, time.Now, f.gh)
 	must(err)
 	t.Cleanup(func() { _ = runtimeProfile.close() })
 	cat := runtimeProfile.catalog
 	raw := []byte("cited fixture")
-	for _, scope := range profile.Projects {
+	for i := range profile.Projects {
+		scope := &profile.Projects[i]
 		id := scope.Project.Identity
 		doc := admission.Original{ID: "doc", Version: "v1", Source: "fixture:report", SHA256: fixtureHash(raw)}
 		p := scope.Generation.Preset
@@ -198,7 +199,7 @@ func testV02Candidate(t *testing.T, scenario string) {
 			admission.ReadOriginal: p.Route, admission.SearchOriginal: p.Route, admission.SendOriginal: p.Route, admission.EmbedOriginal: cfg.EmbedRoute}))
 		must(cat.ApproveOriginal("operator", id, doc))
 		must(cat.IssuePreset("operator", id, p))
-		must(cat.Request("owner", admission.Selection{Identity: id, BundleID: "bundle", BundleVersion: "v1", Originals: []admission.Original{doc}, Preset: p}))
+		must(cat.Request("owner", &admission.Selection{Identity: id, BundleID: "bundle", BundleVersion: "v1", Originals: []admission.Original{doc}, Preset: p}))
 		must(cat.Resolve("operator", id, "bundle", "v1", true))
 	}
 	runtimeProfile.attach(f.s)
@@ -252,6 +253,16 @@ func testV02Candidate(t *testing.T, scenario string) {
 			"rfc": map[string]any{"projectId": admitted.Admission.Identity.Project, "generation": 2, "sourceSHA256": admitted.SourceSHA,
 				"admissionSHA256": admitted.AdmissionDigest, "indexSHA256": cfg.Digest()},
 		}
+		if repo == 10 {
+			selection, err := admission.SelectionBindingDigest(admitted.Admission)
+			must(err)
+			if scenario == "generation_selection_denied" {
+				selection = strings.Repeat("0", 64)
+			}
+			binding := grant["rfc"].(map[string]any)
+			delete(binding, "admissionSHA256")
+			binding["selectionSHA256"] = selection
+		}
 		if repo == 10 && scenario == "generation_calls_exceeded" {
 			grant["maxCalls"] = 2
 		}
@@ -267,14 +278,14 @@ func testV02Candidate(t *testing.T, scenario string) {
 	saveRecoveryJSON(t, remote.path, remote)
 	reopen := func() {
 		must(runtimeProfile.close())
-		runtimeProfile, err = openV02IsolatedRuntime(profile, roots, time.Now, f.gh)
+		runtimeProfile, err = openV02IsolatedRuntime(&profile, roots, time.Now, f.gh)
 		must(err)
 		f.restart()
 		runtimeProfile.attach(f.s)
 	}
 	build := func(repo int64) error {
 		frozen := f.rfc(repo)
-		return runtimeProfile.admission.search.Build(context.Background(), frozen.Admission, frozen.AdmissionDigest, frozen.Admission.Identity, cfg)
+		return runtimeProfile.admission.search.Build(context.Background(), frozen.Admission, frozen.AdmissionDigest, frozen.Admission.Identity, &cfg)
 	}
 	reopen()
 	wantIndexWrites := int32(2)
@@ -346,7 +357,7 @@ func testV02Candidate(t *testing.T, scenario string) {
 	must(runtimeProfile.close())
 	changed := profile
 	changed.Searches++
-	if candidate, err := openV02IsolatedRuntime(changed, roots, time.Now, f.gh); !errors.Is(err, admission.ErrDenied) {
+	if candidate, err := openV02IsolatedRuntime(&changed, roots, time.Now, f.gh); !errors.Is(err, admission.ErrDenied) {
 		if candidate != nil {
 			_ = candidate.close()
 		}
@@ -366,10 +377,10 @@ func testV02Candidate(t *testing.T, scenario string) {
 	}
 	point := admission.PointRef{Identity: a, OriginalID: "doc", Version: "v1", ChunkID: "whole-v1"}
 	index := runtimeProfile.admission.search.Index
-	if err := index.Upsert(ctx, cfg, point, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
+	if err := index.Upsert(ctx, &cfg, point, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
 		t.Fatalf("Qdrant write cap reset after reopen: %v", err)
 	}
-	if _, err := index.Search(ctx, cfg, []admission.PointRef{point}, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
+	if _, err := index.Search(ctx, &cfg, []admission.PointRef{point}, []float64{1, 0}); !errors.Is(err, admission.ErrDenied) {
 		t.Fatalf("Qdrant search cap reset after reopen: %v", err)
 	}
 	if modelCalls.Load() != 2 || embedCalls.Load() != 4 || indexWrites.Load() != wantIndexWrites || searchCalls.Load() != 2 ||

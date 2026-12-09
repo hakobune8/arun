@@ -4,6 +4,7 @@
 package admission
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -17,15 +18,15 @@ type memorySearch struct {
 	onSearch func()
 }
 
-func (m *memorySearch) Upsert(_ context.Context, cfg IndexConfig, ref PointRef, vector []float64) error {
-	if m.points[cfg] == nil {
-		m.points[cfg] = make(map[PointRef][]float64)
+func (m *memorySearch) Upsert(_ context.Context, cfg *IndexConfig, ref PointRef, vector []float64) error {
+	if m.points[*cfg] == nil {
+		m.points[*cfg] = make(map[PointRef][]float64)
 	}
-	m.points[cfg][ref] = vector
+	m.points[*cfg][ref] = vector
 	return nil
 }
 
-func (m *memorySearch) Search(_ context.Context, cfg IndexConfig, scope []PointRef, _ []float64) ([]PointRef, error) {
+func (m *memorySearch) Search(_ context.Context, cfg *IndexConfig, scope []PointRef, _ []float64) ([]PointRef, error) {
 	m.queries++
 	if m.onSearch != nil {
 		m.onSearch()
@@ -35,7 +36,7 @@ func (m *memorySearch) Search(_ context.Context, cfg IndexConfig, scope []PointR
 	}
 	var found []PointRef
 	for _, ref := range scope {
-		if _, ok := m.points[cfg][ref]; ok {
+		if _, ok := m.points[*cfg][ref]; ok {
 			found = append(found, ref)
 		}
 	}
@@ -54,7 +55,7 @@ func TestAC08LocalSearchRebuildAndLiveAuthorization(t *testing.T) {
 		b: {ReadOriginal: true, SearchOriginal: true, EmbedOriginal: true, EmbedQuery: true, SendOriginal: false},
 	}
 	selection := func(id Identity) (Selection, string) {
-		s, digest, err := Freeze(Selection{Identity: id, IssueSHA256: strings.Repeat("a", 64), BundleID: "bundle", BundleVersion: "1",
+		s, digest, err := Freeze(&Selection{Identity: id, IssueSHA256: strings.Repeat("a", 64), BundleID: "bundle", BundleVersion: "1",
 			Originals: []Original{doc}, Preset: Preset{ID: "default", Version: "1", Route: "fixture-model", Deployment: "draft", LimitMicros: 50}})
 		if err != nil {
 			t.Fatal(err)
@@ -105,14 +106,14 @@ func TestAC08LocalSearchRebuildAndLiveAuthorization(t *testing.T) {
 		digest string
 		id     Identity
 	}{{&sa, da, a}, {&sb, db, b}} {
-		if err := flow.Build(ctx, x.s, x.digest, x.id, cfg); err != nil {
+		if err := flow.Build(ctx, x.s, x.digest, x.id, &cfg); err != nil {
 			t.Fatal(err)
 		}
 	}
 	run := func(s *Selection, digest string, id Identity, c IndexConfig, execution string) ([]SearchEvidence, error) {
-		records, bodies, err := flow.Lookup(ctx, s, digest, id, c, execution, []byte("合成検索語"))
+		records, bodies, err := flow.Lookup(ctx, s, digest, id, &c, execution, []byte("合成検索語"))
 		if err == nil {
-			if len(bodies) != 1 || string(bodies[0]) != string(original) {
+			if len(bodies) != 1 || !bytes.Equal(bodies[0], original) {
 				t.Fatal("incorrect original")
 			}
 			simulatedSends++
@@ -144,7 +145,7 @@ func TestAC08LocalSearchRebuildAndLiveAuthorization(t *testing.T) {
 		next := cfg
 		next.Revision = "r2"
 		index.points = make(map[IndexConfig]map[PointRef][]float64)
-		if err := flow.Build(ctx, &sa, da, a, next); err != nil {
+		if err := flow.Build(ctx, &sa, da, a, &next); err != nil {
 			t.Fatal(err)
 		}
 		results, err = run(&sa, da, a, next, "alpha-2")
@@ -198,7 +199,7 @@ func TestAC08LocalSearchRebuildAndLiveAuthorization(t *testing.T) {
 		}
 		permitted[a][EmbedQuery] = true
 		permitted[a][EmbedOriginal] = false
-		if err := flow.Build(ctx, &sa, da, a, cfg); !errors.Is(err, ErrDenied) || embeddings != start || reads != firstRead {
+		if err := flow.Build(ctx, &sa, da, a, &cfg); !errors.Is(err, ErrDenied) || embeddings != start || reads != firstRead {
 			t.Fatalf("unauthorized original reached embedder: %v", err)
 		}
 		permitted[a][EmbedOriginal] = true

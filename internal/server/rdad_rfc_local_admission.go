@@ -10,18 +10,43 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
-// localRFCAdmission is an explicit isolated profile, never the default.
+// localRFCAdmission binds approved inputs to an RFC and rechecks access before use.
 // Authority callbacks run while committing admission or dispatch and must be local.
 type localRFCAdmission struct {
-	selectInputs   func(admission.Identity) (admission.Selection, error)
-	selectForActor func(admission.Identity, string) (admission.Selection, error)
-	check          admission.Check
-	read           admission.Reader
-	search         *admission.SearchFlow
-	selectSearch   func(admission.Identity) admission.IndexConfig
+	required          func(admission.Identity) bool
+	requireSearch     func(admission.Identity) bool
+	selectInputs      func(admission.Identity) (admission.Selection, error)
+	selectForActor    func(admission.Identity, string) (admission.Selection, error)
+	check             admission.Check
+	read              admission.Reader
+	search            *admission.SearchFlow
+	selectSearch      func(admission.Identity) admission.IndexConfig
+	buildBeforeSearch bool
 }
 
-func (l *localRFCAdmission) freeze(p *remoteProject, issue *github.ProjectIssue) error {
+func (l *localRFCAdmission) applies(p *remoteProject) bool {
+	return l != nil && (l.required == nil || l.required(admission.Identity{Project: p.ID, Generation: p.Generation}))
+}
+
+// rfcIntakeBinding is written before a GitHub create. The Issue digest is
+// attached to the same selection after the Issue has been read or recovered.
+type rfcIntakeBinding struct {
+	Selection    admission.Selection    `json:"selection"`
+	SearchConfig *admission.IndexConfig `json:"searchConfig,omitempty"`
+}
+
+func (b *rfcIntakeBinding) validFor(p *remoteProject) bool {
+	selection := &b.Selection
+	if p.RFC == nil || p.RFC.State != "" || p.RFC.SourceOperation != p.Pending.OperationID ||
+		selection.Identity != (admission.Identity{Project: p.ID, Generation: p.Generation}) ||
+		selection.IssueSHA256 != "" || len(selection.Originals) == 0 {
+		return false
+	}
+	_, err := admission.SelectionBindingDigest(selection)
+	return err == nil
+}
+
+func (l *localRFCAdmission) bindIntake(p *remoteProject) (*rfcIntakeBinding, error) {
 	id := admission.Identity{Project: p.ID, Generation: p.Generation}
 	var selection admission.Selection
 	var err error
@@ -31,20 +56,34 @@ func (l *localRFCAdmission) freeze(p *remoteProject, issue *github.ProjectIssue)
 	case l.selectInputs != nil:
 		selection, err = l.selectInputs(id)
 	default:
+		return nil, admission.ErrDenied
+	}
+	if err != nil {
+		return nil, err
+	}
+	if l.required != nil && (selection.Identity != id || selection.IssueSHA256 != "" || len(selection.Originals) == 0) {
+		return nil, admission.ErrInvalid
+	}
+	selection.Identity = id
+	binding := &rfcIntakeBinding{Selection: selection}
+	if l.selectSearch != nil && (l.requireSearch == nil || l.requireSearch(id)) {
+		cfg := l.selectSearch(id)
+		binding.SearchConfig = &cfg
+	}
+	return binding, nil
+}
+
+func (b *rfcIntakeBinding) freeze(p *remoteProject, issue *github.ProjectIssue) error {
+	selection := b.Selection
+	if selection.Identity != (admission.Identity{Project: p.ID, Generation: p.Generation}) {
 		return admission.ErrDenied
 	}
+	selection.IssueSHA256 = issue.SnapshotSHA256
+	frozen, digest, err := admission.Freeze(&selection)
 	if err != nil {
 		return err
 	}
-	selection.Identity, selection.IssueSHA256 = id, issue.SnapshotSHA256
-	frozen, digest, err := admission.Freeze(selection)
-	if err != nil {
-		return err
-	}
-	if l.selectSearch != nil {
-		cfg := l.selectSearch(id)
-		p.RFC.SearchConfig = &cfg
-	}
+	p.RFC.SearchConfig = b.SearchConfig
 	p.RFC.Admission, p.RFC.AdmissionDigest = &frozen, digest
 	return nil
 }
@@ -53,7 +92,7 @@ func (l *localRFCAdmission) authorize(ctx context.Context, request *rfcRequest) 
 	if l == nil || l.check == nil || request.Admission == nil || ctx.Err() != nil {
 		return false
 	}
-	snapshot, digest, err := admission.Freeze(*request.Admission)
+	snapshot, digest, err := admission.Freeze(request.Admission)
 	if err != nil || digest != request.AdmissionDigest || snapshot.IssueSHA256 != request.SourceSHA ||
 		snapshot.Identity != (admission.Identity{Project: request.ProjectID, Generation: request.Generation}) {
 		return false
@@ -91,15 +130,20 @@ func (l *localRFCAdmission) prepareSearch(ctx context.Context, request *rfcReque
 		return admission.ErrDenied
 	}
 	id := admission.Identity{Project: request.ProjectID, Generation: request.Generation}
+	if l.buildBeforeSearch {
+		if err := l.search.BuildAuthorized(ctx, request.Admission, request.AdmissionDigest, id, request.SearchConfig, authorize); err != nil {
+			return err
+		}
+	}
 	evidence, bodies, err := l.search.LookupAuthorized(ctx, request.Admission, request.AdmissionDigest, id,
-		*request.SearchConfig, request.ExecutionID, []byte(request.Issue.Body), authorize)
+		request.SearchConfig, request.ExecutionID, []byte(request.Issue.Body), authorize)
 	if err != nil {
 		return err
 	}
 	request.SearchEvidence = evidence
 	request.Originals = make(map[string][]byte, len(bodies))
-	for i, e := range evidence {
-		request.Originals[e.Point.OriginalID] = bodies[i]
+	for i := range evidence {
+		request.Originals[evidence[i].Point.OriginalID] = bodies[i]
 	}
 	return nil
 }
@@ -109,12 +153,13 @@ func (l *localRFCAdmission) authorizeSearch(ctx context.Context, request *rfcReq
 		request.Admission == nil || len(request.SearchEvidence) == 0 {
 		return false
 	}
-	s, digest, err := admission.Freeze(*request.Admission)
+	s, digest, err := admission.Freeze(request.Admission)
 	if err != nil || digest != request.AdmissionDigest || s.IssueSHA256 != request.SourceSHA ||
 		s.Identity != (admission.Identity{Project: request.ProjectID, Generation: request.Generation}) {
 		return false
 	}
-	for _, e := range request.SearchEvidence {
+	for i := range request.SearchEvidence {
+		e := &request.SearchEvidence[i]
 		if e.ExecutionID != request.ExecutionID || e.Point.Identity != s.Identity ||
 			e.AdmissionDigest != digest || e.Index != *request.SearchConfig || e.Model != s.Preset {
 			return false

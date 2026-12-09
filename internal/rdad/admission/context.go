@@ -12,6 +12,15 @@ import (
 	"errors"
 )
 
+// SelectionBindingDigest pins the bundle, provenance, and preset before an
+// Issue exists. Freeze still binds the actual Issue digest at admission.
+func SelectionBindingDigest(s *Selection) (string, error) {
+	binding := *s
+	binding.IssueSHA256 = hash(nil)
+	_, digest, err := Freeze(&binding)
+	return digest, err
+}
+
 var (
 	ErrInvalid = errors.New("invalid or mismatched RFC admission")
 	ErrDenied  = errors.New("current permission does not allow RFC input use")
@@ -43,7 +52,7 @@ type Selection struct {
 }
 
 // Freeze produces a detached snapshot and its digest for durable admission.
-func Freeze(s Selection) (snapshot Selection, digest string, err error) {
+func Freeze(s *Selection) (snapshot Selection, digest string, err error) {
 	if s.Identity.Project == "" || s.Identity.Generation < 1 || !validHash(s.IssueSHA256) ||
 		s.BundleID == "" || s.BundleVersion == "" || s.Preset.ID == "" || s.Preset.Version == "" ||
 		s.Preset.Route == "" || s.Preset.Deployment == "" || s.Preset.LimitMicros < 1 {
@@ -56,12 +65,13 @@ func Freeze(s Selection) (snapshot Selection, digest string, err error) {
 		}
 		seen[doc.ID] = true
 	}
-	s.Originals = append([]Original(nil), s.Originals...)
-	raw, err := json.Marshal(&s)
+	snapshot = *s
+	snapshot.Originals = append([]Original(nil), s.Originals...)
+	raw, err := json.Marshal(&snapshot)
 	if err != nil {
 		return Selection{}, "", err
 	}
-	return s, hash(raw), nil
+	return snapshot, hash(raw), nil
 }
 
 func validHash(s string) bool {
@@ -92,7 +102,7 @@ func PrepareOriginal(ctx context.Context, accepted *Selection, digest string, wh
 	if accepted == nil || check == nil || read == nil || ctx.Err() != nil {
 		return nil, ErrDenied
 	}
-	s, got, err := Freeze(*accepted)
+	s, got, err := Freeze(accepted)
 	if err != nil || digest != got || s.Identity != who || route != s.Preset.Route {
 		return nil, ErrInvalid
 	}

@@ -245,6 +245,18 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 		s.handleRemoteRFCRestart(w, r, user, id)
 		return
 	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/originals/"); ok {
+		s.handleRFCOriginal(w, r, user, id, action)
+		return
+	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/presets/"); ok {
+		s.handleRFCPreset(w, r, user, id, action)
+		return
+	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/bundles/"); ok {
+		s.handleRFCBundle(w, r, user, id, action)
+		return
+	}
 	if id, op, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/planning/"); ok {
 		if op == "contract" || op == "plan" || op == "start" {
 			s.handleInitialPlanning(w, r, user, id, op)

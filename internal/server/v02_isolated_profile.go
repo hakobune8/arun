@@ -59,7 +59,7 @@ func (v *v02IsolatedRuntime) attach(s *Server) {
 	s.projectGitHub, s.rfcAdmission, s.rfcRunner, s.rfcInspect = v.github, v.admission, v.runner, inspectModelRFC
 }
 
-func openV02IsolatedRuntime(p v02IsolatedProfile, roots *x509.CertPool, now func() time.Time, fixture projectGitHubClient) (*v02IsolatedRuntime, error) {
+func openV02IsolatedRuntime(p *v02IsolatedProfile, roots *x509.CertPool, now func() time.Time, fixture projectGitHubClient) (*v02IsolatedRuntime, error) {
 	if fixture == nil || now == nil || !now().Before(p.Local.EmbeddingBudget.Expires) ||
 		p.IndexWrites < 1 || p.IndexWrites > 128 || p.Searches < 1 || p.Searches > 128 ||
 		p.Local.EmbeddingBudget.TotalMicros < 1 || p.TotalModelBudgetMicros < p.Local.EmbeddingBudget.TotalMicros {
@@ -72,7 +72,8 @@ func openV02IsolatedRuntime(p v02IsolatedProfile, roots *x509.CertPool, now func
 	local.generation = make(map[admission.Identity]v02GenerationRoute, len(p.Projects))
 	githubRoutes := make(map[int64]v02GitHubRoute, len(p.Projects))
 	presets := make(map[string]bool, len(p.Projects))
-	for _, scope := range p.Projects {
+	for i := range p.Projects {
+		scope := &p.Projects[i]
 		g, r, id := scope.GitHub, scope.Generation, scope.Project.Identity
 		if g.Installation < 1 || g.Repository < 1 || g.FullName == "" ||
 			id.Project != "github-"+strconv.FormatInt(g.Repository, 10) ||
@@ -102,13 +103,14 @@ func openV02IsolatedRuntime(p v02IsolatedProfile, roots *x509.CertPool, now func
 	counters := v02Counters{dir: p.CounterDirectory, expires: local.EmbeddingBudget.Expires, now: now}
 	// Pin only routing and limits. Adapter credentials are supplied separately
 	// and are excluded from the persisted profile digest.
-	p.Local.QdrantKey, p.Local.EmbeddingKey = "", ""
-	p.Local.Projects = nil
-	raw, err := json.Marshal(p)
+	bound := *p
+	bound.Local.QdrantKey, bound.Local.EmbeddingKey = "", ""
+	bound.Local.Projects = nil
+	raw, err := json.Marshal(&bound)
 	if err != nil {
 		return nil, err
 	}
-	runtime, err := openV02LocalRuntime(local, roots, now)
+	runtime, err := openV02LocalRuntime(&local, roots, now)
 	if err != nil {
 		return nil, err
 	}
@@ -172,7 +174,7 @@ func (c v02Counters) bind(profile []byte) error {
 	if _, err = f.Write(digest[:]); err == nil {
 		err = f.Sync()
 	}
-	if err = errors.Join(err, f.Close()); err != nil {
+	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
 	return protectedfs.Publish(f.Name(), path)
@@ -204,14 +206,14 @@ type v02BoundIndex struct {
 	writes, searches int
 }
 
-func (q *v02BoundIndex) Upsert(ctx context.Context, cfg admission.IndexConfig, ref admission.PointRef, vector []float64) error {
+func (q *v02BoundIndex) Upsert(ctx context.Context, cfg *admission.IndexConfig, ref admission.PointRef, vector []float64) error {
 	if err := q.counters.reserve(ctx, "qdrant-upsert", q.writes); err != nil {
 		return err
 	}
 	return q.SearchIndex.Upsert(ctx, cfg, ref, vector)
 }
 
-func (q *v02BoundIndex) Search(ctx context.Context, cfg admission.IndexConfig, refs []admission.PointRef, vector []float64) ([]admission.PointRef, error) {
+func (q *v02BoundIndex) Search(ctx context.Context, cfg *admission.IndexConfig, refs []admission.PointRef, vector []float64) ([]admission.PointRef, error) {
 	if err := q.counters.reserve(ctx, "qdrant-search", q.searches); err != nil {
 		return nil, err
 	}

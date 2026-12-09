@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"testing"
@@ -87,7 +88,7 @@ func TestWP02LocalRFCAdmissionAndReservation(t *testing.T) {
 				if r.ReservedUnits != 1 || request.Admission == nil || request.AdmissionDigest != r.AdmissionDigest ||
 					request.Admission.BundleVersion != "1" || request.Admission.Preset.ID != preset ||
 					request.Admission.Preset.Deployment != preset+"-v1" || request.Admission.Preset.LimitMicros != limit ||
-					request.Issue.Body != issueBody || string(request.Originals["spec"]) != string(old) {
+					request.Issue.Body != issueBody || !bytes.Equal(request.Originals["spec"], old) {
 					t.Fatalf("wrong intake or reservation: %+v", request)
 				}
 				if tc.mode == "dispatch-revoked" && request.ProjectID == "github-20" {

@@ -38,6 +38,7 @@ type projectCatalog struct {
 	Registrars         []string                `json:"registrars"`
 	Projects           []projectSpec           `json:"projects"`
 	RemoteRepositories []remoteRepositoryGrant `json:"remoteRepositories,omitempty"`
+	RFCContext         *rfcContextConfig       `json:"rfcContext,omitempty"`
 	path               string
 }
 
@@ -146,6 +147,9 @@ func readProjectCatalog(path string) (*projectCatalog, error) {
 		ids[p.ID], grants[p.Config] = true, true
 	}
 	if err := validateRemoteGrants(cat.RemoteRepositories); err != nil {
+		return nil, err
+	}
+	if err := cat.validateRFCContext(); err != nil {
 		return nil, err
 	}
 	if err := cat.validateInitialPlanning(); err != nil {
@@ -311,7 +315,7 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	if path == "projects/remotes" || path == "projects/remotes/link" || path == "projects/remotes/unlink" ||
-		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.HasSuffix(path, "/rfc/decide") || strings.HasSuffix(path, "/rfc/stop") || strings.HasSuffix(path, "/rfc/restart") || strings.Contains(path, "/planning/")) {
+		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.Contains(path, "/rfc/") || strings.Contains(path, "/planning/")) {
 		s.handleRemoteProjects(w, r, user, strings.TrimPrefix(path, "projects/remotes"))
 		return
 	}

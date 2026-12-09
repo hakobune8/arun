@@ -4,6 +4,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"testing"
@@ -13,14 +14,19 @@ import (
 
 type localRFCIndex struct {
 	search func(admission.IndexConfig, []admission.PointRef) []admission.PointRef
+	upsert func(admission.PointRef)
 }
 
-func (i localRFCIndex) Upsert(context.Context, admission.IndexConfig, admission.PointRef, []float64) error {
-	return admission.ErrInvalid
+func (i localRFCIndex) Upsert(_ context.Context, _ *admission.IndexConfig, point admission.PointRef, _ []float64) error {
+	if i.upsert == nil {
+		return admission.ErrInvalid
+	}
+	i.upsert(point)
+	return nil
 }
 
-func (i localRFCIndex) Search(_ context.Context, cfg admission.IndexConfig, scope []admission.PointRef, _ []float64) ([]admission.PointRef, error) {
-	return i.search(cfg, scope), nil
+func (i localRFCIndex) Search(_ context.Context, cfg *admission.IndexConfig, scope []admission.PointRef, _ []float64) ([]admission.PointRef, error) {
+	return i.search(*cfg, scope), nil
 }
 
 func TestWP02LocalSearchFeedsRFCTwoOriginPaths(t *testing.T) {
@@ -84,7 +90,7 @@ func TestWP02LocalSearchFeedsRFCTwoOriginPaths(t *testing.T) {
 			f.s.rfcAdmission = local
 			runner := func(_ context.Context, req rfcRequest, receive func() error) (rfcResult, error) {
 				if len(req.SearchEvidence) != 1 || req.SearchEvidence[0].ExecutionID != req.ExecutionID ||
-					req.SearchEvidence[0].Point.Identity.Project != req.ProjectID || string(req.Originals["doc"]) != string(doc) ||
+					req.SearchEvidence[0].Point.Identity.Project != req.ProjectID || !bytes.Equal(req.Originals["doc"], doc) ||
 					f.rfc(req.Issue.RepositoryID).ReservedUnits != 1 {
 					t.Fatal("search evidence, original or reservation missing at mock dispatch")
 				}
