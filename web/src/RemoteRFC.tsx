@@ -3,7 +3,7 @@ import { explain } from './rdadApi'
 import type { T } from './rdadApi'
 import ExecutionStop from './ExecutionStop'
 
-import { rfcLabel, rfcNext } from './remoteRFCState'
+import { rfcAccounting, rfcLabel, rfcNext } from './remoteRFCState'
 import type { RFC, RFCDecisionAction, RFCProvenance } from './remoteRFCState'
 
 function SourceEvidence({evidence, t}: {evidence: RFCProvenance; t: T}) {
@@ -60,10 +60,12 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t, compact }: {
     finally { setBusy(false) }
   }
   const restricted = t('Check current source permissions to review this draft.', 'RFC 案を確認するには、資料の閲覧権限を確認してください。')
+  const accounting = rfcAccounting(rfc.accounting, t)
   if (compact && rfc.state === 'adopted') return <details className="rounded-os border border-line bg-panel p-4 text-sm">
     <summary className="cursor-pointer">{rfcLabel(rfc.state, t)}{rfc.version && <> <code>{rfc.version.slice(0, 8)}</code></>}</summary>
     {rfc.draft && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{rfc.draft.goal}</p>}
     {rfc.provenance && <SourceEvidence evidence={rfc.provenance} t={t}/>}
+    {accounting && <p className="mt-2" data-testid="rfc-accounting">{accounting}</p>}
     {rfc.draftRestricted && <p className="mt-2">{restricted}</p>}
   </details>
   const text = rfc.draftRestricted || rfc.state === 'canceled' && rfc.canRestart ? '' : rfcNext(rfc, t)
@@ -73,6 +75,7 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t, compact }: {
     {source && <a className="text-sm text-cyan-os underline [overflow-wrap:anywhere]" href={source.url} target="_blank" rel="noreferrer">
       {t('Source issue', '起点 Issue')} #{source.number} {source.title}</a>}
     {rfc.provenance && <SourceEvidence evidence={rfc.provenance} t={t}/>}
+    {accounting && <p className="text-sm" data-testid="rfc-accounting">{accounting}</p>}
     {rfc.draftRestricted && <p className="text-sm">{restricted}</p>}
     {rfc.draft && <div className="grid min-w-0 gap-3 [overflow-wrap:anywhere]">
       <p className="text-xs text-soft">{t('RFC draft', 'RFC 案')} <code>{rfc.version?.slice(0, 8)}</code></p>

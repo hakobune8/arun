@@ -83,6 +83,7 @@ type rfcDecision struct {
 
 type remoteRFCView struct {
 	Provenance       *rfcDraftProvenance `json:"provenance,omitempty"`
+	Accounting       string              `json:"accounting,omitempty"`
 	DraftRestricted  bool                `json:"draftRestricted,omitempty"`
 	State            string              `json:"state"`
 	SourceOperation  string              `json:"sourceOperation"`

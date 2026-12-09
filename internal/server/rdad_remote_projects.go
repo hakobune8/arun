@@ -375,7 +375,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 					if (view.RFC.Draft != nil || view.RFC.State == "ready") && s.requiresRFCReview(p.RFC) {
 						reviews = append(reviews, pendingRFCReview{position: len(list.Projects), rfc: p.RFC,
 							id:    admission.Identity{Project: p.ID, Generation: p.Generation},
-							owner: owner && (g.Planning == nil || initialSameIdentity(g.Planning.Owner, user.GitHubID, user.Login))})
+							owner: owner && live && identityOK && canOperate && (g.Planning == nil || initialSameIdentity(g.Planning.Owner, user.GitHubID, user.Login))})
 					}
 					deadline := p.RFC.Expires
 					if g.RFCPreparation != nil {
@@ -428,7 +428,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		if review.owner {
 			view.Provenance, _ = s.reviewRFC(review.rfc, user.Login, review.id)
 		}
-		if view.Provenance == nil {
+		if view.Provenance != nil {
+			view.Accounting = review.rfc.accountingStatus(r.Context())
+		} else {
 			view.Draft, view.DraftRestricted, view.CanDecide = nil, true, false
 			if view.Decision != nil {
 				decision := *view.Decision

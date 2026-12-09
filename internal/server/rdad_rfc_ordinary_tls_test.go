@@ -177,10 +177,10 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 	publish(projects[0], "2", "replacement original")
 	resume()
 
-	read := func(p project) *remoteRFCView {
+	read := func(p project, actor string) *remoteRFCView {
 		t.Helper()
 		var listing struct{ Projects []remoteProjectView }
-		if err := json.Unmarshal(call("GET", "", p.owner, nil, http.StatusOK), &listing); err != nil {
+		if err := json.Unmarshal(call("GET", "", actor, nil, http.StatusOK), &listing); err != nil {
 			t.Fatal(err)
 		}
 		for _, view := range listing.Projects {
@@ -192,16 +192,17 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 		return nil
 	}
 	proofs := make(map[int64]*rfcDraftProvenance)
+	accounted := map[string]string{"create": "reconciled", "read": "actual_cost_unknown"}
 	for _, p := range projects {
 		id := remoteID(p.repo)
-		rfc := read(p)
+		rfc := read(p, p.owner)
 		for rfc != nil && (rfc.State == "queued" || rfc.State == "running") {
 			select {
 			case <-ctx.Done():
 				t.Fatal("ordinary RFC worker did not complete")
 			case <-time.After(50 * time.Millisecond):
 			}
-			rfc = read(p)
+			rfc = read(p, p.owner)
 		}
 		if rfc == nil || rfc.State != "ready" || rfc.Provenance == nil || rfc.Provenance.SHA256 == "" ||
 			rfc.Provenance.Preset.Version != "1" || len(rfc.Provenance.Originals) != 1 ||
@@ -209,11 +210,17 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 			t.Fatalf("%s did not reach review with the pinned TLS inputs: %+v", id, rfc)
 		}
 		cost, err := rdad.ModelGatewayRFCAccounting(ctx, p.modelDir, rfc.Provenance.ExecutionID, "")
-		if err != nil || cost.Accounting != "actual_cost_unknown" || cost.ReservedCostMicros == nil || cost.Billing != nil {
+		if err != nil || cost.Accounting != "actual_cost_unknown" || cost.ReservedCostMicros == nil || cost.Billing != nil ||
+			cost.Observation == nil || cost.Observation.GatewayCallID == "" || rfc.Accounting != cost.Accounting {
 			t.Fatalf("%s did not hold the missing charge: %+v %v", id, cost, err)
 		}
+		if private := read(p, "operator"); private.Accounting != "" || private.Provenance != nil {
+			t.Fatalf("%s exposed an owner's RFC accounting status to another actor", id)
+		}
+		applyWP02TLSReceipt(t, ctx, p.modelDir, &cost, p.op == "read")
 		call("POST", "/"+id+"/rfc/decide", p.owner, map[string]any{"generation": 1, "version": rfc.Version, "action": "adopt"}, http.StatusOK)
-		if adopted := read(p); adopted == nil || adopted.State != "adopted" || !reflect.DeepEqual(adopted.Provenance, rfc.Provenance) {
+		if adopted := read(p, p.owner); adopted == nil || adopted.State != "adopted" || adopted.Accounting != accounted[p.op] ||
+			!reflect.DeepEqual(adopted.Provenance, rfc.Provenance) {
 			t.Fatalf("%s did not preserve the proof through its own decision", id)
 		}
 		proofs[p.repo] = rfc.Provenance
@@ -236,13 +243,17 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 	rebuild(first, "operator", proofs[second.repo].ExecutionID, http.StatusConflict)
 	for _, p := range projects {
 		rebuild(p, "operator", proofs[p.repo].ExecutionID, http.StatusNoContent)
-		if restored := read(p); restored == nil || restored.State != "adopted" || !reflect.DeepEqual(restored.Provenance, proofs[p.repo]) {
+		if restored := read(p, p.owner); restored == nil || restored.State != "adopted" || restored.Accounting != accounted[p.op] ||
+			!reflect.DeepEqual(restored.Provenance, proofs[p.repo]) {
 			t.Fatalf("%s lost its adopted RFC or search proof on rebuild and restart", remoteID(p.repo))
 		}
 	}
 	rebuild(second, "operator", proofs[second.repo].ExecutionID, http.StatusNoContent)
 	call("POST", "/"+remoteID(second.repo)+"/rfc/originals/revoke", "operator",
 		rfcOriginalInput{SchemaVersion: 1, Generation: 1, ID: "document", Version: "1"}, http.StatusOK)
+	if revoked := read(second, second.owner); revoked.Accounting != "" || !revoked.DraftRestricted {
+		t.Fatal("revocation did not remove accounting from the restricted draft view")
+	}
 	fixture.mu.Lock()
 	reads := fixture.reads
 	fixture.mu.Unlock()
@@ -256,6 +267,42 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 		!reflect.DeepEqual(fixture.generations, map[string]int{"fixture/create": 1, "fixture/read": 1}) {
 		t.Fatalf("unexpected external operations: GitHub %d/%d/%d, embeddings %d/%d, reads after revocation %d, search %d, upserts %d, points %d, generation %v",
 			gh.posts, gh.reads, gh.searches, fixture.passages, fixture.queries, fixture.reads-reads, fixture.searches, fixture.upserts, len(fixture.points), fixture.generations)
+	}
+}
+
+func applyWP02TLSReceipt(t *testing.T, ctx context.Context, directory string, cost *rdad.PreflightResult, periodOnly bool) {
+	t.Helper()
+	evidence := []byte("synthetic independent charge record for " + cost.Execution)
+	digest := fixtureHash(evidence)
+	name := "model-preflight-bill-" + cost.Execution + "-" + digest + ".evidence"
+	if err := os.WriteFile(filepath.Join(directory, name), evidence, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bill := map[string]any{"executionId": cost.Execution, "policySHA256": cost.Policy, "lineId": "fixture-bill",
+		"source": "meter", "tariffVersion": "v1", "currency": "USD", "amountMicros": 110, "evidenceSHA256": digest}
+	path := filepath.Join(directory, "bill.json")
+	if periodOnly {
+		bill["attribution"], bill["windowStart"], bill["windowEnd"] = "period_comparison", cost.ReservedAt.Add(-time.Second), time.Now().UTC()
+		saveRecoveryJSON(t, path, bill)
+		got, err := rdad.ModelGatewayRFCAccounting(ctx, directory, cost.Execution, "bill.json")
+		if got.Status != "awaiting_billing" || got.Comparison == nil || got.Billing != nil ||
+			!reflect.DeepEqual(got.ReservedCostMicros, cost.ReservedCostMicros) {
+			t.Fatalf("period evidence changed the open reservation: %+v %v", got, err)
+		}
+		return
+	}
+	bill["attribution"], bill["gatewayCallId"], bill["inputTokens"], bill["outputTokens"] = "individual", "different-call", 90, 10
+	saveRecoveryJSON(t, path, bill)
+	if _, err := rdad.ModelGatewayRFCAccounting(ctx, directory, cost.Execution, "bill.json"); err == nil {
+		t.Fatal("the individual charge was accepted for a different gateway call")
+	}
+	bill["gatewayCallId"] = cost.Observation.GatewayCallID
+	saveRecoveryJSON(t, path, bill)
+	for range 2 {
+		settled, err := rdad.ModelGatewayRFCAccounting(ctx, directory, cost.Execution, "bill.json")
+		if err != nil || settled.Accounting != "reconciled" || settled.Billing == nil || settled.ReservedCostMicros != nil {
+			t.Fatalf("the independent charge did not settle the matching reservation: %+v %v", settled, err)
+		}
 	}
 }
 
@@ -531,6 +578,7 @@ func (f *wp02TLSFixture) generation(w http.ResponseWriter, r *http.Request) {
 	}
 	f.generations[body.Model]++
 	draft := `{"goal":"fixture RFC","scope":["fixture scope"],"acceptance":["fixture acceptance"]}`
+	w.Header().Set("X-LiteLLM-Call-ID", "call-"+execution)
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "response", "status": "completed", "id": "response-" + execution,
 		"model": "backend/" + op, "usage": map[string]int{"input_tokens": 90, "output_tokens": 10},
 		"output": []any{map[string]any{"type": "message", "role": "assistant", "status": "completed",

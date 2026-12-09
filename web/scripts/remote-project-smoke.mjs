@@ -574,7 +574,7 @@ export async function checkPlanningRefresh(browser, origin) {
     await focus()
     await startPanel.getByText('後続 WP の既定モデルプリセット', {exact: true}).waitFor({state: 'hidden'})
 
-    project.rfc = {state: 'ready', version: 'rfc-v1', sourceOperation: 'fixture', canDecide: true,
+    project.rfc = {state: 'ready', version: 'rfc-v1', sourceOperation: 'fixture', canDecide: true, accounting: 'actual_cost_unknown',
       draft: {goal: '確認用の案', scope: ['scope'], acceptance: ['acceptance']},
       provenance: {executionId: 'execution-fixture', issueSha256: 'b'.repeat(64), admissionSha256: 'c'.repeat(64),
         bundle: {id: 'bundle', version: 'v1'}, preset: {id: 'response', version: 'v1'}, gatewayId: 'fixture-gateway',
@@ -589,9 +589,15 @@ export async function checkPlanningRefresh(browser, origin) {
     await sources.getByText('index-v1 / search-v1', {exact: true}).waitFor()
     const adopt = page.getByRole('button', {name: '採択', exact: true})
     await adopt.waitFor()
+    const accounting = page.getByTestId('rfc-accounting')
+    await accounting.filter({hasText: '実費未確定。運用担当者が明細を確認するまで予約を保持します。'}).waitFor()
+    project.rfc = {...project.rfc, accounting: 'reconciled'}
+    await focus()
+    await accounting.filter({hasText: '実費照合済み'}).waitFor()
     project.rfc = {state: 'ready', version: 'rfc-v1', sourceOperation: 'fixture', draftRestricted: true}
     await focus()
     await sources.waitFor({state: 'hidden'})
+    await accounting.waitFor({state: 'hidden'})
     await page.getByText('RFC 案を確認するには、資料の閲覧権限を確認してください。', {exact: true}).waitFor()
     assert.equal(await adopt.count(), 0)
   } finally {

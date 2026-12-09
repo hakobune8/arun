@@ -4,10 +4,12 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 
+	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
@@ -44,6 +46,22 @@ type rfcOriginalEvidence struct {
 	SHA256       string `json:"sha256"`
 	ChunkID      string `json:"chunkId,omitempty"`
 	SearchSHA256 string `json:"searchSha256,omitempty"`
+}
+
+func (k *remoteRFC) accountingStatus(ctx context.Context) string {
+	if ctx.Err() != nil || k.ModelBudgetDirectory == "" {
+		return "unavailable"
+	}
+	result, err := rdad.ModelGatewayRFCAccounting(ctx, k.ModelBudgetDirectory, k.ExecutionID, "")
+	if err != nil {
+		return "unavailable"
+	}
+	switch result.Accounting {
+	case "actual_cost_unknown", "usage_incomplete", "reconciled":
+		return result.Accounting
+	default:
+		return "unavailable"
+	}
 }
 
 func (s *Server) requiresRFCReview(k *remoteRFC) bool {
