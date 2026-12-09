@@ -195,7 +195,7 @@ func (c *Catalog) originalStoreID() string {
 
 func (c *Catalog) load() error {
 	marker := c.storage.file + ".initialized"
-	info, err := os.Lstat(c.storage.file)
+	_, err := os.Lstat(c.storage.file)
 	if errors.Is(err, os.ErrNotExist) {
 		// An existing empty directory is allowed for initial setup only.
 		// Keep a schema marker so a restart can distinguish a missing ledger.
@@ -219,26 +219,11 @@ func (c *Catalog) load() error {
 		}
 		return protectedfs.SyncParent(marker)
 	}
-	if err != nil || !info.Mode().IsRegular() || !protectedfs.Private(c.storage.file, info) || info.Size() > catalogMaxBytes {
-		return ErrInvalid
-	}
-	markerInfo, markerErr := os.Lstat(marker)
-	if markerErr != nil || !markerInfo.Mode().IsRegular() || !protectedfs.Private(marker, markerInfo) {
-		return ErrInvalid
-	}
-	f, err := os.Open(c.storage.file)
+	st, err := readSavedCatalog(c.storage.file)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, catalogMaxBytes+1))
-	if err != nil || len(raw) > catalogMaxBytes {
-		return ErrInvalid
-	}
-	var st savedCatalog
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.DisallowUnknownFields()
-	if d.Decode(&st) != nil || d.Decode(new(any)) != io.EOF || st.Schema != c.catalogSchema() || st.StoreID != c.originalStoreID() {
+	if st.Schema != c.catalogSchema() || st.StoreID != c.originalStoreID() {
 		return ErrInvalid
 	}
 	for i := range st.Originals {
@@ -302,6 +287,67 @@ func (c *Catalog) load() error {
 		c.pending[v.Identity] = catalogRequest{v.Actor, v.Selection}
 	}
 	c.history = st.History
+	return nil
+}
+
+func readSavedCatalog(path string) (savedCatalog, error) {
+	var st savedCatalog
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !protectedfs.Private(path, info) || info.Size() > catalogMaxBytes {
+		return st, ErrInvalid
+	}
+	marker := path + ".initialized"
+	markerInfo, err := os.Lstat(marker)
+	if err != nil || !markerInfo.Mode().IsRegular() || !protectedfs.Private(marker, markerInfo) {
+		return st, ErrInvalid
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return st, err
+	}
+	defer f.Close()
+	raw, err := io.ReadAll(io.LimitReader(f, catalogMaxBytes+1))
+	if err != nil || len(raw) > catalogMaxBytes {
+		return st, ErrInvalid
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&st) != nil || d.Decode(new(any)) != io.EOF {
+		return savedCatalog{}, ErrInvalid
+	}
+	return st, nil
+}
+
+// CheckStoredPreset reads the Controller's atomic catalog snapshot. It exposes
+// no originals and does not open a second writer or the original object store.
+// The caller separately verifies the active project and work grant.
+func CheckStoredPreset(directory string, id Identity, preset *Preset) error {
+	if !filepath.IsAbs(directory) || !validCatalogIdentity(id) || preset == nil || !preset.valid() {
+		return ErrDenied
+	}
+	st, err := readSavedCatalog(filepath.Join(directory, "catalog.json"))
+	if err != nil || st.Schema != 2 || !validHash(st.StoreID) {
+		return ErrDenied
+	}
+	key := presetKey(id, preset.ID, preset.Version)
+	for _, revoked := range st.Revoked {
+		if revoked == key {
+			return ErrDenied
+		}
+	}
+	found := false
+	for i := range st.Presets {
+		entry := &st.Presets[i]
+		if entry.Identity == id && entry.ID == preset.ID && entry.Version == preset.Version {
+			if found || !entry.Equal(preset) {
+				return ErrDenied
+			}
+			found = true
+		}
+	}
+	if !found {
+		return ErrDenied
+	}
 	return nil
 }
 

@@ -142,7 +142,7 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 		g.Pricing.MaxCostMicros == nil || *g.Pricing.MaxCostMicros > wp.LimitMicros {
 		return errors.New("RFC model grant does not match the pinned WP-02 admission, route, deployment or limit")
 	}
-	if wp != nil && wp.Profile != nil && !g.matchesPresetProfile(wp.Profile) {
+	if wp != nil && wp.Profile != nil && !g.matchesPresetProfile(wp.Profile, RFCResponsesHarnessVersion) {
 		return errors.New("RFC model grant exceeds or differs from the issued WP-02 model profile")
 	}
 	if limits := j.input.Limits; limits != nil &&
@@ -153,9 +153,9 @@ func (j *rfcModelJob) validateGrant(g *gatewayGrant) error {
 	return nil
 }
 
-func (g *gatewayGrant) matchesPresetProfile(p *admission.ModelProfile) bool {
+func (g *gatewayGrant) matchesPresetProfile(p *admission.ModelProfile, harness string) bool {
 	c := &g.Controls
-	return p.Valid() && p.HarnessVersion == RFCResponsesHarnessVersion &&
+	return p.Valid() && p.HarnessVersion == harness &&
 		p.GatewayID == c.GatewayID && p.Model == g.Model && p.ModelVersion == c.ModelVersion &&
 		p.HarnessVersion == c.HarnessVersion && p.DataClass == c.DataClass && p.Currency == g.Pricing.Currency &&
 		c.ContextTokens >= g.InputTokenCap+g.OutputTokenCap && c.ContextTokens <= p.ContextTokens &&
@@ -302,7 +302,7 @@ func InspectModelGatewayRFC(ctx context.Context, directory, execution string, in
 func runRFCModel(ctx context.Context, directory, execution string, input *RFCModelInput, authorize func() error, roots *x509.CertPool, inspect bool) (RFCModelOutcome, error) {
 	base := filepath.Join(directory, "model-rfc-"+execution)
 	job := rfcModelJob{input: *input, authorize: authorize, draftFile: base + ".json", claim: base + ".claim"}
-	result, err := runGateway(ctx, directory, execution, "", roots, inspect, false, &job)
+	result, err := runGateway(ctx, directory, execution, "", roots, inspect, false, &job, nil)
 	job.outcome.Status = result.Status
 	return job.outcome, err
 }
@@ -311,5 +311,5 @@ func runRFCModel(ctx context.Context, directory, execution string, input *RFCMod
 // It cannot admit a new model call and never returns draft content.
 func ModelGatewayRFCAccounting(ctx context.Context, directory, execution, billingFile string) (PreflightResult, error) {
 	job := rfcModelJob{accounting: true, claim: filepath.Join(directory, "model-rfc-"+execution+".claim")}
-	return runGateway(ctx, directory, execution, billingFile, nil, billingFile == "", false, &job)
+	return runGateway(ctx, directory, execution, billingFile, nil, billingFile == "", false, &job, nil)
 }

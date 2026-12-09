@@ -2,6 +2,7 @@ package rdad
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/hakobune8/arun/internal/rdad/admission"
+
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 	"github.com/hakobune8/arun/internal/rdad/verify"
@@ -21,22 +24,24 @@ import (
 
 const builderWP = "WP-03"
 const webStaticDir = "internal/server/static/"
+const ProposalResponsesHarnessVersion = "arun-wp-proposal-responses-v1"
 
 // A Builder authorization binds the frozen input and destination to one
 // execution. The budget goal and the RDAD plan can have different identifiers.
 type modelProposalBinding struct {
-	PhaseGrant    string `json:"phaseGrant"`
-	PlanOwner     string `json:"planOwner,omitempty"`
-	PlanSHA256    string `json:"planSHA256"`
-	IssueSHA256   string `json:"issueSHA256"`
-	ContextSHA256 string `json:"contextSHA256"`
-	Inbox         string `json:"inbox"`
-	ProjectID     string `json:"projectId"`
-	WP            string `json:"wp"`
-	Revision      int    `json:"revision"`
-	BaseSHA       string `json:"baseSHA"`
-	ContractIndex int    `json:"contractIndex,omitempty"`
-	WebAssets     bool   `json:"webAssets,omitempty"`
+	PhaseGrant    string                `json:"phaseGrant"`
+	PlanOwner     string                `json:"planOwner,omitempty"`
+	PlanSHA256    string                `json:"planSHA256"`
+	IssueSHA256   string                `json:"issueSHA256"`
+	ContextSHA256 string                `json:"contextSHA256"`
+	Inbox         string                `json:"inbox"`
+	ProjectID     string                `json:"projectId"`
+	WP            string                `json:"wp"`
+	Revision      int                   `json:"revision"`
+	BaseSHA       string                `json:"baseSHA"`
+	ContractIndex int                   `json:"contractIndex,omitempty"`
+	WebAssets     bool                  `json:"webAssets,omitempty"`
+	Preset        *admission.VersionRef `json:"preset,omitempty"`
 	phaseDigest   string
 }
 
@@ -67,6 +72,9 @@ func (b *modelProposalBinding) validate() error {
 		b.Revision < 1 || !gitSHA.MatchString(b.BaseSHA) || b.ContractIndex < 0 {
 		return errors.New("invalid model proposal authorization")
 	}
+	if b.Preset != nil && (!identifier.MatchString(b.Preset.ID) || !identifier.MatchString(b.Preset.Version)) {
+		return errors.New("invalid model proposal preset reference")
+	}
 	return nil
 }
 
@@ -78,7 +86,20 @@ type modelProposalJob struct {
 	staged    string
 	webAssets string
 	phase     *Controller
+	admission *ModelProposalAdmission
 }
+
+// ModelProposalAdmission names the scope and exact preset of an independently
+// approved WP request. The Controller must recheck current rights before sending.
+type ModelProposalAdmission struct {
+	Scope      admission.Identity
+	PhaseID    string
+	PhaseGrant string
+	StateDir   string
+	Preset     *admission.Preset
+}
+
+type ModelProposalAuthorizer func(context.Context, *ModelProposalAdmission) error
 
 type modelProposalPhase struct {
 	Directory            string `json:"directory"`
@@ -135,6 +156,10 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 		return nil, errors.New("model proposal work package absent from plan")
 	}
 	wp := &plan.Packages[index]
+	admitted, err := g.proposalPreset(&plan, wp, &installed)
+	if err != nil {
+		return nil, err
+	}
 	if b.Revision > len(wp.Attempts) || b.ContractIndex > len(wp.RecheckContracts) || (b.Revision == 1 && b.BaseSHA != wp.BaseSHA) {
 		return nil, errors.New("model proposal revision, base or contract is not approved")
 	}
@@ -182,7 +207,22 @@ func loadModelProposal(g *gatewayGrant, execution, policy string) (*modelProposa
 			IssueSHA256: b.IssueSHA256, PromptSHA256: hex.EncodeToString(promptHash[:])}}
 	phase := &Controller{dir: filepath.Join(installed.Directory, "controller"), plan: plan, planSHA: b.PlanSHA256, ProjectID: b.ProjectID}
 	return &modelProposalJob{proposal: p, revision: revision, prompt: prompt, inbox: inbox,
-		staged: filepath.Join(g.Directory, stem+"-proposal.json"), webAssets: webAssets, phase: phase}, nil
+		staged: filepath.Join(g.Directory, stem+"-proposal.json"), webAssets: webAssets, phase: phase, admission: admitted}, nil
+}
+
+func (g *gatewayGrant) proposalPreset(plan *Plan, wp *Package, phase *modelProposalPhase) (*ModelProposalAdmission, error) {
+	b := g.Builder
+	p := wp.ModelPreset
+	if plan.ModelScope == nil && p == nil && b.Preset == nil {
+		return nil, nil
+	}
+	if plan.ModelScope == nil || p == nil || b.Preset == nil || b.Preset.ID != p.ID || b.Preset.Version != p.Version ||
+		g.Endpoint != p.Route || g.ResolvedModel != p.Deployment || g.Pricing.MaxCostMicros == nil ||
+		*g.Pricing.MaxCostMicros > p.LimitMicros || !g.matchesPresetProfile(p.Profile, ProposalResponsesHarnessVersion) {
+		return nil, errors.New("model proposal grant does not match the work package's approved preset")
+	}
+	return &ModelProposalAdmission{Scope: *plan.ModelScope, PhaseID: b.ProjectID, PhaseGrant: b.PhaseGrant,
+		StateDir: phase.Directory, Preset: p}, nil
 }
 
 func isGeneratedWebAsset(path string) bool {

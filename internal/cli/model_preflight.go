@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/server"
 	"github.com/spf13/cobra"
 )
 
@@ -95,7 +96,7 @@ The loopback mode uses no cluster or production model credential.`,
 				}
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]string{"executionId": builderExecution, "status": "plan_amendment_active"})
 			}
-			result, err := rdad.ModelGatewayProposal(cmd.Context(), builderDir, builderExecution, builderBilling, builderInspect)
+			result, err := rdad.ModelGatewayProposal(cmd.Context(), builderDir, builderExecution, builderBilling, builderInspect, server.AuthorizeModelProposal)
 			if result.Status != "" {
 				if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(result); writeErr != nil {
 					return writeErr

@@ -112,7 +112,7 @@ func (r *rfcContextRuntime) attach(s *Server) {
 		if request.Admission == nil {
 			return runModelRFC(ctx, request, authorize)
 		}
-		if !r.presetAllowed(request.Admission.Identity, request.Admission.Preset) {
+		if preset := &request.Admission.Preset; !r.presetAllowed(request.Admission.Identity, *preset) || preset.Profile.HarnessVersion != rdad.RFCResponsesHarnessVersion {
 			return request.modelResult(rdad.RFCModelOutcome{}, nil, true)
 		}
 		return runBoundModelRFC(ctx, &request, authorize, func(ctx context.Context, directory, execution string, input *rdad.RFCModelInput, authorize func() error) (rdad.RFCModelOutcome, error) {
@@ -263,8 +263,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		return nil, err
 	}
 	presetAllowed := func(id admission.Identity, p admission.Preset) bool {
-		return p.Profile.Valid() && p.Route == c.ResponsesEndpoint && p.Profile.GatewayID == c.GatewayID &&
-			p.Profile.HarnessVersion == rdad.RFCResponsesHarnessVersion && p.Profile.DataClass == scopes[id].grant.DataClass
+		return c.allowsPreset(scopes[id].grant.DataClass, &p)
 	}
 	check := func(ctx context.Context, id admission.Identity, doc admission.Original, preset admission.Preset, perm admission.Permission) error {
 		_, query, ok := current(id, false)
@@ -283,7 +282,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 				return admission.ErrDenied
 			}
 		default:
-			if !presetAllowed(id, preset) {
+			if !presetAllowed(id, preset) || preset.Profile.HarnessVersion != rdad.RFCResponsesHarnessVersion {
 				return admission.ErrDenied
 			}
 		}
@@ -294,7 +293,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		requireSearch: func(id admission.Identity) bool { return scopes[id].grant.Search },
 		selectForActor: func(id admission.Identity, actor string) (admission.Selection, error) {
 			selection, err := cat.Candidate(actor, id)
-			if err != nil || !presetAllowed(id, selection.Preset) {
+			if err != nil || !presetAllowed(id, selection.Preset) || selection.Preset.Profile.HarnessVersion != rdad.RFCResponsesHarnessVersion {
 				return admission.Selection{}, admission.ErrDenied
 			}
 			return selection, nil
@@ -306,6 +305,12 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		search:            &admission.SearchFlow{Check: check, Read: cat.Read, EmbedScoped: embedding.Execute, Index: index},
 	}
 	return &rfcContextRuntime{admission: l, catalog: cat, embedding: embedding, modelCA: modelCA, presetAllowed: presetAllowed}, nil
+}
+
+func (c *rfcContextConfig) allowsPreset(dataClass string, p *admission.Preset) bool {
+	return c != nil && dataClass != "" && p != nil && p.Profile.Valid() && p.Route == c.ResponsesEndpoint &&
+		p.Profile.GatewayID == c.GatewayID && p.Profile.DataClass == dataClass &&
+		(p.Profile.HarnessVersion == rdad.RFCResponsesHarnessVersion || p.Profile.HarnessVersion == rdad.ProposalResponsesHarnessVersion)
 }
 
 func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope, forPresetView bool) (owner string, query, ok bool) {

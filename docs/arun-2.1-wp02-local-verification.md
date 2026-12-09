@@ -82,7 +82,7 @@ WP-02 の製品側には、通常の Controller への受付・認可の接続�
 
 採用済み RFC から実装計画へ進んだ所管者の画面に、現行の登録世代で承認済みの既定プリセット ID・版を表示する。新版の承認は今後の既定候補へ反映し、RFC 受付時に固定した版と履歴を保つ。プリセットの失効後は既定候補の表示を消す。設定が有効であれば、RFC 準備許可の終了後も表示を参照できる。
 
-`TestWP02OrdinaryControllerContextIntake` は2案件の候補、RFC の受付版と後続の既定版、失効、所管者以外への非表示を確認する。両 Gate を承認しても独立した実行許可が無い場合は実装開始 API が 403 を返す。ブラウザーの Fixture はプリセット ID・版と、実行許可が無い画面で開始操作が出ないことを確認する。各 WP のモデル送信に対する版と許可の照合、および実費または欠測の確認は引き続き受入判定に残る。
+`TestWP02OrdinaryControllerContextIntake` は2案件の候補、RFC の受付版と後続の既定版、失効、所管者以外への非表示を確認する。両 Gate を承認しても独立した実行許可が無い場合は実装開始 API が 403 を返す。ブラウザーの Fixture はプリセット ID・版と、実行許可が無い画面で開始操作が出ないことを確認する。
 
 ### AC-04 のプリセット版と RFC 生成許可の照合
 
@@ -91,3 +91,11 @@ WP-02 の製品側には、通常の Controller への受付・認可の接続�
 Controller は受付で固定したプロファイルと、実行許可の接続先・版・区分・上限を予約前に照合する。Harness は `arun-rfc-responses-v1` に固定し、版の差し替え、Context の超過、狭すぎる上流 Context、入出力・時間・呼出・費用の超過を拒否する。元の保護台帳と照合済み証拠の読み戻しは引き続き可能。通常経路の未送信受付には、承認済みプロファイル付きのプリセット版が必要。
 
 `TestWP02V02CandidateFromGitHubFixtureToBoundTLS` の2プリセットは同じ LiteLLM Responses の TLS Fixture で各配備を使用する。一方の保護許可でモデル版を差し替えた試験では、その案件の Responses 送信が0件で別案件が案を保存した。`TestWP02ModelPinnedDispatchAndIndependentAccounting` は版と上限の不一致で予約・送信とも0件、正常時の送信1件、費用欠測での予約保持、独立明細照合と再送なしを確認する。実配備の制御証拠、実費、後続 WP のモデル提案の版照合はこの Fixture の範囲外。
+
+### AC-04 の後続 WP のモデル提案許可
+
+対象案件で提案を扱う保護計画には `plan.modelScope` で登録世代を指定する。モデル送信を許可する WP は `modelPreset` にカタログ発行済みのプリセット版と設定を固定し、別途発行される Builder 許可の `builder.preset` に同じ ID・版を指定する。モデル提案用 Harness の識別子は `arun-wp-proposal-responses-v1`。RFC 生成の Harness 版は引き続き RFC 準備に適用する。後続 WP の表示用既定候補から実行許可を発行する処理は発生しない。
+
+`model-proposal` は初回送信前に対象 WP・基点・計画版、配備・モデル版・Harness・上限、現行の `ARUN_RDAD_PROJECTS` にある登録世代とフェーズ、GitHub リポジトリ権限、カタログの失効状態を照合する。登録や失効の検査には読み取り専用のスナップショットを使う。未送信の許可欠落・版不一致・失効では新しい予約は0件。確定済みの送信記録、使用量、費用欠測と予約は従来の台帳で照合する。
+
+`TestModelGatewayProposalFeedsNative` の scoped ケースは保護計画・Builder 許可と版が一致する経路を TLS Fixture まで通し、版の欠落・不一致、現行許可の拒否、送信後の再照合を検査する。`TestWP02OrdinaryControllerContextIntake` は Controller の登録世代、現在の GitHub 権限と、HTTP で失効させたプリセットの反映を確認する。実 GitHub・LiteLLM・費用の確認では #481 の既存証拠を参照し、追加の実行には対象環境について新しい枠の承認を得る。

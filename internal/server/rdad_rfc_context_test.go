@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -268,6 +269,7 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	}
 	testWP02PlanningDeniesStartWithoutGrant(t, f, &live.RemoteRepositories[1])
 	verifyDefault(planning(20, "owner-b", 102), wantB)
+	testWP02ProposalRechecksPreset(t, f, live, &live.RemoteRepositories[1])
 	f.call("POST", "/github-10/rfc/presets/revoke", "operator", rfcPresetInput{
 		SchemaVersion: 1, Generation: a.Generation, ID: wantA.ID, Version: wantA.Version,
 	}, http.StatusNoContent)
@@ -298,6 +300,58 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	if _, err := r.catalog.Candidate("owner-b", b); err == nil {
 		t.Fatal("showing the default reopened an expired RFC execution grant")
 	}
+}
+
+func testWP02ProposalRechecksPreset(t *testing.T, f *issueFixture, catalog *projectCatalog, grant *remoteRepositoryGrant) {
+	t.Helper()
+	record, err := f.s.readRemoteRecord(grant.RepositoryID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &record.Generations[len(record.Generations)-1]
+	id := admission.Identity{Project: p.ID, Generation: p.Generation}
+	plan := rdad.Plan{Packages: []rdad.Package{{Attempts: []rdad.Revision{{ProposalPaths: []string{"fixture.txt"}}}}}}
+	if f.s.initialModelScopeMatches(p, grant, &plan) {
+		t.Fatal("a scoped phase with proposal work accepted a plan without a model scope")
+	}
+	plan.ModelScope = &id
+	if !f.s.initialModelScopeMatches(p, grant, &plan) {
+		t.Fatal("the independently installed plan could not bind the current generation")
+	}
+	spec := catalog.phaseSpec(grant.Planning.Phase)
+	stateDir := rdadtest.PrivateTempDir(t)
+	binding := projectRegistration{ID: spec.ID, Config: spec.Config, State: stateDir, PlanningOnly: true}
+	saveRecoveryJSON(t, filepath.Join(catalog.Directory, spec.ID+".json"), &binding)
+	p.LegacyProjectID = spec.ID
+	now := time.Now().UTC()
+	p.Planning.Start = &initialStartRecord{Phase: spec.ID, StartedAt: &now}
+	if err := f.s.writeRemoteRecord(grant.RepositoryID, record); err != nil {
+		t.Fatal(err)
+	}
+	preset := p.RFC.Admission.Preset
+	profile := *preset.Profile
+	profile.HarnessVersion = rdad.ProposalResponsesHarnessVersion
+	preset.ID, preset.Profile = "wp-proposal", &profile
+	path := "/" + p.ID + "/rfc/presets/"
+	f.call("POST", path+"issue", "operator", rfcPresetInput{SchemaVersion: 1, Generation: id.Generation,
+		ID: preset.ID, Version: preset.Version, Profile: &profile, Deployment: preset.Deployment, LimitMicros: preset.LimitMicros}, http.StatusNoContent)
+	req := rdad.ModelProposalAdmission{Scope: id, PhaseID: spec.ID, PhaseGrant: spec.Config, StateDir: stateDir, Preset: &preset}
+	check := func(request *rdad.ModelProposalAdmission, want error) {
+		t.Helper()
+		if err := f.s.authorizeModelProposal(context.Background(), request); !errors.Is(err, want) {
+			t.Fatalf("current model proposal authorization: got %v, want %v", err, want)
+		}
+	}
+	check(&req, nil)
+	wrongGeneration := req
+	wrongGeneration.Scope.Generation--
+	check(&wrongGeneration, rdad.ErrForbidden)
+	f.gh.deny = true
+	check(&req, rdad.ErrForbidden)
+	f.gh.deny = false
+	f.call("POST", path+"revoke", "operator", rfcPresetInput{SchemaVersion: 1, Generation: id.Generation,
+		ID: preset.ID, Version: preset.Version}, http.StatusNoContent)
+	check(&req, rdad.ErrForbidden)
 }
 
 func testWP02PlanningDeniesStartWithoutGrant(t *testing.T, f *issueFixture, grant *remoteRepositoryGrant) {

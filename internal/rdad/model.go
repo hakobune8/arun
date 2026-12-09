@@ -4,6 +4,7 @@ package rdad
 import (
 	"time"
 
+	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 )
@@ -11,19 +12,21 @@ import (
 // Plan is installed by the owner, outside the candidate repository. Operations on
 // the HTTP interface can only name work and revisions covered by this grant.
 type Plan struct {
-	Goal       string       `json:"goal"`
-	Phase      string       `json:"phase"`
-	Version    string       `json:"version"`
-	Owner      string       `json:"owner"`
-	Expires    time.Time    `json:"expires"`
-	Revoked    bool         `json:"revoked,omitempty"`
-	Operations []string     `json:"operations"`
-	Budget     int64        `json:"budget"`
-	Delegates  []Delegation `json:"delegates,omitempty"`
-	Packages   []Package    `json:"packages"`
+	ModelScope *admission.Identity `json:"modelScope,omitempty"`
+	Goal       string              `json:"goal"`
+	Phase      string              `json:"phase"`
+	Version    string              `json:"version"`
+	Owner      string              `json:"owner"`
+	Expires    time.Time           `json:"expires"`
+	Revoked    bool                `json:"revoked,omitempty"`
+	Operations []string            `json:"operations"`
+	Budget     int64               `json:"budget"`
+	Delegates  []Delegation        `json:"delegates,omitempty"`
+	Packages   []Package           `json:"packages"`
 }
 
 type Package struct {
+	ModelPreset      *admission.Preset `json:"modelPreset,omitempty"`
 	Publication      *PublicationGrant `json:"publication,omitempty"`
 	ID               string            `json:"id"`
 	BaseSHA          string            `json:"baseSHA"`

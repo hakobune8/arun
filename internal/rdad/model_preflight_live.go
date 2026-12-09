@@ -815,12 +815,12 @@ func modelGatewayPreflightMode(ctx context.Context, directory, execution, billin
 
 // ModelGatewayProposal obtains a Builder proposal under the same goal ledger as
 // the fixed probe. Inspection never sends or publishes an edit proposal.
-func ModelGatewayProposal(ctx context.Context, directory, execution, billingFile string, inspect bool) (PreflightResult, error) {
-	return runApprovedGateway(ctx, directory, execution, billingFile, nil, inspect, true)
+func ModelGatewayProposal(ctx context.Context, directory, execution, billingFile string, inspect bool, authorize ModelProposalAuthorizer) (PreflightResult, error) {
+	return runGateway(ctx, directory, execution, billingFile, nil, inspect, true, nil, authorize)
 }
 
 func runApprovedGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool) (PreflightResult, error) {
-	return runGateway(ctx, directory, execution, billingFile, roots, inspect, builder, nil)
+	return runGateway(ctx, directory, execution, billingFile, roots, inspect, builder, nil, nil)
 }
 
 func gatewayExecutionFits(g, goal *gatewayGrant, left gatewayBalance, calls int, reserve int64, deadline time.Time) bool {
@@ -828,7 +828,7 @@ func gatewayExecutionFits(g, goal *gatewayGrant, left gatewayBalance, calls int,
 		left.cost >= reserve && (g.Pricing.GPUCallMillisCap == nil || left.gpu >= *g.Pricing.GPUCallMillisCap) && deadline.Before(g.Expires)
 }
 
-func runGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool, rfc *rfcModelJob) (PreflightResult, error) {
+func runGateway(ctx context.Context, directory, execution, billingFile string, roots *x509.CertPool, inspect, builder bool, rfc *rfcModelJob, authorizeProposal ModelProposalAuthorizer) (PreflightResult, error) {
 	var empty PreflightResult
 	if inspect && billingFile != "" {
 		return empty, errors.New("inspection cannot import billing")
@@ -1047,6 +1047,29 @@ func runGateway(ctx context.Context, directory, execution, billingFile string, r
 		}
 		if _, err := mountedGatewayBearer(g.KeyFile); err != nil {
 			return empty, err
+		}
+		if job != nil && job.admission != nil {
+			if authorizeProposal == nil {
+				return result, ErrForbidden
+			}
+			if err := authorizeProposal(ctx, job.admission); err != nil {
+				return result, err
+			}
+			current, err := readModelProposalPhase(g.Builder)
+			inbox, inboxErr := filepath.EvalSymlinks(current.ProposalDirectory)
+			if err != nil || current.Plan.Revoked || !current.Plan.MatchesDigest(job.proposal.Model.PlanSHA256) ||
+				current.Directory != job.admission.StateDir || inboxErr != nil || inbox != job.inbox {
+				return result, ErrForbidden
+			}
+			deadline = time.Now().Add(time.Duration(g.TimeoutSeconds) * time.Second)
+			if ctx.Err() != nil || !deadline.Before(job.phase.plan.Expires) ||
+				!gatewayExecutionFits(g, goal, left, len(ledger.Calls), reserve, deadline) {
+				result.Status = "blocked"
+				return result, ErrForbidden
+			}
+			if err := job.awaiting(); err != nil {
+				return result, err
+			}
 		}
 		if rfc != nil {
 			if err := rfc.admit(); err != nil {

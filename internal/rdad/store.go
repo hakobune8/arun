@@ -71,6 +71,9 @@ func validatePlan(p *Plan) error {
 		len(p.Packages) == 0 || len(p.Packages) > 256 {
 		return fmt.Errorf("%w: goal, phase, owner, version, expiry, budget or packages", ErrInvalid)
 	}
+	if p.ModelScope != nil && (!rfcProjectID.MatchString(p.ModelScope.Project) || p.ModelScope.Generation < 1) {
+		return fmt.Errorf("%w: invalid project generation for model presets", ErrInvalid)
+	}
 	known := make(map[string]bool, len(p.Packages))
 	for i := range p.Packages {
 		wp := &p.Packages[i]
@@ -79,6 +82,12 @@ func validatePlan(p *Plan) error {
 			return fmt.Errorf("%w: package %q has invalid identity, base or revisions", ErrInvalid, wp.ID)
 		}
 		known[wp.ID] = true
+		if preset := wp.ModelPreset; preset != nil && (p.ModelScope == nil ||
+			!identifier.MatchString(preset.ID) || !identifier.MatchString(preset.Version) ||
+			preset.LimitMicros <= 0 || preset.Route == "" || preset.Deployment == "" || !preset.Profile.Valid() ||
+			preset.Profile.HarnessVersion != ProposalResponsesHarnessVersion) {
+			return fmt.Errorf("%w: package %s model preset", ErrInvalid, wp.ID)
+		}
 		if wp.Publication != nil {
 			if err := wp.Publication.Validate(); err != nil {
 				return fmt.Errorf("%w: package %s publication: %v", ErrInvalid, wp.ID, err)
