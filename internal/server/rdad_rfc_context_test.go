@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 	"time"
@@ -49,6 +50,12 @@ func (s *rfcContextFixtureStore) ReadOriginal(_ context.Context, key, version st
 }
 
 func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
+	t.Run("evidence after rebuild", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, false) })
+	t.Run("revoked before decision", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, true) })
+}
+
+func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision bool) {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("local catalog locks require Linux or macOS")
 	}
@@ -216,6 +223,45 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	if modelCalls != 3 || f.rfc(10).State != "ready" || f.rfc(20).State != "ready" || f.rfc(30).State != "ready" {
 		t.Fatalf("expected two scoped drafts and a legacy draft, got %d sends", modelCalls)
 	}
+	proofA := wp02ActiveRFC(t, f, a.Project, "owner-a").Provenance
+	if proofA == nil || proofA.Bundle.Version != "1" || proofA.Preset.Version != "1" || proofA.GatewayID != config.GatewayID ||
+		proofA.Deployment != "deployment-1" || len(proofA.Originals) != 1 || proofA.Originals[0].Version != "1" ||
+		proofA.Originals[0].Source != "synthetic:fixture" || proofA.Originals[0].SHA256 != fixtureHash(original) || proofA.IndexSHA256 != "" {
+		t.Fatalf("the create draft did not expose its frozen direct sources: %+v", proofA)
+	}
+	k := f.rfc(20)
+	proofB := wp02ActiveRFC(t, f, b.Project, "owner-b").Provenance
+	if len(k.SearchEvidence) != 1 || proofB == nil || proofB.IssueSHA256 != k.SourceSHA || proofB.AdmissionSHA256 != k.AdmissionDigest ||
+		proofB.ExecutionID != k.ExecutionID || proofB.IndexSHA256 != k.SearchConfig.Digest() || len(proofB.Originals) != 1 ||
+		proofB.SHA256 == "" || proofB.SHA256 != k.ProvenanceSHA256 || proofB.SHA256 != proofB.digest() ||
+		proofB.Originals[0].SearchSHA256 != k.SearchEvidence[0].Digest() || proofB.Originals[0].ChunkID != k.SearchEvidence[0].Point.ChunkID ||
+		proofB.Originals[0].SHA256 != proofA.Originals[0].SHA256 || proofB.Preset.ID == proofA.Preset.ID {
+		t.Fatalf("the read draft did not expose its scoped search record: %+v", proofB)
+	}
+	if view := wp02ActiveRFC(t, f, b.Project, "operator"); view.Draft != nil || view.Provenance != nil || !view.DraftRestricted {
+		t.Fatal("a repository operator could read the owner's scoped RFC or evidence")
+	}
+	if revokeBeforeDecision {
+		f.call("POST", "/github-20/rfc/originals/revoke", "operator", rfcOriginalInput{SchemaVersion: 1, Generation: b.Generation,
+			ID: "fixture", Version: "1"}, http.StatusOK)
+		view := wp02ActiveRFC(t, f, b.Project, "owner-b")
+		if view.Draft != nil || view.Provenance != nil || view.CanDecide || !view.DraftRestricted {
+			t.Fatal("the draft exposed restricted content or decision actions after revocation")
+		}
+		f.call("POST", "/github-20/rfc/decide", "owner-b", map[string]any{
+			"generation": 2, "version": k.Version, "action": "adopt",
+		}, http.StatusForbidden)
+		if !reflect.DeepEqual(wp02ActiveRFC(t, f, a.Project, "owner-a").Provenance, proofA) ||
+			f.rfc(20).Decision != nil || modelCalls != 3 {
+			t.Fatal("revocation changed another project's evidence or admitted a new decision or send")
+		}
+		return
+	}
+	clear(points)
+	must(r.admission.search.Build(context.Background(), k.Admission, k.AdmissionDigest, b, k.SearchConfig))
+	if len(points) != 1 || modelCalls != 3 || !reflect.DeepEqual(wp02ActiveRFC(t, f, b.Project, "owner-b").Provenance, proofB) {
+		t.Fatal("rebuilding the index changed the sealed proof, indexed another project or sent another RFC")
+	}
 	live, err := f.s.currentRemoteCatalog()
 	must(err)
 	owners := []struct {
@@ -300,6 +346,22 @@ func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	if _, err := r.catalog.Candidate("owner-b", b); err == nil {
 		t.Fatal("showing the default reopened an expired RFC execution grant")
 	}
+}
+
+func wp02ActiveRFC(t *testing.T, f *issueFixture, id, actor string) *remoteRFCView {
+	t.Helper()
+	var list struct{ Projects []remoteProjectView }
+	if err := json.Unmarshal([]byte(f.call("GET", "", actor, nil, http.StatusOK)), &list); err != nil {
+		t.Fatal(err)
+	}
+	for i := range list.Projects {
+		p := &list.Projects[i]
+		if p.ID == id && p.State == "active" && p.RFC != nil {
+			return p.RFC
+		}
+	}
+	t.Fatal("active RFC view is absent")
+	return nil
 }
 
 func testWP02ProposalRechecksPreset(t *testing.T, f *issueFixture, catalog *projectCatalog, grant *remoteRepositoryGrant) {

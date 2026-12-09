@@ -233,20 +233,21 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 	if len(scopes) == 0 {
 		return nil, errors.New("RFC context requires an explicitly scoped repository generation")
 	}
-	current := func(id admission.Identity, forPresetView bool) (owner string, query, ok bool) {
+	current := func(id admission.Identity, readOnly bool) (owner string, query, ok bool) {
 		scope, ok := scopes[id]
 		if !ok {
 			return "", false, false
 		}
-		return s.currentRFCContext(c, id, &scope, forPresetView)
+		return s.currentRFCContext(c, id, &scope, readOnly)
 	}
 	cat, err := admission.OpenVersionedCatalog(catalogPath, func(actor string, id admission.Identity, role admission.CatalogRole) bool {
-		owner, _, ok := current(id, role == admission.CatalogViewDefaultPreset)
+		readOnly := role == admission.CatalogViewDefaultPreset || role == admission.CatalogReviewRFC
+		owner, _, ok := current(id, readOnly)
 		if !ok {
 			return false
 		}
 		switch role {
-		case admission.CatalogOwner, admission.CatalogViewDefaultPreset:
+		case admission.CatalogOwner, admission.CatalogViewDefaultPreset, admission.CatalogReviewRFC:
 			return strings.EqualFold(actor, owner)
 		case admission.CatalogOperator:
 			return strings.EqualFold(actor, scopes[id].grant.Operator)
@@ -289,6 +290,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 		return cat.Check(ctx, id, doc, preset, perm)
 	}
 	l := &localRFCAdmission{
+		review:        cat.CanReviewOriginals,
 		required:      func(id admission.Identity) bool { _, ok := scopes[id]; return ok },
 		requireSearch: func(id admission.Identity) bool { return scopes[id].grant.Search },
 		selectForActor: func(id admission.Identity, actor string) (admission.Selection, error) {
@@ -313,7 +315,7 @@ func (c *rfcContextConfig) allowsPreset(dataClass string, p *admission.Preset) b
 		(p.Profile.HarnessVersion == rdad.RFCResponsesHarnessVersion || p.Profile.HarnessVersion == rdad.ProposalResponsesHarnessVersion)
 }
 
-func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope, forPresetView bool) (owner string, query, ok bool) {
+func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, scope *rfcContextScope, readOnly bool) (owner string, query, ok bool) {
 	project, err := s.readRemoteRecord(scope.repository)
 	if err != nil {
 		return "", false, false
@@ -328,7 +330,7 @@ func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, s
 	}
 	repo, err := current.remoteGrant(p.LinkedBy, scope.repository)
 	if err != nil || repo.InstallationID != scope.installation || repo.RFCPreparation == nil ||
-		repo.RFCPreparation.Context == nil || (!forPresetView && !time.Now().Before(repo.RFCPreparation.Expires)) {
+		repo.RFCPreparation.Context == nil || (!readOnly && !time.Now().Before(repo.RFCPreparation.Expires)) {
 		return "", false, false
 	}
 	grant := repo.RFCPreparation.Context

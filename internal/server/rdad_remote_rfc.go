@@ -34,6 +34,7 @@ type remoteRFC struct {
 	SearchEvidence       []admission.SearchEvidence `json:"searchEvidence,omitempty"`
 	Admission            *admission.Selection       `json:"admission,omitempty"`
 	AdmissionDigest      string                     `json:"admissionDigest,omitempty"`
+	ProvenanceSHA256     string                     `json:"provenanceSha256,omitempty"`
 	OriginalOperation    string                     `json:"originalOperation"`
 	SourceOperation      string                     `json:"sourceOperation"`
 	InstallationID       int64                      `json:"installationId"`
@@ -57,16 +58,17 @@ type remoteRFC struct {
 }
 
 type rfcAttempt struct {
-	Target       string       `json:"target"`
-	State        string       `json:"state"`
-	Reason       string       `json:"reason,omitempty"`
-	UsedUnits    *int64       `json:"usedUnits,omitempty"`
-	Cancellation *rfcDecision `json:"cancellation,omitempty"`
-	RestartedBy  string       `json:"restartedBy"`
-	RestartedAt  time.Time    `json:"restartedAt"`
-	Version      string       `json:"version,omitempty"`
-	Draft        *rfcDraft    `json:"draft,omitempty"`
-	Decision     *rfcDecision `json:"decision,omitempty"`
+	Target           string       `json:"target"`
+	State            string       `json:"state"`
+	Reason           string       `json:"reason,omitempty"`
+	UsedUnits        *int64       `json:"usedUnits,omitempty"`
+	Cancellation     *rfcDecision `json:"cancellation,omitempty"`
+	RestartedBy      string       `json:"restartedBy"`
+	RestartedAt      time.Time    `json:"restartedAt"`
+	Version          string       `json:"version,omitempty"`
+	Draft            *rfcDraft    `json:"draft,omitempty"`
+	Decision         *rfcDecision `json:"decision,omitempty"`
+	ProvenanceSHA256 string       `json:"provenanceSha256,omitempty"`
 }
 
 type rfcDraft = rdad.RFCDraft
@@ -80,19 +82,21 @@ type rfcDecision struct {
 }
 
 type remoteRFCView struct {
-	State            string       `json:"state"`
-	SourceOperation  string       `json:"sourceOperation"`
-	SourceCanceled   bool         `json:"sourceCanceled,omitempty"`
-	Reason           string       `json:"reason,omitempty"`
-	Version          string       `json:"version,omitempty"`
-	Draft            *rfcDraft    `json:"draft,omitempty"`
-	Decision         *rfcDecision `json:"decision,omitempty"`
-	DecisionDeadline *time.Time   `json:"decisionDeadline,omitempty"`
-	CanDecide        bool         `json:"canDecide,omitempty"`
-	CanStop          bool         `json:"canStop,omitempty"`
-	CanRestart       bool         `json:"canRestart,omitempty"`
-	ExecutionTarget  string       `json:"executionTarget,omitempty"`
-	Cancellation     *rfcDecision `json:"cancellation,omitempty"`
+	Provenance       *rfcDraftProvenance `json:"provenance,omitempty"`
+	DraftRestricted  bool                `json:"draftRestricted,omitempty"`
+	State            string              `json:"state"`
+	SourceOperation  string              `json:"sourceOperation"`
+	SourceCanceled   bool                `json:"sourceCanceled,omitempty"`
+	Reason           string              `json:"reason,omitempty"`
+	Version          string              `json:"version,omitempty"`
+	Draft            *rfcDraft           `json:"draft,omitempty"`
+	Decision         *rfcDecision        `json:"decision,omitempty"`
+	DecisionDeadline *time.Time          `json:"decisionDeadline,omitempty"`
+	CanDecide        bool                `json:"canDecide,omitempty"`
+	CanStop          bool                `json:"canStop,omitempty"`
+	CanRestart       bool                `json:"canRestart,omitempty"`
+	ExecutionTarget  string              `json:"executionTarget,omitempty"`
+	Cancellation     *rfcDecision        `json:"cancellation,omitempty"`
 }
 
 // A trusted adapter binds its response to the exact request. Authorization
@@ -478,6 +482,13 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			} else if request.Admission != nil && !s.rfcAdmission.authorize(runCtx, &request) {
 				return rdad.ErrForbidden
 			}
+			if k.Admission != nil && k.Admission.Preset.Profile != nil {
+				proof, _ := k.provenance(admission.Identity{Project: request.ProjectID, Generation: request.Generation})
+				if proof == nil {
+					return rdad.ErrForbidden
+				}
+				k.ProvenanceSHA256 = proof.digest()
+			}
 			k.State = "running"
 			return nil
 		})
@@ -525,17 +536,28 @@ func (s *Server) finishRFC(active *remoteProject, request *rfcRequest, result *r
 		k.stop(result.NotSentReason)
 		return nil
 	}
-	data, err := json.Marshal(result.Draft)
-	if k.State != "running" || err != nil || len(data) > rdad.MaxRFCDraftBytes || !result.Draft.Valid() {
+	version := rfcDraftVersion(k.ExecutionID, &result.Draft)
+	if k.State != "running" || version == "" {
 		k.stop("draft_unavailable")
 		return nil
 	}
-	k.Version = fmt.Sprintf("%x", sha256.Sum256(append([]byte(k.ExecutionID+"\x00"), data...)))
+	k.Version = version
 	draft := result.Draft
 	k.State, k.Draft = "ready", &draft
 	now := time.Now().UTC()
 	k.ActionNeededAt = &now
 	return nil
+}
+
+func rfcDraftVersion(execution string, draft *rfcDraft) string {
+	if execution == "" || draft == nil || !draft.Valid() {
+		return ""
+	}
+	data, err := json.Marshal(draft)
+	if err != nil || len(data) > rdad.MaxRFCDraftBytes {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(execution+"\x00"), data...)))
 }
 
 func (k *remoteRFC) stop(reason string) {
@@ -612,6 +634,9 @@ func (s *Server) handleRemoteRFCDecision(w http.ResponseWriter, r *http.Request,
 		if k.State != "ready" {
 			return rdad.ErrConflict
 		}
+		if _, ok := s.reviewRFC(k, user.Login, admission.Identity{Project: id, Generation: input.Generation}); !ok {
+			return rdad.ErrForbidden
+		}
 		k.State = map[string]string{"adopt": "adopted", "return": "returned", "decline": "declined"}[input.Action]
 		k.Decision = &rfcDecision{Action: input.Action, Actor: user.Login, GitHubID: user.GitHubID, Reason: input.Reason, At: time.Now().UTC()}
 		return nil
@@ -687,12 +712,13 @@ func (s *Server) handleRemoteRFCRestart(w http.ResponseWriter, r *http.Request, 
 		}
 		k.History = append(k.History, rfcAttempt{Target: k.executionTarget(), State: k.State, Reason: k.Reason,
 			UsedUnits: k.UsedUnits, Cancellation: k.Cancellation, RestartedBy: user.Login, RestartedAt: time.Now().UTC(),
-			Version: k.Version, Draft: k.Draft, Decision: k.Decision})
+			Version: k.Version, Draft: k.Draft, Decision: k.Decision, ProvenanceSHA256: k.ProvenanceSHA256})
 		k.Expires = user.ExpiresAt
 		k.Attempt++
 		k.State, k.ExecutionID, k.Reason = "queued", "", ""
 		k.Cancellation, k.UsedUnits = nil, nil
 		k.Version, k.Draft, k.Decision = "", nil, nil
+		k.ProvenanceSHA256 = ""
 		return nil
 	})
 	if err != nil {

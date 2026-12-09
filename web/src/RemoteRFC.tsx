@@ -4,7 +4,33 @@ import type { T } from './rdadApi'
 import ExecutionStop from './ExecutionStop'
 
 import { rfcLabel, rfcNext } from './remoteRFCState'
-import type { RFC, RFCDecisionAction } from './remoteRFCState'
+import type { RFC, RFCDecisionAction, RFCProvenance } from './remoteRFCState'
+
+function SourceEvidence({evidence, t}: {evidence: RFCProvenance; t: T}) {
+  return <details className="mt-2 min-w-0 text-sm [overflow-wrap:anywhere]" data-testid="rfc-source-evidence">
+    <summary className="cursor-pointer">{t('Sources and generation record', '資料の出典と生成記録')}</summary>
+    <dl className="rdad-facts mt-2">
+      <div><dt>Context Bundle</dt><dd><code>{evidence.bundle.id} / {evidence.bundle.version}</code></dd></div>
+      <div><dt>{t('Model preset', 'モデルプリセット')}</dt><dd><code>{evidence.preset.id} / {evidence.preset.version}</code></dd></div>
+      <div><dt>{t('LiteLLM destination', 'LiteLLM 送信先')}</dt><dd><code>{evidence.gatewayId} / {evidence.deployment} / {evidence.modelVersion}</code></dd></div>
+      <div><dt>{t('Execution ID', '実行 ID')}</dt><dd><code>{evidence.executionId}</code></dd></div>
+      <div><dt>{t('Source issue SHA-256', '起点 Issue の SHA-256')}</dt><dd><code>{evidence.issueSha256}</code></dd></div>
+      <div><dt>{t('Admission SHA-256', '受付の SHA-256')}</dt><dd><code>{evidence.admissionSha256}</code></dd></div>
+      {evidence.sha256 && <div><dt>{t('Generation record SHA-256', '生成記録の SHA-256')}</dt><dd><code>{evidence.sha256}</code></dd></div>}
+      {evidence.indexSha256 && <div><dt>{t('Index and search versions', '索引版・検索版')}</dt>
+        <dd><code>{evidence.indexVersion} / {evidence.searchVersion}</code></dd><dd><code>{evidence.indexSha256}</code></dd></div>}
+    </dl>
+    <ul className="mt-2 grid gap-2">
+      {evidence.originals.map(doc => <li key={doc.id} className="grid gap-1">
+        <strong>{doc.id} / {doc.version}</strong>
+        <span>{doc.source}</span>
+        <span>SHA-256 <code>{doc.sha256}</code></span>
+        {doc.chunkId && <span>{t('Search chunk', '検索チャンク')} <code>{doc.chunkId}</code></span>}
+        {doc.searchSha256 && <span>{t('Search evidence SHA-256', '検索証拠の SHA-256')} <code>{doc.searchSha256}</code></span>}
+      </li>)}
+    </ul>
+  </details>
+}
 
 export function RemoteRFC({ rfc, source, save, stop, restart, t, compact }: {
   rfc: RFC; compact?: boolean; source?: {number: number; title: string; url: string}; save: (action: RFCDecisionAction, reason: string) => Promise<void>; stop: (reason: string) => Promise<void>; restart: () => Promise<void>; t: T
@@ -33,16 +59,21 @@ export function RemoteRFC({ rfc, source, save, stop, restart, t, compact }: {
     catch (err) { setError(explain(err, t)) }
     finally { setBusy(false) }
   }
+  const restricted = t('Check current source permissions to review this draft.', 'RFC 案を確認するには、資料の閲覧権限を確認してください。')
   if (compact && rfc.state === 'adopted') return <details className="rounded-os border border-line bg-panel p-4 text-sm">
     <summary className="cursor-pointer">{rfcLabel(rfc.state, t)}{rfc.version && <> <code>{rfc.version.slice(0, 8)}</code></>}</summary>
     {rfc.draft && <p className="mt-2 whitespace-pre-wrap [overflow-wrap:anywhere]">{rfc.draft.goal}</p>}
+    {rfc.provenance && <SourceEvidence evidence={rfc.provenance} t={t}/>}
+    {rfc.draftRestricted && <p className="mt-2">{restricted}</p>}
   </details>
-  const text = rfc.state === 'canceled' && rfc.canRestart ? '' : rfcNext(rfc, t)
+  const text = rfc.draftRestricted || rfc.state === 'canceled' && rfc.canRestart ? '' : rfcNext(rfc, t)
   return <section className="grid min-w-0 gap-3 rounded-os border border-line bg-panel p-4" data-testid="project-rfc">
     <h2 className="font-semibold">{rfcLabel(rfc.state, t)}</h2>
     {text && <p className="text-sm">{text}</p>}
     {source && <a className="text-sm text-cyan-os underline [overflow-wrap:anywhere]" href={source.url} target="_blank" rel="noreferrer">
       {t('Source issue', '起点 Issue')} #{source.number} {source.title}</a>}
+    {rfc.provenance && <SourceEvidence evidence={rfc.provenance} t={t}/>}
+    {rfc.draftRestricted && <p className="text-sm">{restricted}</p>}
     {rfc.draft && <div className="grid min-w-0 gap-3 [overflow-wrap:anywhere]">
       <p className="text-xs text-soft">{t('RFC draft', 'RFC 案')} <code>{rfc.version?.slice(0, 8)}</code></p>
       <dl className="rdad-facts">

@@ -84,7 +84,7 @@ func openV02LocalRuntime(p *v02LocalProfile, roots *x509.CertPool, now func() ti
 	}
 	cat, err := admission.OpenCatalog(p.CatalogDirectory, func(actor string, id admission.Identity, role admission.CatalogRole) bool {
 		scope := projects[id]
-		return active(id) && ((role == admission.CatalogOwner && actor == scope.Owner) ||
+		return active(id) && (((role == admission.CatalogOwner || role == admission.CatalogReviewRFC) && actor == scope.Owner) ||
 			(role == admission.CatalogOperator && actor == scope.Operator))
 	}, now)
 	if err != nil {
@@ -117,6 +117,7 @@ func openV02LocalRuntime(p *v02LocalProfile, roots *x509.CertPool, now func() ti
 		return cat.Check(ctx, id, o, s, perm)
 	}
 	adapter := &localRFCAdmission{
+		review: cat.CanReviewOriginals,
 		selectForActor: func(id admission.Identity, actor string) (admission.Selection, error) {
 			choice, err := cat.Candidate(actor, id)
 			if err != nil || !presetAllowed(id, choice.Preset) {

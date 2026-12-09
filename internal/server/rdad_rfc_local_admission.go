@@ -13,6 +13,7 @@ import (
 // localRFCAdmission binds approved inputs to an RFC and rechecks access before use.
 // Authority callbacks run while committing admission or dispatch and must be local.
 type localRFCAdmission struct {
+	review            func(string, admission.Identity, string, []admission.Original) bool
 	required          func(admission.Identity) bool
 	requireSearch     func(admission.Identity) bool
 	selectInputs      func(admission.Identity) (admission.Selection, error)
@@ -159,28 +160,26 @@ func (l *localRFCAdmission) authorizeSearch(ctx context.Context, request *rfcReq
 		return false
 	}
 	for i := range request.SearchEvidence {
-		e := &request.SearchEvidence[i]
-		if e.ExecutionID != request.ExecutionID || e.Point.Identity != s.Identity ||
-			e.AdmissionDigest != digest || e.Index != *request.SearchConfig || !e.Model.Equal(&s.Preset) {
-			return false
-		}
-		found := false
-		for _, doc := range s.Originals {
-			if doc.ID != e.Point.OriginalID || doc.Version != e.Point.Version ||
-				doc.SHA256 != e.OriginalSHA256 || doc.Source != e.OriginalSource {
-				continue
-			}
-			if l.check(ctx, s.Identity, doc, s.Preset, admission.SearchOriginal) != nil ||
-				l.check(ctx, s.Identity, doc, s.Preset, admission.ReadOriginal) != nil ||
-				l.check(ctx, s.Identity, doc, s.Preset, admission.SendOriginal) != nil {
-				return false
-			}
-			found = true
-			break
-		}
-		if !found {
+		doc, ok := rfcSearchOriginal(&s, digest, request.ExecutionID, request.SearchConfig, &request.SearchEvidence[i])
+		if !ok || l.check(ctx, s.Identity, doc, s.Preset, admission.SearchOriginal) != nil ||
+			l.check(ctx, s.Identity, doc, s.Preset, admission.ReadOriginal) != nil ||
+			l.check(ctx, s.Identity, doc, s.Preset, admission.SendOriginal) != nil {
 			return false
 		}
 	}
 	return ctx.Err() == nil
+}
+
+func rfcSearchOriginal(s *admission.Selection, digest, execution string, index *admission.IndexConfig, e *admission.SearchEvidence) (admission.Original, bool) {
+	if e.ExecutionID != execution || e.Point.Identity != s.Identity || e.Point.ChunkID == "" ||
+		e.AdmissionDigest != digest || e.Index != *index || !e.Model.Equal(&s.Preset) {
+		return admission.Original{}, false
+	}
+	for _, doc := range s.Originals {
+		if doc.ID == e.Point.OriginalID && doc.Version == e.Point.Version &&
+			doc.SHA256 == e.OriginalSHA256 && doc.Source == e.OriginalSource {
+			return doc, true
+		}
+	}
+	return admission.Original{}, false
 }

@@ -114,6 +114,12 @@ func (s *Server) changeRFCOriginal(ctx context.Context, actor string, id admissi
 		if action == "approve" {
 			return ref, cat.ApproveOriginal(actor, id, ref)
 		}
+		// Commit revocation and a scoped RFC decision under the same writer lock.
+		s.remoteMu.Lock()
+		defer s.remoteMu.Unlock()
+		if ctx.Err() != nil {
+			return admission.Original{}, rdad.ErrForbidden
+		}
 		return ref, cat.RevokeOriginal(actor, id, ref)
 	}
 	c := s.projects.RFCContext

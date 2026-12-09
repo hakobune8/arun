@@ -2,6 +2,22 @@ import type { T } from './rdadApi'
 
 export type RFCDecisionAction = 'adopt' | 'return' | 'decline'
 
+export type RFCProvenance = {
+  sha256?: string
+  executionId: string
+  issueSha256: string
+  admissionSha256: string
+  bundle: { id: string; version: string }
+  preset: { id: string; version: string }
+  gatewayId: string
+  deployment: string
+  modelVersion: string
+  indexVersion?: string
+  searchVersion?: string
+  indexSha256?: string
+  originals: { id: string; version: string; source: string; sha256: string; chunkId?: string; searchSha256?: string }[]
+}
+
 export type RFC = {
   state: '' | 'queued' | 'running' | 'ready' | 'stopped' | 'stopping' | 'canceled' | 'adopted' | 'returned' | 'declined'
   sourceOperation: string
@@ -13,6 +29,8 @@ export type RFC = {
   canStop?: boolean
   canRestart?: boolean
   executionTarget?: string
+  provenance?: RFCProvenance
+  draftRestricted?: boolean
   cancellation?: {actor: string; reason: string; at: string}
   draft?: {goal: string; scope: string[]; acceptance: string[]; openIssues?: string[]}
   decision?: {action: RFCDecisionAction; actor: string; reason?: string; at: string}

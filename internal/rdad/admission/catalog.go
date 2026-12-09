@@ -32,6 +32,7 @@ const (
 	CatalogOperator          CatalogRole = "operator"
 	CatalogOwner             CatalogRole = "owner"
 	CatalogViewDefaultPreset CatalogRole = "view-default-preset"
+	CatalogReviewRFC         CatalogRole = "review-rfc"
 )
 
 type catalogKey struct {
@@ -322,6 +323,23 @@ func (c *Catalog) DefaultPreset(actor string, id Identity) (Preset, error) {
 		return Preset{}, ErrDenied
 	}
 	return s.Preset.snapshot(), nil
+}
+
+// CanReviewOriginals checks the current read permission for every source of an
+// existing draft. It never opens an object or consults a model execution grant.
+func (c *Catalog) CanReviewOriginals(actor string, id Identity, route string, refs []Original) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if route == "" || len(refs) == 0 || !c.allowed(actor, id, CatalogReviewRFC) {
+		return false
+	}
+	for _, ref := range refs {
+		doc, ok := c.original(id, ref)
+		if !ok || doc.destinations[ReadOriginal] != route {
+			return false
+		}
+	}
+	return true
 }
 
 //nolint:gocritic // Check implements the shared value-typed authorization callback.

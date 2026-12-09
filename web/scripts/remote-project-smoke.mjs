@@ -573,6 +573,27 @@ export async function checkPlanningRefresh(browser, origin) {
     planning = {...planning, defaultModelPreset: undefined}
     await focus()
     await startPanel.getByText('後続 WP の既定モデルプリセット', {exact: true}).waitFor({state: 'hidden'})
+
+    project.rfc = {state: 'ready', version: 'rfc-v1', sourceOperation: 'fixture', canDecide: true,
+      draft: {goal: '確認用の案', scope: ['scope'], acceptance: ['acceptance']},
+      provenance: {executionId: 'execution-fixture', issueSha256: 'b'.repeat(64), admissionSha256: 'c'.repeat(64),
+        bundle: {id: 'bundle', version: 'v1'}, preset: {id: 'response', version: 'v1'}, gatewayId: 'fixture-gateway',
+        deployment: 'deployment', modelVersion: 'model-v1', indexVersion: 'index-v1', searchVersion: 'search-v1',
+        indexSha256: 'd'.repeat(64), originals: [{id: 'doc', version: 'v1', source: 'fixture:report',
+          sha256: 'e'.repeat(64), chunkId: 'whole:0', searchSha256: 'f'.repeat(64)}]}}
+    await focus()
+    const sources = page.getByTestId('rfc-source-evidence')
+    await sources.getByText('資料の出典と生成記録', {exact: true}).click()
+    await sources.getByText('fixture:report', {exact: true}).waitFor()
+    await sources.getByText('fixture-gateway / deployment / model-v1', {exact: true}).waitFor()
+    await sources.getByText('index-v1 / search-v1', {exact: true}).waitFor()
+    const adopt = page.getByRole('button', {name: '採択', exact: true})
+    await adopt.waitFor()
+    project.rfc = {state: 'ready', version: 'rfc-v1', sourceOperation: 'fixture', draftRestricted: true}
+    await focus()
+    await sources.waitFor({state: 'hidden'})
+    await page.getByText('RFC 案を確認するには、資料の閲覧権限を確認してください。', {exact: true}).waitFor()
+    assert.equal(await adopt.count(), 0)
   } finally {
     await page.close()
   }
