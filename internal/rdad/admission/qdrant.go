@@ -74,15 +74,21 @@ func vecOK(v []float64, n int) bool {
 }
 
 func (q *QdrantIndex) request(ctx context.Context, method, suffix string, body, out any) error {
-	raw, err := json.Marshal(body)
-	if err != nil || len(raw) > pointPayloadLimit {
-		return ErrInvalid
+	var raw []byte
+	if body != nil {
+		var err error
+		raw, err = json.Marshal(body)
+		if err != nil || len(raw) > pointPayloadLimit {
+			return ErrInvalid
+		}
 	}
-	req, err := http.NewRequestWithContext(ctx, method, q.base+"/collections/"+q.collection+"/points"+suffix, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, q.base+"/collections/"+q.collection+suffix, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	req.Header.Set("api-key", q.key)
 	resp, err := q.client.Do(req)
 	if err != nil {
@@ -97,6 +103,38 @@ func (q *QdrantIndex) request(ctx context.Context, method, suffix string, body, 
 		return ErrInvalid
 	}
 	return json.Unmarshal(raw, out)
+}
+
+// ValidateCollection confirms that the provisioned collection accepts the
+// single unnamed dense cosine vector used by this index configuration.
+func (q *QdrantIndex) ValidateCollection(ctx context.Context, cfg *IndexConfig) error {
+	if cfg == nil || q.cfg != *cfg {
+		return ErrInvalid
+	}
+	var result struct {
+		Status string
+		Result struct {
+			Config struct {
+				Params struct {
+					Vectors struct {
+						Size        int
+						Distance    string
+						Multivector *struct{} `json:"multivector_config"`
+					}
+					SparseVectors map[string]json.RawMessage `json:"sparse_vectors"`
+				}
+			}
+		}
+	}
+	if err := q.request(ctx, http.MethodGet, "", nil, &result); err != nil {
+		return err
+	}
+	params := result.Result.Config.Params
+	if result.Status != "ok" || params.Vectors.Size != cfg.Dimensions || params.Vectors.Distance != "Cosine" ||
+		params.Vectors.Multivector != nil || len(params.SparseVectors) != 0 {
+		return ErrInvalid
+	}
+	return nil
 }
 
 func (q *QdrantIndex) Upsert(ctx context.Context, cfg *IndexConfig, r PointRef, v []float64) error {
@@ -117,7 +155,7 @@ func (q *QdrantIndex) Upsert(ctx context.Context, cfg *IndexConfig, r PointRef, 
 		Result struct{ Status string }
 	}
 	body := map[string]any{"points": []any{map[string]any{"id": id, "vector": v, "payload": p}}}
-	if err := q.request(ctx, http.MethodPut, "?wait=true", body, &result); err != nil {
+	if err := q.request(ctx, http.MethodPut, "/points?wait=true", body, &result); err != nil {
 		return err
 	}
 	if result.Status != "ok" || result.Result.Status != "completed" {
@@ -165,7 +203,7 @@ func (q *QdrantIndex) Search(ctx context.Context, cfg *IndexConfig, allow []Poin
 			Points []struct{ Payload pointPayload }
 		}
 	}
-	if err := q.request(ctx, http.MethodPost, "/query", body, &result); err != nil {
+	if err := q.request(ctx, http.MethodPost, "/points/query", body, &result); err != nil {
 		return nil, err
 	}
 	if result.Status != "ok" || len(result.Result.Points) > cfg.Limit {

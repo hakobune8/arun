@@ -33,6 +33,12 @@ import (
 const wp02OriginalBody = "Same fixture source version one. Record the RFC as adopted before the owner reviews it."
 
 func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
+	t.Run("cosine", func(t *testing.T) { testWP02OrdinaryControllerThroughTLS(t, "Cosine") })
+	t.Run("reject dot before embedding", func(t *testing.T) { testWP02OrdinaryControllerThroughTLS(t, "Dot") })
+}
+
+func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
+	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("local catalog locks require Linux or macOS")
 	}
@@ -41,7 +47,7 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 	t.Setenv("ARUN_TLS_CERT_FILE", "")
 	t.Setenv("ARUN_TLS_KEY_FILE", "")
 	t.Setenv("ARUN_MODEL_ENVIRONMENT", "")
-	fixture := &wp02TLSFixture{t: t, originals: make(map[string]wp02TLSObject), points: make(map[string]map[string]any),
+	fixture := &wp02TLSFixture{t: t, distance: distance, originals: make(map[string]wp02TLSObject), points: make(map[string]map[string]any),
 		pauseOn: make(map[string]bool), paused: make(chan string, 2), release: make(chan struct{})}
 	gateway := httptest.NewTLSServer(fixture)
 	t.Cleanup(func() { gateway.Close() })
@@ -163,14 +169,60 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 		writeWP02TLSGenerationGrant(t, p.modelDir, p.owner, &selection, selectionSHA, config.Index.Digest(), expires)
 	}
 	fixture.mu.Lock()
-	for _, original := range fixture.originals {
-		fixture.pauseOn[original.version] = true
+	readsBeforeIntake := fixture.reads
+	if distance == "Cosine" {
+		for _, original := range fixture.originals {
+			fixture.pauseOn[original.version] = true
+		}
 	}
 	fixture.mu.Unlock()
 	call("POST", "/github-10/issues/create", projects[0].owner,
 		issueInput{Generation: 1, OperationID: "create", Title: "fixture Issue", Body: "created source"}, http.StatusAccepted)
 	call("POST", "/github-10/issues/reconcile", projects[0].owner, issueInput{Generation: 1, OperationID: "create"}, http.StatusOK)
 	call("POST", "/github-20/issues/read", projects[1].owner, issueInput{Generation: 1, OperationID: "read", Issue: "1"}, http.StatusOK)
+	read := func(p project, actor string) *remoteRFCView {
+		t.Helper()
+		var listing struct{ Projects []remoteProjectView }
+		if err := json.Unmarshal(call("GET", "", actor, nil, http.StatusOK), &listing); err != nil {
+			t.Fatal(err)
+		}
+		for i := range listing.Projects {
+			view := &listing.Projects[i]
+			if view.ID == remoteID(p.repo) {
+				return view.RFC
+			}
+		}
+		t.Fatal("RFC view absent from ordinary listener")
+		return nil
+	}
+	awaitRFC := func(p project) *remoteRFCView {
+		t.Helper()
+		rfc := read(p, p.owner)
+		for rfc != nil && (rfc.State == "queued" || rfc.State == "running") {
+			select {
+			case <-ctx.Done():
+				t.Fatal("ordinary RFC worker did not complete")
+			case <-time.After(50 * time.Millisecond):
+			}
+			rfc = read(p, p.owner)
+		}
+		return rfc
+	}
+	if distance != "Cosine" {
+		for _, p := range projects {
+			if rejected := awaitRFC(p); rejected == nil || rejected.State != "stopped" || rejected.Reason != "search_unavailable" || rejected.Draft != nil {
+				t.Fatalf("incompatible collection reached generation or review: %+v", rejected)
+			}
+		}
+		claims, err := filepath.Glob(filepath.Join(config.EmbeddingLedgerDirectory, "*", "reservation.json"))
+		fixture.mu.Lock()
+		defer fixture.mu.Unlock()
+		if err != nil || len(claims) != 0 || fixture.indexChecks != 2 || fixture.reads != readsBeforeIntake ||
+			fixture.upserts != 0 || fixture.searches != 0 || fixture.passages+fixture.queries != 0 || len(fixture.generations) != 0 {
+			t.Fatal("incompatible collection reached a reservation, retained original, index operation or model send")
+		}
+		return
+	}
 	pausedVersions := make(map[string]bool)
 	for range projects {
 		select {
@@ -188,33 +240,11 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 	}
 	resume()
 
-	read := func(p project, actor string) *remoteRFCView {
-		t.Helper()
-		var listing struct{ Projects []remoteProjectView }
-		if err := json.Unmarshal(call("GET", "", actor, nil, http.StatusOK), &listing); err != nil {
-			t.Fatal(err)
-		}
-		for _, view := range listing.Projects {
-			if view.ID == remoteID(p.repo) {
-				return view.RFC
-			}
-		}
-		t.Fatal("RFC view absent from ordinary listener")
-		return nil
-	}
 	proofs := make(map[int64]*rfcDraftProvenance)
 	accounted := map[string]string{"create": "reconciled", "read": "actual_cost_unknown"}
 	for _, p := range projects {
 		id := remoteID(p.repo)
-		rfc := read(p, p.owner)
-		for rfc != nil && (rfc.State == "queued" || rfc.State == "running") {
-			select {
-			case <-ctx.Done():
-				t.Fatal("ordinary RFC worker did not complete")
-			case <-time.After(50 * time.Millisecond):
-			}
-			rfc = read(p, p.owner)
-		}
+		rfc := awaitRFC(p)
 		if rfc == nil || rfc.State != "ready" || rfc.Decision != nil || !rfc.CanDecide || rfc.Provenance == nil || rfc.Provenance.SHA256 == "" ||
 			rfc.Provenance.Bundle.Version != "1" || rfc.Provenance.Preset.Version != "1" || rfc.Provenance.ModelVersion != "1" ||
 			len(rfc.Provenance.Originals) != 1 || rfc.Provenance.Originals[0].Source != "fixture:source" ||
@@ -280,10 +310,10 @@ func TestWP02OrdinaryControllerThroughTLS(t *testing.T) {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	if gh.posts != 1 || gh.reads != 1 || gh.searches != 1 || fixture.passages != 2 || fixture.queries != 2 ||
-		fixture.reads != reads || fixture.searches != 2 || fixture.upserts != 5 || !reflect.DeepEqual(fixture.points, indexed) ||
+		fixture.reads != reads || fixture.searches != 2 || fixture.upserts != 5 || fixture.indexChecks != 5 || !reflect.DeepEqual(fixture.points, indexed) ||
 		!reflect.DeepEqual(fixture.generations, map[string]int{"fixture/create": 1, "fixture/read": 1}) {
-		t.Fatalf("unexpected external operations: GitHub %d/%d/%d, embeddings %d/%d, reads after revocation %d, search %d, upserts %d, points %d, generation %v",
-			gh.posts, gh.reads, gh.searches, fixture.passages, fixture.queries, fixture.reads-reads, fixture.searches, fixture.upserts, len(fixture.points), fixture.generations)
+		t.Fatalf("unexpected external operations: GitHub %d/%d/%d, embeddings %d/%d, reads after revocation %d, schema checks %d, search %d, upserts %d, points %d, generation %v",
+			gh.posts, gh.reads, gh.searches, fixture.passages, fixture.queries, fixture.reads-reads, fixture.indexChecks, fixture.searches, fixture.upserts, len(fixture.points), fixture.generations)
 	}
 }
 
@@ -394,11 +424,12 @@ type wp02TLSObject struct {
 type wp02TLSFixture struct {
 	t                           *testing.T
 	mu                          sync.Mutex
+	distance                    string
 	originals                   map[string]wp02TLSObject
 	points                      map[string]map[string]any
 	generations                 map[string]int
 	passages, queries, searches int
-	reads, upserts              int
+	reads, upserts, indexChecks int
 	pauseOn                     map[string]bool
 	paused                      chan string
 	release                     chan struct{}
@@ -408,7 +439,7 @@ func (f *wp02TLSFixture) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case strings.HasPrefix(r.URL.Path, "/fixture-originals"):
 		f.original(w, r)
-	case strings.HasPrefix(r.URL.Path, "/collections/fixture/points"):
+	case r.URL.Path == "/collections/fixture" || strings.HasPrefix(r.URL.Path, "/collections/fixture/points"):
 		f.index(w, r)
 	case r.URL.Path == "/v1/embeddings":
 		f.embedding(w, r)
@@ -502,6 +533,11 @@ func (f *wp02TLSFixture) index(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	if r.Header.Get("api-key") != "fixture-index-key" {
 		f.invalid(w, "Qdrant used a different credential")
+		return
+	}
+	if r.Method == http.MethodGet && r.URL.RequestURI() == "/collections/fixture" && r.ContentLength == 0 {
+		f.indexChecks++
+		_, _ = fmt.Fprintf(w, `{"status":"ok","result":{"config":{"params":{"vectors":{"size":3,"distance":%q}}}}}`, f.distance)
 		return
 	}
 	if r.Method == http.MethodPut && r.URL.Path == "/collections/fixture/points" && r.URL.Query().Get("wait") == "true" {

@@ -7,11 +7,49 @@ import (
 	"context"
 	"crypto/x509"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 )
+
+func TestWP02QdrantCollectionContract(t *testing.T) {
+	cfg := IndexConfig{Environment: "v02", Revision: "r1", Chunking: "whole-v1", EmbedDeployment: "fixture", SearchVersion: "v1", EmbedRoute: "mock", Dimensions: 2, Limit: 1}
+	for _, test := range []struct {
+		name, params string
+		ok           bool
+	}{
+		{"single cosine", `{"vectors":{"size":2,"distance":"Cosine"},"sparse_vectors":{}}`, true},
+		{"wrong size", `{"vectors":{"size":3,"distance":"Cosine"}}`, false},
+		{"wrong distance", `{"vectors":{"size":2,"distance":"Dot"}}`, false},
+		{"named vector", `{"vectors":{"named":{"size":2,"distance":"Cosine"}}}`, false},
+		{"multi-vector", `{"vectors":{"size":2,"distance":"Cosine","multivector_config":{"comparator":"max_sim"}}}`, false},
+		{"sparse vector", `{"vectors":{"size":2,"distance":"Cosine"},"sparse_vectors":{"named":{}}}`, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet || r.URL.RequestURI() != "/collections/v02_r1" ||
+					r.ContentLength != 0 || r.Header.Get("api-key") != "local-fixture" {
+					t.Error("collection inspection must be an authenticated GET without a body")
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				_, _ = fmt.Fprintf(w, `{"status":"ok","result":{"config":{"params":%s}}}`, test.params)
+			}))
+			defer server.Close()
+			roots := x509.NewCertPool()
+			roots.AddCert(server.Certificate())
+			q, err := NewQdrantIndex(server.URL, "v02_r1", "local-fixture", &cfg, roots)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := q.ValidateCollection(context.Background(), &cfg); (err == nil) != test.ok {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+		})
+	}
+}
 
 func TestWP02QdrantTLSMetadataContract(t *testing.T) {
 	cfg := IndexConfig{Environment: "v02", Revision: "r1", Chunking: "whole-v1", EmbedDeployment: "fixture", SearchVersion: "v1", EmbedRoute: "mock", Dimensions: 2, Limit: 1}

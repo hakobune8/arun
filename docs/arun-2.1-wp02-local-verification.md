@@ -122,6 +122,8 @@ Controller は受付で固定したプロファイルと、実行許可の接続
 
 `TestWP02OrdinaryControllerThroughTLS` は再起動後、実際に開始した HTTP ポートからこの API を呼ぶ。再構築前後のポイントと封印済み証拠が一致し、同じ要求を繰り返してもポイントは増えない。所管者による再構築と別案件の実行 ID は拒否される。Qdrant に旧ポイントを残し原本を失効させた後は、原本読取・索引更新とも0件。ベクトル欠損時に追加予約や埋め込みが発生しないことは `TestV02EmbeddingPurposeBudgetAndRestart` で確認する。
 
+通常経路は索引の作成・再構築に入る前に、認可したコレクションの設定を1回読み取る。C2 で固定した次元、名前なしの単一密ベクトル、`Cosine` を照合する。名前付き、スパース、マルチベクトル、次元・距離尺度の不一致では処理を止める。次の実接続で Qdrant の操作範囲を決める際は、この設定の読取も記録する。`TestWP02OrdinaryControllerThroughTLS` の `Dot` ケースで、両起点とも停止し、受付後の原本読取、埋め込み予約・送信、索引更新、RFC 生成は0件だった。 [Qdrant のコレクション取得 API](https://api.qdrant.tech/api-reference/collections/get-collection)
+
 ### 次回の実接続で採る証拠
 
 | 条件 | 引き継ぐ記録 | 候補で採る証拠 |

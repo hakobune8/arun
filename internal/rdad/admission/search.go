@@ -70,11 +70,12 @@ func (e *SearchEvidence) Digest() string {
 }
 
 type SearchFlow struct {
-	Check       Check
-	Read        Reader
-	Embed       Embed
-	EmbedScoped ScopedEmbed
-	Index       SearchIndex
+	Check         Check
+	Read          Reader
+	Embed         Embed
+	EmbedScoped   ScopedEmbed
+	Index         SearchIndex
+	ValidateIndex func(context.Context, *IndexConfig) error
 }
 
 func (f *SearchFlow) embed(ctx context.Context, r *EmbedRequest, authorize func() error) ([]float64, error) {
@@ -118,11 +119,19 @@ func (f *SearchFlow) BuildAuthorized(ctx context.Context, accepted *Selection, d
 	if err != nil {
 		return err
 	}
-	for _, d := range s.Originals {
+	for i, d := range s.Originals {
 		embedding := embeddingPreset(cfg)
 		if ctx.Err() != nil || authorize() != nil || f.Check(ctx, id, d, s.Preset, ReadOriginal) != nil ||
 			f.Check(ctx, id, d, embedding, EmbedOriginal) != nil {
 			return ErrDenied
+		}
+		if i == 0 && f.ValidateIndex != nil {
+			if err := f.ValidateIndex(ctx, cfg); err != nil {
+				return err
+			}
+			if ctx.Err() != nil || authorize() != nil {
+				return ErrDenied
+			}
 		}
 		raw, err := f.Read(ctx, id, d)
 		if err != nil {

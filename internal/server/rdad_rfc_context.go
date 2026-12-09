@@ -210,7 +210,11 @@ func (s *Server) openRFCContext() (*rfcContextRuntime, error) {
 	if err != nil {
 		return nil, err
 	}
-	return s.bindRFCContext(c, catalog, ledger, objects, index, send, modelCA)
+	runtime, err := s.bindRFCContext(c, catalog, ledger, objects, index, send, modelCA)
+	if err == nil {
+		runtime.admission.search.ValidateIndex = index.ValidateCollection
+	}
+	return runtime, err
 }
 
 type rfcContextScope struct {
