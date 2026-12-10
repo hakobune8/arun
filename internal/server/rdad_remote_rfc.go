@@ -22,6 +22,8 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
+const rfcHostCheckTimeout = 6 * time.Second
+
 type rfcPreparationGrant struct {
 	Expires              time.Time        `json:"expires"`
 	Units                int64            `json:"units"`
@@ -40,6 +42,7 @@ type remoteRFC struct {
 	InstallationID       int64                      `json:"installationId"`
 	Expires              time.Time                  `json:"expires"`
 	SourceSHA            string                     `json:"sourceSha,omitempty"`
+	SourceActorID        int64                      `json:"sourceActorId,omitempty"`
 	ReceiptID            string                     `json:"receiptId,omitempty"`
 	Attempt              int                        `json:"attempt,omitempty"`
 	TotalUsedUnits       int64                      `json:"totalUsedUnits,omitempty"`
@@ -209,6 +212,9 @@ func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *gi
 		}
 	}
 	k.SourceSHA = issue.SnapshotSHA256
+	if k.Admission != nil && k.Admission.Preset.Profile != nil {
+		k.SourceActorID = op.githubID
+	}
 	receipt := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA)
 	if k.AdmissionDigest != "" {
 		receipt += "/" + k.AdmissionDigest
@@ -361,11 +367,8 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		reason = "runner_unavailable"
 	} else {
 		reason = s.rfcPermission(p)
-		if reason == "" {
-			repo, err := s.remoteGitHub().Repository(ctx, k.InstallationID, id, false)
-			if err != nil || repo.ID != id {
-				reason = "access_denied"
-			}
+		if reason == "" && s.verifyRFCHostAccess(runCtx, p, true) != nil {
+			reason = "access_denied"
 		}
 	}
 	err = update(func(active *remoteProject) error {
@@ -411,22 +414,23 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 	// Object reads, HTTPS search and embedding must not hold the project writer lock.
 	// Persist the execution fence first. An interruption cannot invent a fresh
 	// attempt or release a separate, possibly charged embedding reservation.
-	if request.SearchConfig != nil {
-		current := func() error {
-			record, err := s.readRemoteRecord(id)
-			if err != nil || len(record.Generations) == 0 {
-				return rdad.ErrForbidden
-			}
-			active := &record.Generations[len(record.Generations)-1]
-			k := active.RFC
-			if active.State != "active" || active.Generation != request.Generation || k == nil || k.State != "queued" ||
-				k.ExecutionID != request.ExecutionID || k.AdmissionDigest != request.AdmissionDigest ||
-				k.SearchConfig == nil || *k.SearchConfig != *request.SearchConfig || s.rfcPermission(active) != "" ||
-				!s.sameRFCModelBudget(active, &request) {
-				return rdad.ErrForbidden
-			}
-			return nil
+	current := func() error {
+		active, err := s.activeRemoteProject(id, request.Generation)
+		if err != nil {
+			return rdad.ErrForbidden
 		}
+		k := active.RFC
+		if k == nil || k.State != "queued" || k.ExecutionID != request.ExecutionID || k.AdmissionDigest != request.AdmissionDigest ||
+			k.SourceActorID != p.RFC.SourceActorID || !sameRFCSearchConfig(k.SearchConfig, request.SearchConfig) {
+			return rdad.ErrForbidden
+		}
+		grant, reason := s.rfcDispatchGrant(active)
+		if reason != "" || grant.ModelBudgetDirectory != request.ModelBudgetDirectory {
+			return rdad.ErrForbidden
+		}
+		return s.verifyRFCHostAccess(runCtx, active, false)
+	}
+	if request.SearchConfig != nil {
 		if err := s.rfcAdmission.prepareSearch(runCtx, &request, current); err != nil {
 			return update(func(active *remoteProject) error {
 				k := active.RFC
@@ -445,7 +449,7 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			})
 		}
 	} else if request.Admission != nil || request.AdmissionDigest != "" || (s.rfcAdmission != nil && s.rfcAdmission.required == nil) {
-		originals, err := s.rfcAdmission.prepare(runCtx, &request)
+		originals, err := s.rfcAdmission.prepare(runCtx, &request, current)
 		if err != nil || runCtx.Err() != nil {
 			return update(func(active *remoteProject) error {
 				k := active.RFC
@@ -464,11 +468,29 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		request.Originals = originals
 	}
 
+	if current() != nil {
+		return update(func(active *remoteProject) error {
+			k := active.RFC
+			if k.ExecutionID != request.ExecutionID || k.State != "queued" && k.State != "stopping" {
+				return rdad.ErrConflict
+			}
+			k.ReservedUnits = 0
+			if k.State == "stopping" {
+				k.State = "canceled"
+			} else {
+				k.stop("access_denied")
+			}
+			return nil
+		})
+	}
 	result, runErr := s.rfcRunner(runCtx, request, func() error {
+		if err := current(); err != nil {
+			return err
+		}
 		return update(func(active *remoteProject) error {
 			k := active.RFC
 			if runCtx.Err() != nil || k.State != "queued" || k.ExecutionID != request.ExecutionID ||
-				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
+				k.SourceActorID != p.RFC.SourceActorID || s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
 				return rdad.ErrForbidden
 			}
 			if k.AdmissionDigest != request.AdmissionDigest {
@@ -497,6 +519,10 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 	return update(func(active *remoteProject) error {
 		return s.finishRFC(active, &request, &result, runErr)
 	})
+}
+
+func sameRFCSearchConfig(a, b *admission.IndexConfig) bool {
+	return a == b || a != nil && b != nil && *a == *b
 }
 
 func makeRFCRequest(p *remoteProject, issue *github.ProjectIssue) rfcRequest {
@@ -591,6 +617,14 @@ func (s *Server) rfcDispatchGrant(p *remoteProject) (preparation *rfcPreparation
 }
 
 func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, reason string) {
+	grant, reason := s.rfcRepositoryGrant(p)
+	if reason != "" {
+		return nil, reason
+	}
+	return grant.RFCPreparation, ""
+}
+
+func (s *Server) rfcRepositoryGrant(p *remoteProject) (*remoteRepositoryGrant, string) {
 	cat, err := s.currentRemoteCatalog()
 	if err != nil || !time.Now().Before(p.RFC.Expires) {
 		return nil, "access_denied"
@@ -600,7 +634,36 @@ func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, r
 		grant.RFCPreparation == nil || !time.Now().Before(grant.RFCPreparation.Expires) {
 		return nil, "access_denied"
 	}
-	return grant.RFCPreparation, ""
+	return grant, ""
+}
+
+// Recheck live host permissions outside the project writer lock. Legacy
+// preparations retain their initial installation check.
+func (s *Server) verifyRFCHostAccess(ctx context.Context, p *remoteProject, initial bool) error {
+	grant, reason := s.rfcRepositoryGrant(p)
+	if reason != "" || ctx.Err() != nil {
+		return rdad.ErrForbidden
+	}
+	if grant.RFCPreparation.Context == nil && !initial {
+		return nil
+	}
+	client := s.remoteGitHub()
+	check := ctx
+	var repo github.ProjectRepository
+	var err error
+	if scope := grant.RFCPreparation.Context; scope != nil {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(ctx, rfcHostCheckTimeout)
+		defer cancel()
+		repo, err = client.RepositoryForActors(check, grant.InstallationID, p.RepositoryID, false,
+			github.ProjectActor{Login: p.LinkedBy, ID: p.RFC.SourceActorID}, github.ProjectActor{Login: scope.Operator})
+	} else {
+		repo, err = client.Repository(check, grant.InstallationID, p.RepositoryID, false)
+	}
+	if err != nil || repo.ID != p.RepositoryID || check.Err() != nil {
+		return rdad.ErrForbidden
+	}
+	return nil
 }
 
 func (s *Server) handleRemoteRFCDecision(w http.ResponseWriter, r *http.Request, user *authUser, id string) {
@@ -758,6 +821,9 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 	k := current.RFC
 	if k == nil || k.InstallationID != currentGrant.InstallationID {
 		return "", rdad.ErrConflict
+	}
+	if k.SourceActorID != 0 && k.SourceActorID != user.GitHubID {
+		return "", rdad.ErrForbidden
 	}
 	if err := change(k); err != nil {
 		return "", err

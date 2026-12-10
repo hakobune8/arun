@@ -355,6 +355,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			for i := range rec.Generations {
 				p := &rec.Generations[i]
 				identityOK := s.notificationIdentityAllowed(p, g, user)
+				if p.RFC != nil && p.RFC.SourceActorID != 0 && strings.EqualFold(p.LinkedBy, user.Login) {
+					identityOK = identityOK && p.RFC.SourceActorID == user.GitHubID
+				}
 				view := remoteView(p, live && identityOK && canOperate)
 				if live && identityOK && p.State == "active" {
 					view.Notification = s.visibleProjectNotification(p, user.Login)

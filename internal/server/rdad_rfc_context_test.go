@@ -26,6 +26,7 @@ import (
 type rfcContextFixtureStore struct {
 	bodies   map[string][]byte
 	firstKey string
+	reads    int
 }
 
 func (*rfcContextFixtureStore) OriginalStoreID() string {
@@ -43,6 +44,7 @@ func (s *rfcContextFixtureStore) EnsureOriginal(_ context.Context, key string, r
 }
 
 func (s *rfcContextFixtureStore) ReadOriginal(_ context.Context, key, version string, _ time.Time, _ int) ([]byte, error) {
+	s.reads++
 	if raw := s.bodies[key]; version == "fixture-version" && raw != nil {
 		return bytes.Clone(raw), nil
 	}
@@ -50,11 +52,14 @@ func (s *rfcContextFixtureStore) ReadOriginal(_ context.Context, key, version st
 }
 
 func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
-	t.Run("evidence after rebuild", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, false) })
-	t.Run("revoked before decision", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, true) })
+	t.Run("evidence after rebuild", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "") })
+	t.Run("original revoked before decision", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "decision") })
+	t.Run("owner revoked while queued", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "queued") })
+	t.Run("operator revoked after index search", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "search") })
+	t.Run("owner revoked at model boundary", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "model") })
 }
 
-func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision bool) {
+func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeAt string) {
 	t.Helper()
 	if runtime.GOOS != "darwin" && runtime.GOOS != "linux" {
 		t.Skip("local catalog locks require Linux or macOS")
@@ -110,6 +115,11 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		20: {Installation: 30, FullName: "example/read"},
 		30: {Installation: 40, FullName: "example/legacy"},
 	}}
+	denyActor := func(actor string) {
+		gh.mu.Lock()
+		gh.deniedActor = actor
+		gh.mu.Unlock()
+	}
 	f := newIssueFixtureWithCatalog(t, projectConfig, gh)
 	f.bindRFCAs(10, "create", "owner-a")
 	f.bindRFCAs(20, "read", "owner-b")
@@ -133,9 +143,13 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 
 	store := &rfcContextFixtureStore{bodies: make(map[string][]byte)}
 	points := make(map[admission.PointRef]bool)
+	embedCalls := 0
 	index := localRFCIndex{
 		upsert: func(point admission.PointRef) { points[point] = true },
 		search: func(_ admission.IndexConfig, scope []admission.PointRef) []admission.PointRef {
+			if revokeAt == "search" {
+				denyActor("operator")
+			}
 			var hits []admission.PointRef
 			for _, point := range scope {
 				if points[point] {
@@ -149,6 +163,7 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		t.Helper()
 		r, err := f.s.bindRFCContext(f.s.projects.RFCContext, material, ledger, store, index,
 			func(_ context.Context, _ admission.EmbedRequest, _ string) (admission.EmbedResponse, error) {
+				embedCalls++
 				return admission.EmbedResponse{Vector: []float64{1, 0, 0}, InputTokens: 2, ProviderRequest: "fixture"}, nil
 			}, x509.NewCertPool())
 		must(err)
@@ -212,7 +227,11 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 	f.restart()
 	r = attachLocal()
 	f.call("POST", "/github-10/issues/reconcile", "owner-a", map[string]any{"generation": 2, "operationId": "create"}, http.StatusOK)
-	f.call("POST", "/github-20/issues/read", "owner-b", map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, http.StatusOK)
+	var ownerBID int64
+	if revokeAt == "model" {
+		ownerBID = 102
+	}
+	f.callAs("POST", "/github-20/issues/read", "owner-b", ownerBID, map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, http.StatusOK)
 	f.call("POST", "/github-30/issues/read", "legacy", map[string]any{"generation": 2, "operationId": "legacy-read", "issue": "1"}, http.StatusOK)
 	first := f.rfc(10).Admission
 	if gh.posts != 1 || first == nil || first.BundleVersion != "1" || first.Preset.Version != "1" ||
@@ -228,13 +247,45 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		if req.ProjectID != "github-30" && (!bytes.Equal(req.Originals["fixture"], original) || req.Admission.Preset.Version != "1") {
 			t.Fatal("generation received a different original or preset")
 		}
+		if revokeAt == "model" && req.ProjectID == "github-20" {
+			denyActor("owner-b")
+		}
 		if err := authorize(); err != nil {
 			return rfcResult{}, err
 		}
 		modelCalls++
 		return fixtureRFCResult(&req, 1), nil
 	}
+	if revokeAt == "queued" {
+		denyActor("owner-b")
+	}
+	readsBeforeDispatch := store.reads
 	f.driveRFCs()
+	switch revokeAt {
+	case "queued", "search", "model":
+		k := f.rfc(20)
+		if k.State != "stopped" || k.Draft != nil || modelCalls != 2 ||
+			f.rfc(10).State != "ready" || f.rfc(30).State != "ready" {
+			t.Fatalf("lost host access did not stop only the affected scope: RFC=%+v, model sends=%d", k, modelCalls)
+		}
+		switch revokeAt {
+		case "queued":
+			if k.Reason != "access_denied" || k.ReservedUnits != 0 || embedCalls != 0 || store.reads-readsBeforeDispatch != 1 {
+				t.Fatalf("queued revocation: reason=%s, reserved=%d, embeddings=%d, reads=%d", k.Reason,
+					k.ReservedUnits, embedCalls, store.reads-readsBeforeDispatch)
+			}
+		case "search":
+			if k.Reason != "search_unavailable" || k.ReservedUnits != 0 || embedCalls != 2 || store.reads-readsBeforeDispatch != 2 {
+				t.Fatalf("search revocation: reason=%s, reserved=%d, embeddings=%d, reads=%d", k.Reason,
+					k.ReservedUnits, embedCalls, store.reads-readsBeforeDispatch)
+			}
+		case "model":
+			if k.SourceActorID != ownerBID || k.Reason != "outcome_unknown" || k.ReservedUnits != 1 || embedCalls != 2 {
+				t.Fatal("revocation at send lost its actor binding or released an uncertain reservation")
+			}
+		}
+		return
+	}
 	if modelCalls != 3 || f.rfc(10).State != "ready" || f.rfc(20).State != "ready" || f.rfc(30).State != "ready" {
 		t.Fatalf("expected two scoped drafts and a legacy draft, got %d sends", modelCalls)
 	}
@@ -261,7 +312,7 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 			t.Fatal("a catalog-only operator could read the owner's scoped project")
 		}
 	}
-	if revokeBeforeDecision {
+	if revokeAt == "decision" {
 		f.call("POST", "/github-20/rfc/originals/revoke", "operator", rfcOriginalInput{SchemaVersion: 1, Generation: b.Generation,
 			ID: "fixture", Version: "1"}, http.StatusOK)
 		view := wp02ActiveRFC(t, f, b.Project, "owner-b")
@@ -277,13 +328,11 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		}
 		return
 	}
-	gh.mu.Lock()
-	gh.deniedActor = "operator"
-	gh.mu.Unlock()
+	denyActor("operator")
 	f.call("POST", "/github-20/rfc/originals/revoke", "operator", rfcOriginalInput{SchemaVersion: 1, Generation: b.Generation,
 		ID: "fixture", Version: "1"}, http.StatusForbidden)
+	denyActor("owner-b")
 	gh.mu.Lock()
-	gh.deniedActor = "owner-b"
 	readsBeforeRevocationCheck := gh.reads
 	gh.mu.Unlock()
 	f.call("POST", "/github-20/rfc/decide", "owner-b", map[string]any{
@@ -516,6 +565,13 @@ func testWP02ProposalRechecksPreset(t *testing.T, f *issueFixture, catalog *proj
 	f.gh.deny = true
 	check(&req, rdad.ErrForbidden)
 	f.gh.deny = false
+	f.gh.mu.Lock()
+	f.gh.deniedActor = grant.Planning.Owner.Login
+	f.gh.mu.Unlock()
+	check(&req, rdad.ErrForbidden)
+	f.gh.mu.Lock()
+	f.gh.deniedActor = ""
+	f.gh.mu.Unlock()
 	f.call("POST", path+"revoke", "operator", rfcPresetInput{SchemaVersion: 1, Generation: id.Generation,
 		ID: preset.ID, Version: preset.Version}, http.StatusNoContent)
 	check(&req, rdad.ErrForbidden)

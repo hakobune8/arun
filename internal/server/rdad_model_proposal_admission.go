@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 
+	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/admission"
 )
@@ -33,8 +34,13 @@ func (s *Server) authorizeModelProposal(ctx context.Context, request *rdad.Model
 	if err != nil {
 		return err
 	}
-	repo, err := s.remoteGitHub().Repository(ctx, grant.InstallationID, repoID, false)
-	if err != nil || repo.ID != repoID || ctx.Err() != nil {
+	owner := grant.Planning.Owner
+	check, cancel := context.WithTimeout(ctx, rfcHostCheckTimeout)
+	defer cancel()
+	repo, err := s.remoteGitHub().RepositoryForActors(check, grant.InstallationID, repoID, false,
+		github.ProjectActor{Login: owner.Login, ID: owner.UserID},
+		github.ProjectActor{Login: grant.RFCPreparation.Context.Operator})
+	if err != nil || repo.ID != repoID || check.Err() != nil {
 		return rdad.ErrForbidden
 	}
 	after, currentGrant, err := s.currentModelProposalTarget(repoID, request)

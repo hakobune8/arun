@@ -266,21 +266,34 @@ func (p ProjectGitHub) Repository(ctx context.Context, installationID, repoID in
 	return ProjectRepository{ID: s.repo.ID, FullName: s.repo.FullName, CanCreate: s.canCreate}, nil
 }
 
-// RepositoryForActor also checks the named user's current repository access.
-// A nonzero actorID binds the grant to the authenticated account.
-func (p ProjectGitHub) RepositoryForActor(ctx context.Context, installationID, repoID int64, wantWrite bool, actor string, actorID int64) (ProjectRepository, error) {
-	if !projectGitHubLogin.MatchString(actor) || actorID < 0 {
+// ProjectActor identifies an authorized login, with its stable account ID when known.
+type ProjectActor struct {
+	Login string
+	ID    int64
+}
+
+// RepositoryForActors verifies the current repository access of each actor
+// using the same repository-scoped installation token.
+func (p ProjectGitHub) RepositoryForActors(ctx context.Context, installationID, repoID int64, wantWrite bool, actors ...ProjectActor) (ProjectRepository, error) {
+	if len(actors) == 0 {
 		return ProjectRepository{}, ErrProjectGitHubDenied
+	}
+	for _, actor := range actors {
+		if !projectGitHubLogin.MatchString(actor.Login) || actor.ID < 0 {
+			return ProjectRepository{}, ErrProjectGitHubDenied
+		}
 	}
 	s, err := p.open(ctx, installationID, repoID, wantWrite)
 	if err != nil {
 		return ProjectRepository{}, err
 	}
-	if err := s.requireRepositoryAccess(ctx, actor, actorID); err != nil {
-		if errors.Is(err, ErrProjectGitHubTarget) {
-			return ProjectRepository{}, ErrProjectGitHubDenied
+	for _, actor := range actors {
+		if err := s.requireRepositoryAccess(ctx, actor.Login, actor.ID); err != nil {
+			if errors.Is(err, ErrProjectGitHubTarget) {
+				return ProjectRepository{}, ErrProjectGitHubDenied
+			}
+			return ProjectRepository{}, err
 		}
-		return ProjectRepository{}, err
 	}
 	if err := s.confirmSource(ctx); err != nil {
 		return ProjectRepository{}, err

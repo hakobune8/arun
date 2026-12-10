@@ -48,9 +48,12 @@ func (f *fixtureGitHub) Repository(_ context.Context, inst, id int64, write bool
 	return github.ProjectRepository{ID: id, FullName: fmt.Sprintf("example/repo%d", id), CanCreate: write && id == 10}, nil
 }
 
-func (f *fixtureGitHub) RepositoryForActor(ctx context.Context, inst, id int64, write bool, actor string, _ int64) (github.ProjectRepository, error) {
+func (f *fixtureGitHub) RepositoryForActors(ctx context.Context, inst, id int64, write bool, actors ...github.ProjectActor) (github.ProjectRepository, error) {
 	f.mu.Lock()
-	denied := f.deniedActor != "" && f.deniedActor == actor
+	denied := false
+	for _, actor := range actors {
+		denied = denied || f.deniedActor != "" && f.deniedActor == actor.Login
+	}
 	f.mu.Unlock()
 	if denied {
 		return github.ProjectRepository{}, github.ErrProjectGitHubDenied

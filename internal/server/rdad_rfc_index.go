@@ -39,6 +39,12 @@ func (s *Server) handleRFCIndexRebuild(w http.ResponseWriter, r *http.Request, u
 			k.Admission.Preset.Profile == nil || k.Version == "" || k.ProvenanceSHA256 == "" {
 			return nil, rdad.ErrConflict
 		}
+		check, cancel := context.WithTimeout(ctx, rfcHostCheckTimeout)
+		defer cancel()
+		current, err := s.repositoryForActor(check, repo, false, user.Login, user.GitHubID)
+		if err != nil || current.ID != p.RepositoryID || check.Err() != nil {
+			return nil, rdad.ErrForbidden
+		}
 		return k, nil
 	}
 	k, err := load()

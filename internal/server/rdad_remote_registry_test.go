@@ -32,7 +32,7 @@ func (p testRegistryGitHub) Repository(_ context.Context, installation, repo int
 	return p.repository(installation, repo)
 }
 
-func (p testRegistryGitHub) RepositoryForActor(ctx context.Context, installation, repo int64, write bool, _ string, _ int64) (arungh.ProjectRepository, error) {
+func (p testRegistryGitHub) RepositoryForActors(ctx context.Context, installation, repo int64, write bool, _ ...arungh.ProjectActor) (arungh.ProjectRepository, error) {
 	return p.Repository(ctx, installation, repo, write)
 }
 

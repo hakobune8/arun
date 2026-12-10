@@ -238,11 +238,14 @@ func (g *v02BoundGitHub) Repository(ctx context.Context, inst, repo int64, write
 	return g.repository(ctx, inst, repo, write, nil)
 }
 
-func (g *v02BoundGitHub) RepositoryForActor(ctx context.Context, inst, repo int64, write bool, actor string, actorID int64) (github.ProjectRepository, error) {
-	return g.repository(ctx, inst, repo, write, &authUser{Login: actor, GitHubID: actorID})
+func (g *v02BoundGitHub) RepositoryForActors(ctx context.Context, inst, repo int64, write bool, actors ...github.ProjectActor) (github.ProjectRepository, error) {
+	if len(actors) == 0 {
+		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
+	}
+	return g.repository(ctx, inst, repo, write, actors)
 }
 
-func (g *v02BoundGitHub) repository(ctx context.Context, inst, repo int64, write bool, actor *authUser) (target github.ProjectRepository, err error) {
+func (g *v02BoundGitHub) repository(ctx context.Context, inst, repo int64, write bool, actors []github.ProjectActor) (target github.ProjectRepository, err error) {
 	route := g.routes[repo]
 	if write && route.Creates == 0 {
 		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
@@ -250,10 +253,10 @@ func (g *v02BoundGitHub) repository(ctx context.Context, inst, repo int64, write
 	if err := g.reserve(ctx, route, inst, repo, "check", route.Checks); err != nil {
 		return github.ProjectRepository{}, err
 	}
-	if actor == nil {
+	if actors == nil {
 		target, err = g.client.Repository(ctx, inst, repo, write)
 	} else {
-		target, err = g.client.RepositoryForActor(ctx, inst, repo, write, actor.Login, actor.GitHubID)
+		target, err = g.client.RepositoryForActors(ctx, inst, repo, write, actors...)
 	}
 	if err == nil && (target.ID != repo || target.FullName != route.FullName) {
 		return github.ProjectRepository{}, github.ErrProjectGitHubTarget

@@ -231,7 +231,7 @@ func (f *SearchFlow) LookupAuthorized(ctx context.Context, accepted *Selection, 
 			return nil, nil, ErrInvalid
 		}
 		delete(allowed, hit)
-		if ctx.Err() != nil || f.Check(ctx, id, d, s.Preset, SearchOriginal) != nil {
+		if ctx.Err() != nil || authorize() != nil || f.Check(ctx, id, d, s.Preset, SearchOriginal) != nil {
 			return nil, nil, ErrDenied
 		}
 		raw, err := PrepareOriginal(ctx, &s, digest, id, d.ID, s.Preset.Route, f.Check, f.Read)

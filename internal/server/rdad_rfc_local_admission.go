@@ -107,13 +107,16 @@ func (l *localRFCAdmission) authorize(ctx context.Context, request *rfcRequest) 
 	return ctx.Err() == nil
 }
 
-func (l *localRFCAdmission) prepare(ctx context.Context, request *rfcRequest) (map[string][]byte, error) {
+func (l *localRFCAdmission) prepare(ctx context.Context, request *rfcRequest, authorize func() error) (map[string][]byte, error) {
 	if !l.authorize(ctx, request) {
 		return nil, admission.ErrDenied
 	}
 	snapshot := request.Admission
 	out := make(map[string][]byte, len(snapshot.Originals))
 	for _, doc := range snapshot.Originals {
+		if authorize() != nil {
+			return nil, admission.ErrDenied
+		}
 		raw, err := admission.PrepareOriginal(ctx, snapshot, request.AdmissionDigest, snapshot.Identity,
 			doc.ID, snapshot.Preset.Route, l.check, l.read)
 		if err != nil {

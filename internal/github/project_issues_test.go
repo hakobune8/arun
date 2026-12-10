@@ -130,6 +130,8 @@ func (f *projectFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			status = http.StatusNotFound
 		}
 		obj = map[string]any{"permission": permission, "user": map[string]any{"id": id, "login": login}}
+	case path == "/repos/Org/renamed/collaborators/operator/permission" && r.Method == http.MethodGet:
+		obj = map[string]any{"permission": "read", "user": map[string]any{"id": 213, "login": "operator"}}
 	case path == "/users/"+testBot && r.Method == http.MethodGet:
 		obj = map[string]any{"id": 77, "login": testBot, "type": "Bot"}
 	case path == "/repos/Org/renamed/issues" && r.Method == http.MethodPost:
@@ -205,7 +207,7 @@ func (f *projectFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-func TestProjectGitHubRepositoryForActor(t *testing.T) {
+func TestProjectGitHubRepositoryForActors(t *testing.T) {
 	for _, tc := range []struct {
 		name, fault string
 		wantOK      bool
@@ -221,7 +223,8 @@ func TestProjectGitHubRepositoryForActor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newProjectFixture(t)
 			f.bad = tc.fault
-			repo, err := (ProjectGitHub{transport: f}).RepositoryForActor(context.Background(), 42, 321, false, "owner", 212)
+			repo, err := (ProjectGitHub{transport: f}).RepositoryForActors(context.Background(), 42, 321, false,
+				ProjectActor{Login: "owner", ID: 212}, ProjectActor{Login: "operator"})
 			if (err == nil) != tc.wantOK || tc.wantOK && (repo.ID != 321 || repo.CanCreate) {
 				t.Fatalf("repository=%+v, err=%v", repo, err)
 			}
