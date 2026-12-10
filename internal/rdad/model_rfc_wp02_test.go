@@ -34,19 +34,22 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 			!strings.Contains(string(raw), `"num_retries":0`) || !strings.Contains(string(raw), `"disable_fallbacks":true`) {
 			t.Error("fixed metadata, retry policy or source was not sent")
 		}
+		w.Header().Set("X-LiteLLM-Model-ID", "fixture-deployment")
+		w.Header().Set("X-LiteLLM-Call-ID", "fixture-gateway-call")
 		output := `{"goal":"fixture","scope":["s"],"acceptance":["a"]}`
 		_ = json.NewEncoder(w).Encode(map[string]any{"object": "response", "status": "completed",
-			"id": "completion-" + execution, "model": "backend/pinned", "usage": map[string]int{"input_tokens": 80, "output_tokens": 64},
+			"id": "completion-" + execution, "model": "route/alias", "usage": map[string]int{"input_tokens": 80, "output_tokens": 64},
 			"output": []any{map[string]any{"type": "message", "role": "assistant", "status": "completed",
 				"content": []any{map[string]string{"type": "output_text", "text": output}}}}})
 	}))
 	defer srv.Close()
 	f := rfcGatewayFixture(t, srv)
-	profile := admission.ModelProfile{GatewayID: "fixture-gateway", Model: "route/alias", ModelVersion: "fixture-v1",
+	profile := admission.ModelProfile{GatewayID: "fixture-gateway", Model: "route/alias", ModelVersion: "backend/pinned@fixture-deployment",
 		HarnessVersion: RFCResponsesHarnessVersion, DataClass: "synthetic", Currency: "JPY",
 		ContextTokens: 2048, InputTokens: 1024, OutputTokens: 128, TimeoutSeconds: 5, MaxSeconds: 30, MaxCalls: 3, MaxAttempts: 1}
 	controls := f.grant["controls"].(map[string]any)
 	controls["gatewayId"], controls["modelVersion"], controls["harnessVersion"] = profile.GatewayID, profile.ModelVersion, profile.HarnessVersion
+	controls["gatewayDeploymentId"] = "fixture-deployment"
 	controls["dataClass"], controls["contextTokens"] = profile.DataClass, profile.ContextTokens
 	wp := RFCModelContext{AdmissionSHA256: strings.Repeat("d", 64), IndexSHA256: strings.Repeat("e", 64), Endpoint: srv.URL + "/v1/responses",
 		Deployment: "backend/pinned", LimitMicros: 3840, Profile: &profile,
@@ -84,6 +87,7 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 	}{
 		{"gatewayId", "other-gateway", controls},
 		{"modelVersion", "fixture-v2", controls},
+		{"gatewayDeploymentId", "unapproved-deployment", controls},
 		{"harnessVersion", "other-harness", controls},
 		{"dataClass", "private", controls},
 		{"contextTokens", 4096, controls},
@@ -124,6 +128,10 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 	if err != nil || meter.ReservedCostMicros == nil || meter.Billing != nil {
 		t.Fatalf("missing independent bill should stay held: %+v %v", meter, err)
 	}
+	if meter.Observation == nil || meter.Observation.Model != "route/alias" || meter.Observation.GatewayDeploymentID != "fixture-deployment" ||
+		meter.Observation.GatewayCallID != "fixture-gateway-call" {
+		t.Fatalf("gateway response alias and deployment evidence did not survive accounting: %+v", meter.Observation)
+	}
 	bill := f.bill(t, &meter, "v02-line", 80, 64, 208)
 	bill["completionId"] = "wrong"
 	writeProbeJSON(t, f.dir, "bill.json", bill)
@@ -137,6 +145,55 @@ func TestWP02ModelPinnedDispatchAndIndependentAccounting(t *testing.T) {
 		if err != nil || settled.Status != "settled" || settled.Billing == nil || settled.ReservedCostMicros != nil || calls.Load() != 1 {
 			t.Fatalf("independent bill not reconciled exactly once: %+v %v", settled, err)
 		}
+	}
+}
+
+func TestWP02ModelUnverifiedDeploymentStaysHeld(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		model      string
+		deployment []string
+		callID     string
+	}{
+		{name: "missing deployment", model: "route/alias", callID: "fixture-gateway-call"},
+		{name: "wrong deployment with resolved model", model: "backend/pinned", deployment: []string{"unexpected"}, callID: "fixture-gateway-call"},
+		{name: "duplicate deployment", model: "route/alias", deployment: []string{"fixture-deployment", "fixture-deployment"}, callID: "fixture-gateway-call"},
+		{name: "missing call identity", model: "route/alias", deployment: []string{"fixture-deployment"}},
+		{name: "wrong model", model: "other/alias", deployment: []string{"fixture-deployment"}, callID: "fixture-gateway-call"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var sends atomic.Int32
+			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				sends.Add(1)
+				for _, id := range tc.deployment {
+					w.Header().Add("X-LiteLLM-Model-ID", id)
+				}
+				if tc.callID != "" {
+					w.Header().Set("X-LiteLLM-Call-ID", tc.callID)
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"object": "response", "status": "completed",
+					"id": "fixture-completion", "model": tc.model,
+					"output": json.RawMessage(`[{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"{\"goal\":\"fixture\",\"scope\":[\"s\"],\"acceptance\":[\"a\"]}"}]}]`)})
+			}))
+			defer srv.Close()
+			f := rfcGatewayFixture(t, srv)
+			controls := f.grant["controls"].(map[string]any)
+			controls["gatewayId"], controls["gatewayDeploymentId"] = "fixture-gateway", "fixture-deployment"
+			controls["modelVersion"], controls["harnessVersion"] = "backend/pinned@fixture-deployment", RFCResponsesHarnessVersion
+			sum := sha256.Sum256([]byte("fixture"))
+			wp := &RFCModelContext{AdmissionSHA256: strings.Repeat("d", 64), Endpoint: srv.URL + "/v1/responses", Deployment: "backend/pinned", LimitMicros: 3840,
+				Originals: []RFCModelOriginal{{ID: "doc", Version: "v1", Source: "fixture:doc", SHA256: hex.EncodeToString(sum[:]), Body: "fixture"}}}
+			input := RFCModelInput{ProjectID: "github-10", Generation: 2, Owner: "owner", SourceSHA256: strings.Repeat("c", 64), Title: "fixture", WP02: wp}
+			f.grant["rfc"] = map[string]any{"projectId": input.ProjectID, "generation": input.Generation, "admissionSHA256": wp.AdmissionSHA256}
+			writeProbeJSON(t, f.dir, "model-preflight-grant.json", f.grant)
+			execution := "rfc-" + strings.Repeat("e", 64) + "-1"
+			for range 2 {
+				outcome, err := modelGatewayRFC(context.Background(), f.dir, execution, &input, func() error { return nil }, f.roots)
+				if err == nil || outcome.Status != "route_mismatch" || !outcome.Reserved || outcome.Determinate || outcome.Draft != nil || sends.Load() != 1 {
+					t.Fatalf("unverified response lost its reservation or became a draft: %+v %v sends=%d", outcome, err, sends.Load())
+				}
+			}
+		})
 	}
 }
 
