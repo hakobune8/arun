@@ -70,6 +70,8 @@ WP-02 の製品側には、通常の Controller への受付・認可の接続�
 
 通常 API の `POST /api/rdad/projects/remotes/{project}/rfc/` 配下に、運用者の `originals/register|approve|revoke`、`presets/issue|revoke`、所管者の `bundles/request` と運用者の `bundles/resolve` を追加した。入力はスキーマ v1 と現行登録世代を指定する。原本やプリセットの送信先は Controller の許可済み設定から取り、Bundle の申請は登録・承認された原本版とプリセット版の参照を使う。管理 API の認証・役割・選択の永続化は HTTP Fixture で確認する。管理画面と WP-03 の受付確認画面への接続、実環境の資格・承認枠での試験は未実施。
 
+資料・プリセットの運用だけを委任する場合は `rfcPreparation.context.operatorCatalogOnly` を有効にし、運用者を `registrars` に登録し、対象の `remoteRepositories[].actors` には含めない。権限は指定リポジトリ・登録世代のカタログ操作に限る。登録者を外すか対象の委任設定を解除すると、現行のカタログ操作を停止する。
+
 `TestWP02OrdinaryControllerContextIntake` は通常起動と同じ保護ファイル検査・接続設定の読込みを実行する。HTTP から判断までの確認では原本保管・索引・モデル送信を Fixture に置き換えた。この差分の独立コピーで全 Go テスト、WP-02・V-02・S3・GitHub の関連 race 検査、CI と同じ Go 1.22.12 の Linux/amd64 build・vet、gofmt、golangci-lint v2.1.0（指摘0件）が成功した。実接続の判定には引き続き各 SHA の #481 の記録を使う。
 
 ### 公開済み Draft 基点からのローカル受入候補

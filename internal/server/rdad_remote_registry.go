@@ -265,15 +265,23 @@ func (s *Server) remoteProjectForOperation(actor, id string, generation int64) (
 	if err != nil {
 		return nil, nil, err
 	}
-	rec, err := s.readRemoteRecord(repoID)
+	p, err := s.activeRemoteProject(repoID, generation)
 	if err != nil {
 		return nil, nil, err
 	}
+	return p, grant, nil
+}
+
+func (s *Server) activeRemoteProject(repoID, generation int64) (*remoteProject, error) {
+	rec, err := s.readRemoteRecord(repoID)
+	if err != nil {
+		return nil, err
+	}
 	p := &rec.Generations[len(rec.Generations)-1]
 	if p.Generation != generation || p.State != "active" {
-		return nil, nil, rdad.ErrConflict
+		return nil, rdad.ErrConflict
 	}
-	return p, grant, nil
+	return p, nil
 }
 
 // Call with remoteMu held, using a freshly read active generation.

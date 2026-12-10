@@ -88,12 +88,17 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 	}
 	projectConfig := &projectCatalog{RFCContext: config, Registrars: []string{"owner-a", "owner-b", "legacy", "operator"},
 		RemoteRepositories: []remoteRepositoryGrant{
-			{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner-a", "operator"}, AllowCreate: true,
-				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", DataClass: "synthetic-github-10"})},
+			{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner-a"}, AllowCreate: true,
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", OperatorCatalogOnly: true, DataClass: "synthetic-github-10"})},
 			{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner-b", "operator"},
 				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", DataClass: "synthetic-github-20", Search: true, Query: true})},
 			{RepositoryID: 30, InstallationID: 40, Actors: []string{"legacy"}, RFCPreparation: preparation(nil)},
 		}}
+	projectConfig.RemoteRepositories[0].Actors = []string{"owner-a", "operator"}
+	if err := projectConfig.validateRFCContext(); err == nil {
+		t.Fatal("a catalog-only operator was accepted as a repository actor")
+	}
+	projectConfig.RemoteRepositories[0].Actors = []string{"owner-a"}
 	gh := &fixtureGitHub{sourceBody: "synthetic source", repositories: map[int64]v02GitHubRoute{
 		10: {Installation: 20, FullName: "example/create", Creates: 1},
 		20: {Installation: 30, FullName: "example/read"},
@@ -148,6 +153,10 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 	r := attachLocal()
 	create := map[string]any{"generation": 2, "operationId": "create", "title": "synthetic Issue", "body": "synthetic body"}
 	f.call("POST", "/github-10/issues/create", "owner-a", create, http.StatusForbidden)
+	f.call("POST", "/link", "operator", map[string]any{"repositoryId": 10, "generation": 2, "operationId": "operator-link"}, http.StatusForbidden)
+	f.call("POST", "/github-10/issues/create", "operator", create, http.StatusForbidden)
+	f.call("POST", "/github-10/issues/read", "operator", map[string]any{"generation": 2, "operationId": "operator-read", "issue": "1"}, http.StatusForbidden)
+	f.call("POST", "/unlink", "operator", map[string]any{"projectId": "github-10", "generation": 2, "operationId": "operator-unlink"}, http.StatusForbidden)
 	if gh.posts != 0 {
 		t.Fatal("posted an Issue without an approved context")
 	}

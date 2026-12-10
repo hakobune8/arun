@@ -81,7 +81,22 @@ func (s *Server) rfcContextProject(ctx context.Context, actor, project string, g
 	if s.rfcContext == nil || ctx.Err() != nil {
 		return admission.Identity{}, rdad.ErrForbidden
 	}
-	p, repo, err := s.remoteProjectForOperation(actor, project, generation)
+	repoID, err := remoteRepoID(project)
+	if err != nil {
+		return admission.Identity{}, err
+	}
+	cat, err := s.currentRemoteCatalog()
+	if err != nil {
+		return admission.Identity{}, err
+	}
+	repo, err := cat.remoteGrant(actor, repoID)
+	if err != nil && role == admission.CatalogOperator {
+		repo, err = cat.catalogOnlyRFCGrant(actor, repoID, generation)
+	}
+	if err != nil {
+		return admission.Identity{}, err
+	}
+	p, err := s.activeRemoteProject(repoID, generation)
 	if err != nil {
 		return admission.Identity{}, err
 	}

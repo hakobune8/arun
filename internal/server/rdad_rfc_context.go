@@ -30,6 +30,8 @@ type rfcContextGrant struct {
 	DataClass  string `json:"dataClass"`
 	Search     bool   `json:"search"`
 	Query      bool   `json:"query"`
+
+	OperatorCatalogOnly bool `json:"operatorCatalogOnly,omitempty"`
 }
 
 type rfcOriginalsConfig struct {
@@ -88,8 +90,37 @@ func (cat *projectCatalog) validateRFCContext() error {
 			strings.TrimSpace(grant.Operator) != grant.Operator || repo.RFCPreparation.ModelBudgetDirectory == "" {
 			return errors.New("invalid repository RFC context grant")
 		}
+		if grant.OperatorCatalogOnly && !cat.canOperateRFCCatalog(repo) {
+			return errors.New("a catalog-only RFC operator must be registered separately from the repository actors")
+		}
 	}
 	return nil
+}
+
+func (cat *projectCatalog) canOperateRFCCatalog(repo *remoteRepositoryGrant) bool {
+	grant := repo.RFCPreparation.Context
+	if !cat.canRegister(grant.Operator) {
+		return false
+	}
+	repositoryActor := slices.ContainsFunc(repo.Actors, func(actor string) bool { return strings.EqualFold(actor, grant.Operator) })
+	if grant.OperatorCatalogOnly {
+		return !repositoryActor
+	}
+	return repositoryActor
+}
+
+func (cat *projectCatalog) catalogOnlyRFCGrant(actor string, repository, generation int64) (*remoteRepositoryGrant, error) {
+	for i := range cat.RemoteRepositories {
+		repo := &cat.RemoteRepositories[i]
+		if repo.RepositoryID != repository || repo.RFCPreparation == nil || repo.RFCPreparation.Context == nil {
+			continue
+		}
+		grant := repo.RFCPreparation.Context
+		if grant.OperatorCatalogOnly && grant.Generation == generation && strings.EqualFold(grant.Operator, actor) && cat.canOperateRFCCatalog(repo) {
+			return repo, nil
+		}
+	}
+	return nil, rdad.ErrForbidden
 }
 
 type rfcContextRuntime struct {
@@ -339,10 +370,11 @@ func (s *Server) currentRFCContext(c *rfcContextConfig, id admission.Identity, s
 	}
 	grant := repo.RFCPreparation.Context
 	if grant.Generation != id.Generation || grant.Search != scope.grant.Search || grant.DataClass != scope.grant.DataClass ||
+		grant.OperatorCatalogOnly != scope.grant.OperatorCatalogOnly ||
 		!strings.EqualFold(grant.Operator, scope.grant.Operator) {
 		return "", false, false
 	}
-	if !current.canRegister(grant.Operator) || !slices.ContainsFunc(repo.Actors, func(actor string) bool { return strings.EqualFold(actor, grant.Operator) }) {
+	if !current.canOperateRFCCatalog(repo) {
 		return "", false, false
 	}
 	return p.LinkedBy, scope.grant.Query && grant.Query, true
