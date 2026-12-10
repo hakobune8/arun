@@ -624,7 +624,7 @@ func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, r
 	return grant.RFCPreparation, ""
 }
 
-func (s *Server) rfcRepositoryGrant(p *remoteProject) (*remoteRepositoryGrant, string) {
+func (s *Server) rfcRepositoryGrant(p *remoteProject) (repository *remoteRepositoryGrant, reason string) {
 	cat, err := s.currentRemoteCatalog()
 	if err != nil || !time.Now().Before(p.RFC.Expires) {
 		return nil, "access_denied"
