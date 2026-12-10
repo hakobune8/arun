@@ -51,6 +51,74 @@ func (s *rfcContextFixtureStore) ReadOriginal(_ context.Context, key, version st
 	return nil, os.ErrNotExist
 }
 
+func TestWP02ScopedRFCRequiresFrozenAdmissionAfterLegacyIntake(t *testing.T) {
+	prepare := func(t *testing.T) *issueFixture {
+		f := newIssueFixture(t)
+		f.bindRFC(10, "previous-create")
+		f.bindRFC(20, "scoped-read")
+		f.call("POST", "/github-10/issues/create", "owner", map[string]any{
+			"generation": 2, "operationId": "previous-create", "title": "Synthetic Issue", "body": "Synthetic Issue body",
+		}, http.StatusAccepted)
+
+		// Enable WP-02 after GitHub has created the Issue but before ARUN has
+		// recorded its result. The running Controller has not loaded this scope.
+		catalog, err := f.s.currentRemoteCatalog()
+		if err != nil {
+			t.Fatal(err)
+		}
+		catalog.Registrars = append(catalog.Registrars, "catalog-operator")
+		const models = "https://models.example.invalid"
+		catalog.RFCContext = &rfcContextConfig{
+			Version: 1, GatewayID: "fixture-gateway", ResponsesEndpoint: models + "/v1/responses",
+			QdrantOrigin: "https://index.example.invalid", Index: admission.IndexConfig{EmbedRoute: models + "/v1/embeddings"},
+			Originals: rfcOriginalsConfig{Endpoint: "originals.example.invalid", Region: "us-east-1",
+				Bucket: "fixture-originals", RetentionDays: 7},
+		}
+		for i := range catalog.RemoteRepositories {
+			catalog.RemoteRepositories[i].RFCPreparation = &rfcPreparationGrant{
+				Expires: time.Now().Add(time.Hour), Units: 1, ModelBudgetDirectory: rdadtest.PrivateTempDir(t),
+				Context: &rfcContextGrant{Generation: 2, Operator: "catalog-operator", OperatorCatalogOnly: true, DataClass: "synthetic"},
+			}
+		}
+		saveRecoveryJSON(t, catalog.path, catalog)
+		return f
+	}
+
+	t.Run("fresh intake waits for current catalog", func(t *testing.T) {
+		f := prepare(t)
+		f.call("POST", "/github-20/issues/read", "owner", map[string]any{
+			"generation": 2, "operationId": "scoped-read", "issue": "1",
+		}, http.StatusForbidden)
+		if f.gh.reads != 0 || f.rfc(20).State != "" {
+			t.Fatal("the newly scoped RFC admitted an Issue without a loaded catalog")
+		}
+	})
+	t.Run("existing Issue result reconciles without dispatch", func(t *testing.T) {
+		f := prepare(t)
+		f.call("POST", "/github-10/issues/reconcile", "owner", map[string]any{
+			"generation": 2, "operationId": "previous-create",
+		}, http.StatusOK)
+		if k := f.rfc(10); k.SourceSHA == "" || k.Admission != nil || f.gh.posts != 1 {
+			t.Fatal("reconciliation lost the original Issue or repeated its creation")
+		}
+
+		// Loading the scope cannot retroactively supply the original Bundle,
+		// preset or source approval missing from the durable legacy receipt.
+		f.s.rfcAdmission = &localRFCAdmission{required: func(id admission.Identity) bool {
+			return id == (admission.Identity{Project: "github-10", Generation: 2})
+		}}
+		f.s.rfcRunner = func(context.Context, rfcRequest, func() error) (rfcResult, error) {
+			t.Fatal("the model runner was called without a frozen WP-02 admission")
+			return rfcResult{}, nil
+		}
+		f.driveRFCs()
+		if k := f.rfc(10); k.State != "stopped" || k.Reason != "admission_unavailable" ||
+			k.ExecutionID != "" || k.ReservedUnits != 0 || k.SourceSHA == "" {
+			t.Fatalf("missing admission did not stop the RFC before charging budget: %+v", k)
+		}
+	})
+}
+
 func TestWP02OrdinaryControllerContextIntake(t *testing.T) {
 	t.Run("evidence after rebuild", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "") })
 	t.Run("original revoked before decision", func(t *testing.T) { testWP02OrdinaryControllerContextIntake(t, "decision") })

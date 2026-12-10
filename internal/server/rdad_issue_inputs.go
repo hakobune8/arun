@@ -166,14 +166,20 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 	if op.action == "create" && (!canCreate || !liveGrant.AllowCreate) {
 		return nil, nil, false, rdad.ErrForbidden
 	}
-	if s.rfcAdmission.applies(p) && s.rfcAdmission.required != nil && p.RFC != nil && p.RFC.State == "" &&
+	if p.RFC != nil && p.RFC.State == "" &&
 		(p.RFC.SourceOperation == op.input.OperationID || op.input.PreviousSourceOperation != "") {
-		if !strings.EqualFold(p.LinkedBy, op.actor) {
+		preparation := liveGrant.RFCPreparation
+		if preparation != nil && preparation.Context != nil && !s.rfcAdmission.servesContext(p, preparation.Context) {
 			return nil, nil, false, rdad.ErrForbidden
 		}
-		op.admission, err = s.rfcAdmission.bindIntake(p)
-		if err != nil {
-			return nil, nil, false, errors.Join(rdad.ErrForbidden, err)
+		if s.rfcAdmission.applies(p) && s.rfcAdmission.required != nil {
+			if !strings.EqualFold(p.LinkedBy, op.actor) {
+				return nil, nil, false, rdad.ErrForbidden
+			}
+			op.admission, err = s.rfcAdmission.bindIntake(p)
+			if err != nil {
+				return nil, nil, false, errors.Join(rdad.ErrForbidden, err)
+			}
 		}
 	}
 	if err := s.replaceRFCSource(p, op); err != nil {

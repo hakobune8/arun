@@ -29,6 +29,12 @@ func (l *localRFCAdmission) applies(p *remoteProject) bool {
 	return l != nil && (l.required == nil || l.required(admission.Identity{Project: p.ID, Generation: p.Generation}))
 }
 
+// servesContext excludes the legacy fixture and scopes that have not been
+// loaded by the ordinary Controller for this project generation.
+func (l *localRFCAdmission) servesContext(p *remoteProject, scope *rfcContextGrant) bool {
+	return l != nil && l.required != nil && scope.Generation == p.Generation && l.applies(p)
+}
+
 // rfcIntakeBinding is written before a GitHub create. The Issue digest is
 // attached to the same selection after the Issue has been read or recovered.
 type rfcIntakeBinding struct {

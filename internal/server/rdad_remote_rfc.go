@@ -610,6 +610,15 @@ func (s *Server) rfcDispatchGrant(p *remoteProject) (preparation *rfcPreparation
 	if reason != "" {
 		return nil, reason
 	}
+	if scope := grant.Context; scope != nil {
+		k := p.RFC
+		// A legacy intake can still reconcile its GitHub result. It has no
+		// frozen context authorizing dispatch under the current WP-02 grant.
+		if !s.rfcAdmission.servesContext(p, scope) || k.Admission == nil || k.AdmissionDigest == "" ||
+			k.Admission.Preset.Profile == nil || scope.Search != (k.SearchConfig != nil) {
+			return nil, "admission_unavailable"
+		}
+	}
 	if grant.Units <= p.RFC.TotalUsedUnits {
 		return nil, "budget_unavailable"
 	}
