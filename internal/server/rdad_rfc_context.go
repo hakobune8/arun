@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -90,8 +89,8 @@ func (cat *projectCatalog) validateRFCContext() error {
 			strings.TrimSpace(grant.Operator) != grant.Operator || repo.RFCPreparation.ModelBudgetDirectory == "" {
 			return errors.New("invalid repository RFC context grant")
 		}
-		if grant.OperatorCatalogOnly && !cat.canOperateRFCCatalog(repo) {
-			return errors.New("a catalog-only RFC operator must be registered separately from the repository actors")
+		if grant.OperatorCatalogOnly && repo.hasActor(grant.Operator) {
+			return errors.New("a catalog-only RFC operator cannot also be a repository actor")
 		}
 	}
 	return nil
@@ -102,11 +101,10 @@ func (cat *projectCatalog) canOperateRFCCatalog(repo *remoteRepositoryGrant) boo
 	if !cat.canRegister(grant.Operator) {
 		return false
 	}
-	repositoryActor := slices.ContainsFunc(repo.Actors, func(actor string) bool { return strings.EqualFold(actor, grant.Operator) })
 	if grant.OperatorCatalogOnly {
-		return !repositoryActor
+		return !repo.hasActor(grant.Operator)
 	}
-	return repositoryActor
+	return repo.hasActor(grant.Operator)
 }
 
 func (cat *projectCatalog) catalogOnlyRFCGrant(actor string, repository, generation int64) (*remoteRepositoryGrant, error) {

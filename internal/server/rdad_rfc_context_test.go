@@ -90,8 +90,8 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		RemoteRepositories: []remoteRepositoryGrant{
 			{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner-a"}, AllowCreate: true,
 				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", OperatorCatalogOnly: true, DataClass: "synthetic-github-10"})},
-			{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner-b", "operator"},
-				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", DataClass: "synthetic-github-20", Search: true, Query: true})},
+			{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner-b"},
+				RFCPreparation: preparation(&rfcContextGrant{Generation: 2, Operator: "operator", OperatorCatalogOnly: true, DataClass: "synthetic-github-20", Search: true, Query: true})},
 			{RepositoryID: 30, InstallationID: 40, Actors: []string{"legacy"}, RFCPreparation: preparation(nil)},
 		}}
 	projectConfig.RemoteRepositories[0].Actors = []string{"owner-a", "operator"}
@@ -99,6 +99,12 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		t.Fatal("a catalog-only operator was accepted as a repository actor")
 	}
 	projectConfig.RemoteRepositories[0].Actors = []string{"owner-a"}
+	registrars := projectConfig.Registrars
+	projectConfig.Registrars = []string{"owner-a", "owner-b", "legacy"}
+	if err := projectConfig.validateRFCContext(); err != nil || projectConfig.canOperateRFCCatalog(&projectConfig.RemoteRepositories[0]) {
+		t.Fatalf("removing the delegated registrar did not revoke only its authority: %v", err)
+	}
+	projectConfig.Registrars = registrars
 	gh := &fixtureGitHub{sourceBody: "synthetic source", repositories: map[int64]v02GitHubRoute{
 		10: {Installation: 20, FullName: "example/create", Creates: 1},
 		20: {Installation: 30, FullName: "example/read"},
@@ -247,8 +253,12 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		proofB.Originals[0].SHA256 != proofA.Originals[0].SHA256 || proofB.Preset.ID == proofA.Preset.ID {
 		t.Fatalf("the read draft did not expose its scoped search record: %+v", proofB)
 	}
-	if view := wp02ActiveRFC(t, f, b.Project, "operator"); view.Draft != nil || view.Provenance != nil || !view.DraftRestricted {
-		t.Fatal("a repository operator could read the owner's scoped RFC or evidence")
+	var operatorList struct{ Projects []remoteProjectView }
+	must(json.Unmarshal([]byte(f.call("GET", "", "operator", nil, http.StatusOK)), &operatorList))
+	for _, view := range operatorList.Projects {
+		if view.ID == a.Project || view.ID == b.Project {
+			t.Fatal("a catalog-only operator could read the owner's scoped project")
+		}
 	}
 	if revokeBeforeDecision {
 		f.call("POST", "/github-20/rfc/originals/revoke", "operator", rfcOriginalInput{SchemaVersion: 1, Generation: b.Generation,
@@ -272,7 +282,9 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		t.Fatal("existing RFC without scoped admission lost its normal review")
 	}
 	clear(points)
-	must(r.admission.search.Build(context.Background(), k.Admission, k.AdmissionDigest, b, k.SearchConfig))
+	rebuild := map[string]any{"schemaVersion": 1, "generation": b.Generation, "executionId": k.ExecutionID}
+	f.call("POST", "/github-20/rfc/index/rebuild", "owner-b", rebuild, http.StatusForbidden)
+	f.call("POST", "/github-20/rfc/index/rebuild", "operator", rebuild, http.StatusNoContent)
 	if len(points) != 1 || modelCalls != 3 || !reflect.DeepEqual(wp02ActiveRFC(t, f, b.Project, "owner-b").Provenance, proofB) {
 		t.Fatal("rebuilding the index changed the sealed proof, indexed another project or sent another RFC")
 	}

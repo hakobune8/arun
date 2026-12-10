@@ -6,7 +6,6 @@ package server
 import (
 	"context"
 	"net/http"
-	"strings"
 
 	"github.com/hakobune8/arun/internal/rdad"
 	"github.com/hakobune8/arun/internal/rdad/admission"
@@ -30,13 +29,9 @@ func (s *Server) handleRFCIndexRebuild(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 	load := func() (*remoteRFC, error) {
-		p, repo, err := s.remoteProjectForOperation(user.Login, project, in.Generation)
+		p, repo, err := s.rfcContextProjectState(ctx, user.Login, project, in.Generation, admission.CatalogOperator)
 		if err != nil {
 			return nil, err
-		}
-		if ctx.Err() != nil || repo.RFCPreparation == nil || repo.RFCPreparation.Context == nil ||
-			!strings.EqualFold(repo.RFCPreparation.Context.Operator, user.Login) {
-			return nil, rdad.ErrForbidden
 		}
 		k := p.RFC
 		if k == nil || k.ExecutionID != in.ExecutionID || k.InstallationID != repo.InstallationID ||

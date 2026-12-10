@@ -88,11 +88,15 @@ func (cat *projectCatalog) remoteGrant(actor string, repoID int64) (*remoteRepos
 	}
 	for i := range cat.RemoteRepositories {
 		g := &cat.RemoteRepositories[i]
-		if g.RepositoryID == repoID && slices.ContainsFunc(g.Actors, func(a string) bool { return strings.EqualFold(actor, a) }) {
+		if g.RepositoryID == repoID && g.hasActor(actor) {
 			return g, nil
 		}
 	}
 	return nil, rdad.ErrForbidden
+}
+
+func (g *remoteRepositoryGrant) hasActor(actor string) bool {
+	return slices.ContainsFunc(g.Actors, func(a string) bool { return strings.EqualFold(actor, a) })
 }
 
 type remoteProject struct {

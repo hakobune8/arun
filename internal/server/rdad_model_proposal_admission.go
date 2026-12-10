@@ -7,7 +7,6 @@ import (
 	"context"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 
 	"github.com/hakobune8/arun/internal/rdad"
@@ -61,8 +60,7 @@ func (s *Server) currentModelProposalTarget(repoID int64, request *rdad.ModelPro
 	subject, eligible := p.planningSubject(grant)
 	scope := grant.RFCPreparation.Context
 	if !eligible || p.Planning.Subject != subject || p.Planning.Start.Phase != request.PhaseID || scope.Generation != p.Generation ||
-		strings.EqualFold(p.LinkedBy, scope.Operator) || !catalog.canRegister(scope.Operator) ||
-		!slices.ContainsFunc(grant.Actors, func(actor string) bool { return strings.EqualFold(actor, scope.Operator) }) ||
+		strings.EqualFold(p.LinkedBy, scope.Operator) || !catalog.canOperateRFCCatalog(grant) ||
 		!catalog.RFCContext.allowsPreset(scope.DataClass, request.Preset) {
 		return nil, nil, rdad.ErrForbidden
 	}

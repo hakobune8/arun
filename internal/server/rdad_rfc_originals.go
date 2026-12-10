@@ -78,42 +78,50 @@ func rfcContextFailure(w http.ResponseWriter, ctx context.Context, err error) {
 }
 
 func (s *Server) rfcContextProject(ctx context.Context, actor, project string, generation int64, role admission.CatalogRole) (admission.Identity, error) {
-	if s.rfcContext == nil || ctx.Err() != nil {
-		return admission.Identity{}, rdad.ErrForbidden
-	}
-	repoID, err := remoteRepoID(project)
+	p, repo, err := s.rfcContextProjectState(ctx, actor, project, generation, role)
 	if err != nil {
 		return admission.Identity{}, err
-	}
-	cat, err := s.currentRemoteCatalog()
-	if err != nil {
-		return admission.Identity{}, err
-	}
-	repo, err := cat.remoteGrant(actor, repoID)
-	if err != nil && role == admission.CatalogOperator {
-		repo, err = cat.catalogOnlyRFCGrant(actor, repoID, generation)
-	}
-	if err != nil {
-		return admission.Identity{}, err
-	}
-	p, err := s.activeRemoteProject(repoID, generation)
-	if err != nil {
-		return admission.Identity{}, err
-	}
-	if !s.rfcAdmission.applies(p) || repo.RFCPreparation == nil || repo.RFCPreparation.Context == nil {
-		return admission.Identity{}, rdad.ErrForbidden
-	}
-	operator := strings.EqualFold(repo.RFCPreparation.Context.Operator, actor)
-	owner := strings.EqualFold(p.LinkedBy, actor)
-	allowed := role == admission.CatalogOperator && operator && !owner || role == admission.CatalogOwner && owner && !operator
-	if !allowed {
-		return admission.Identity{}, rdad.ErrForbidden
 	}
 	verified, err := s.remoteGitHub().Repository(ctx, repo.InstallationID, p.RepositoryID, false)
 	if err != nil || verified.ID != p.RepositoryID || ctx.Err() != nil {
 		return admission.Identity{}, rdad.ErrForbidden
 	}
 	return admission.Identity{Project: p.ID, Generation: p.Generation}, nil
+}
+
+func (s *Server) rfcContextProjectState(ctx context.Context, actor, project string, generation int64, role admission.CatalogRole) (*remoteProject, *remoteRepositoryGrant, error) {
+	if s.rfcContext == nil || ctx.Err() != nil {
+		return nil, nil, rdad.ErrForbidden
+	}
+	repoID, err := remoteRepoID(project)
+	if err != nil {
+		return nil, nil, err
+	}
+	cat, err := s.currentRemoteCatalog()
+	if err != nil {
+		return nil, nil, err
+	}
+	repo, err := cat.remoteGrant(actor, repoID)
+	if err != nil && role == admission.CatalogOperator {
+		repo, err = cat.catalogOnlyRFCGrant(actor, repoID, generation)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	p, err := s.activeRemoteProject(repoID, generation)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !s.rfcAdmission.applies(p) || repo.RFCPreparation == nil || repo.RFCPreparation.Context == nil {
+		return nil, nil, rdad.ErrForbidden
+	}
+	operator := strings.EqualFold(repo.RFCPreparation.Context.Operator, actor)
+	owner := strings.EqualFold(p.LinkedBy, actor)
+	allowed := role == admission.CatalogOperator && operator && !owner || role == admission.CatalogOwner && owner && !operator
+	if !allowed {
+		return nil, nil, rdad.ErrForbidden
+	}
+	return p, repo, nil
 }
 
 func (s *Server) changeRFCOriginal(ctx context.Context, actor string, id admission.Identity, action string, in *rfcOriginalInput) (admission.Original, error) {
