@@ -10,8 +10,6 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
-	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,10 +45,8 @@ type ProjectNotificationRecipient struct {
 	Login  string `json:"login"`
 }
 
-var notificationLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
-
 func (r ProjectNotificationRecipient) Valid() bool {
-	return r.UserID > 0 && notificationLogin.MatchString(r.Login)
+	return r.UserID > 0 && projectGitHubLogin.MatchString(r.Login)
 }
 
 type ProjectNotificationTarget struct {
@@ -100,19 +96,7 @@ func (s *projectGitHubSession) notificationRecipient(ctx context.Context, recipi
 	if current.ID != recipient.UserID || current.Type != "User" || !strings.EqualFold(current.Login, recipient.Login) {
 		return ErrProjectGitHubDenied
 	}
-	var access struct {
-		Permission string    `json:"permission"`
-		User       githubBot `json:"user"`
-	}
-	path := "/repos/" + s.repo.FullName + "/collaborators/" + url.PathEscape(current.Login) + "/permission"
-	if err := probeAPIRequest(ctx, s.client, http.MethodGet, path, s.token, nil, http.StatusOK, &access); err != nil {
-		return err
-	}
-	if access.User.ID != recipient.UserID || !strings.EqualFold(access.User.Login, current.Login) ||
-		!slices.Contains([]string{"read", "write", "admin"}, access.Permission) {
-		return ErrProjectGitHubDenied
-	}
-	return nil
+	return s.requireRepositoryAccess(ctx, current.Login, recipient.UserID)
 }
 
 func (c *githubNotificationComment) matches(path, marker string, bot githubBot) bool {

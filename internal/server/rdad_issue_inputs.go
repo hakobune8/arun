@@ -265,7 +265,7 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 	// Replays only need read access. Check the write scope again before the
 	// first send; the GitHub client also scopes the POST's installation token.
 	wantWrite := op.action == "create" && grant.AllowCreate
-	repo, err := client.Repository(ctx, grant.InstallationID, grant.RepositoryID, wantWrite)
+	repo, err := s.repositoryForActor(ctx, &grant, wantWrite, op.actor, op.githubID)
 	if err != nil {
 		return nil, err
 	}

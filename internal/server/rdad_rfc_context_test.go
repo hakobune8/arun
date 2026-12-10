@@ -277,6 +277,39 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 		}
 		return
 	}
+	gh.mu.Lock()
+	gh.deniedActor = "operator"
+	gh.mu.Unlock()
+	f.call("POST", "/github-20/rfc/originals/revoke", "operator", rfcOriginalInput{SchemaVersion: 1, Generation: b.Generation,
+		ID: "fixture", Version: "1"}, http.StatusForbidden)
+	gh.mu.Lock()
+	gh.deniedActor = "owner-b"
+	readsBeforeRevocationCheck := gh.reads
+	gh.mu.Unlock()
+	f.call("POST", "/github-20/rfc/decide", "owner-b", map[string]any{
+		"generation": b.Generation, "version": k.Version, "action": "adopt",
+	}, http.StatusForbidden)
+	f.call("POST", "/github-20/issues/read", "owner-b", map[string]any{
+		"generation": b.Generation, "operationId": "actor-revoked-read", "issue": "1",
+	}, http.StatusForbidden)
+	var restrictedList struct{ Projects []remoteProjectView }
+	must(json.Unmarshal([]byte(f.call("GET", "", "owner-b", nil, http.StatusOK)), &restrictedList))
+	for i := range restrictedList.Projects {
+		project := &restrictedList.Projects[i]
+		if project.ID == b.Project && (project.RFC != nil || len(project.Goals) != 0) {
+			t.Fatal("the revoked owner can still view private issue and RFC content")
+		}
+	}
+	if f.rfc(20).Decision != nil || modelCalls != 3 {
+		t.Fatal("a revoked actor changed the accepted RFC or authorized another send")
+	}
+	gh.mu.Lock()
+	readsAfterRevocationCheck := gh.reads
+	gh.deniedActor = ""
+	gh.mu.Unlock()
+	if readsAfterRevocationCheck != readsBeforeRevocationCheck {
+		t.Fatal("the revoked owner triggered an upstream issue read")
+	}
 	assertWP02DraftRequiresProvenance(t, f, b.Project, "owner-b")
 	legacy := wp02ActiveRFC(t, f, "github-30", "legacy")
 	if legacy.Draft == nil || !legacy.CanDecide || legacy.DraftRestricted {

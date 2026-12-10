@@ -28,6 +28,7 @@ type fixtureGitHub struct {
 	posts, reads, searches       int
 	created                      github.ProjectIssue
 	marker, sourceBody           string
+	deniedActor                  string
 	hideResult, deny, denyOnPost bool
 	entered, release             chan struct{}
 	repositories                 map[int64]v02GitHubRoute
@@ -45,6 +46,16 @@ func (f *fixtureGitHub) Repository(_ context.Context, inst, id int64, write bool
 		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
 	}
 	return github.ProjectRepository{ID: id, FullName: fmt.Sprintf("example/repo%d", id), CanCreate: write && id == 10}, nil
+}
+
+func (f *fixtureGitHub) RepositoryForActor(ctx context.Context, inst, id int64, write bool, actor string, _ int64) (github.ProjectRepository, error) {
+	f.mu.Lock()
+	denied := f.deniedActor != "" && f.deniedActor == actor
+	f.mu.Unlock()
+	if denied {
+		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
+	}
+	return f.Repository(ctx, inst, id, write)
 }
 
 func (f *fixtureGitHub) issue(repo, number int64, title, body string) github.ProjectIssue {

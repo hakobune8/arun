@@ -22,6 +22,7 @@ import (
 
 type projectGitHubClient interface {
 	Repository(context.Context, int64, int64, bool) (arungh.ProjectRepository, error)
+	RepositoryForActor(context.Context, int64, int64, bool, string, int64) (arungh.ProjectRepository, error)
 	ReadIssue(context.Context, int64, int64, int64) (arungh.ProjectIssue, error)
 	CreateProjectIssue(context.Context, int64, int64, string, string, string) (arungh.ProjectIssue, error)
 	FindProjectIssue(context.Context, int64, int64, string) (arungh.ProjectIssue, bool, error)
@@ -32,6 +33,14 @@ func (s *Server) remoteGitHub() projectGitHubClient {
 		return s.projectGitHub
 	}
 	return arungh.ProjectGitHub{}
+}
+
+func (s *Server) repositoryForActor(ctx context.Context, grant *remoteRepositoryGrant, wantWrite bool, actor string, actorID int64) (arungh.ProjectRepository, error) {
+	client := s.remoteGitHub()
+	if grant.RFCPreparation == nil || grant.RFCPreparation.Context == nil {
+		return client.Repository(ctx, grant.InstallationID, grant.RepositoryID, wantWrite)
+	}
+	return client.RepositoryForActor(ctx, grant.InstallationID, grant.RepositoryID, wantWrite, actor, actorID)
 }
 
 type remoteRepositoryGrant struct {

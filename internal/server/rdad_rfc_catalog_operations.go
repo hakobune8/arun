@@ -47,7 +47,7 @@ func (s *Server) handleRFCPreset(w http.ResponseWriter, r *http.Request, user *a
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), user.ExpiresAt)
 	defer cancel()
-	id, err := s.rfcContextProject(ctx, user.Login, project, in.Generation, admission.CatalogOperator)
+	id, err := s.rfcContextProject(ctx, user, project, in.Generation, admission.CatalogOperator)
 	if err != nil {
 		remoteFailure(w, err)
 		return
@@ -121,7 +121,7 @@ func (s *Server) handleRFCBundle(w http.ResponseWriter, r *http.Request, user *a
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), user.ExpiresAt)
 	defer cancel()
-	id, err := s.rfcContextProject(ctx, user.Login, project, in.Generation, role)
+	id, err := s.rfcContextProject(ctx, user, project, in.Generation, role)
 	if err != nil {
 		remoteFailure(w, err)
 		return

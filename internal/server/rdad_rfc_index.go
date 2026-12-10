@@ -23,7 +23,7 @@ func (s *Server) handleRFCIndexRebuild(w http.ResponseWriter, r *http.Request, u
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), user.ExpiresAt)
 	defer cancel()
-	id, err := s.rfcContextProject(ctx, user.Login, project, in.Generation, admission.CatalogOperator)
+	id, err := s.rfcContextProject(ctx, user, project, in.Generation, admission.CatalogOperator)
 	if err != nil {
 		remoteFailure(w, err)
 		return

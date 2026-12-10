@@ -737,7 +737,7 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 	if !strings.EqualFold(p.LinkedBy, user.Login) {
 		return "", rdad.ErrForbidden
 	}
-	repo, err := s.remoteGitHub().Repository(r.Context(), grant.InstallationID, p.RepositoryID, false)
+	repo, err := s.repositoryForActor(r.Context(), grant, false, user.Login, user.GitHubID)
 	if err != nil || repo.ID != p.RepositoryID {
 		return "", rdad.ErrForbidden
 	}

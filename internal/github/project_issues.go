@@ -266,6 +266,50 @@ func (p ProjectGitHub) Repository(ctx context.Context, installationID, repoID in
 	return ProjectRepository{ID: s.repo.ID, FullName: s.repo.FullName, CanCreate: s.canCreate}, nil
 }
 
+// RepositoryForActor also checks the named user's current repository access.
+// A nonzero actorID binds the grant to the authenticated account.
+func (p ProjectGitHub) RepositoryForActor(ctx context.Context, installationID, repoID int64, wantWrite bool, actor string, actorID int64) (ProjectRepository, error) {
+	if !projectGitHubLogin.MatchString(actor) || actorID < 0 {
+		return ProjectRepository{}, ErrProjectGitHubDenied
+	}
+	s, err := p.open(ctx, installationID, repoID, wantWrite)
+	if err != nil {
+		return ProjectRepository{}, err
+	}
+	if err := s.requireRepositoryAccess(ctx, actor, actorID); err != nil {
+		if errors.Is(err, ErrProjectGitHubTarget) {
+			return ProjectRepository{}, ErrProjectGitHubDenied
+		}
+		return ProjectRepository{}, err
+	}
+	if err := s.confirmSource(ctx); err != nil {
+		return ProjectRepository{}, err
+	}
+	return ProjectRepository{ID: s.repo.ID, FullName: s.repo.FullName, CanCreate: s.canCreate}, nil
+}
+
+var projectGitHubLogin = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`)
+
+func (s *projectGitHubSession) requireRepositoryAccess(ctx context.Context, actor string, actorID int64) error {
+	var access struct {
+		Permission string    `json:"permission"`
+		User       githubBot `json:"user"`
+	}
+	path := "/repos/" + s.repo.FullName + "/collaborators/" + url.PathEscape(actor) + "/permission"
+	if err := probeAPIRequest(ctx, s.client, http.MethodGet, path, s.token, nil, http.StatusOK, &access); err != nil {
+		return err
+	}
+	if access.User.ID < 1 || actorID != 0 && access.User.ID != actorID || !strings.EqualFold(access.User.Login, actor) {
+		return ErrProjectGitHubDenied
+	}
+	switch access.Permission {
+	case "read", "write", "admin":
+		return nil
+	default:
+		return ErrProjectGitHubDenied
+	}
+}
+
 // ReadIssue accepts issue numbers only within the repository covered by the grant.
 func (p ProjectGitHub) ReadIssue(ctx context.Context, installationID, repoID, number int64) (ProjectIssue, error) {
 	if number < 1 {

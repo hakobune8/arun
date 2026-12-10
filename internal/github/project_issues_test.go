@@ -115,6 +115,21 @@ func (f *projectFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			id = 888
 		}
 		obj = map[string]any{"id": id, "full_name": "Org/renamed"}
+	case path == "/repos/Org/renamed/collaborators/owner/permission" && r.Method == http.MethodGet:
+		permission, login, id := "read", "owner", 212
+		switch f.bad {
+		case "actor-revoked":
+			permission = "none"
+		case "actor-id":
+			id++
+		case "actor-login":
+			login = "different"
+		case "actor-unavailable":
+			status = http.StatusServiceUnavailable
+		case "actor-not-found":
+			status = http.StatusNotFound
+		}
+		obj = map[string]any{"permission": permission, "user": map[string]any{"id": id, "login": login}}
 	case path == "/users/"+testBot && r.Method == http.MethodGet:
 		obj = map[string]any{"id": 77, "login": testBot, "type": "Bot"}
 	case path == "/repos/Org/renamed/issues" && r.Method == http.MethodPost:
@@ -188,6 +203,36 @@ func (f *projectFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		t.Fatal(err)
 	}
 	return rec.Result(), nil
+}
+
+func TestProjectGitHubRepositoryForActor(t *testing.T) {
+	for _, tc := range []struct {
+		name, fault string
+		wantOK      bool
+	}{
+		{name: "authorized", wantOK: true},
+		{name: "app still authorized after actor revocation", fault: "actor-revoked"},
+		{name: "login assigned to another ID", fault: "actor-id"},
+		{name: "API returned a different actor", fault: "actor-login"},
+		{name: "actor permission unavailable", fault: "actor-unavailable"},
+		{name: "actor permission not found", fault: "actor-not-found"},
+		{name: "repository renamed during the check", fault: "renamed-again"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newProjectFixture(t)
+			f.bad = tc.fault
+			repo, err := (ProjectGitHub{transport: f}).RepositoryForActor(context.Background(), 42, 321, false, "owner", 212)
+			if (err == nil) != tc.wantOK || tc.wantOK && (repo.ID != 321 || repo.CanCreate) {
+				t.Fatalf("repository=%+v, err=%v", repo, err)
+			}
+			if tc.fault == "actor-not-found" && !errors.Is(err, ErrProjectGitHubDenied) {
+				t.Fatalf("missing actor permission must be an access denial: %v", err)
+			}
+			if !reflect.DeepEqual(f.scopes, []string{"read"}) || f.creates != 0 {
+				t.Fatalf("actor check escaped the read-only scope: scopes=%v creates=%d", f.scopes, f.creates)
+			}
+		})
+	}
 }
 
 func TestProjectGitHubIssueLifecycle(t *testing.T) {

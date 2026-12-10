@@ -342,7 +342,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		if !canOperate && (g.Planning == nil || !g.Planning.viewer(user, time.Now().UTC())) {
 			continue
 		}
-		repo, getErr := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, canOperate && g.AllowCreate)
+		repo, getErr := s.repositoryForActor(r.Context(), g, canOperate && g.AllowCreate, user.Login, user.GitHubID)
 		live := getErr == nil && repo.ID == g.RepositoryID && githubRepoPathPattern.MatchString(repo.FullName)
 		rec, err := s.readRemoteRecord(g.RepositoryID)
 		registered := err == nil
@@ -488,7 +488,7 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, false)
+	repo, err := s.repositoryForActor(r.Context(), g, false, user.Login, user.GitHubID)
 	if err != nil {
 		return nil, err
 	}

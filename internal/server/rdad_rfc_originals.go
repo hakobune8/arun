@@ -54,7 +54,7 @@ func (s *Server) handleRFCOriginal(w http.ResponseWriter, r *http.Request, user 
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), user.ExpiresAt)
 	defer cancel()
-	id, err := s.rfcContextProject(ctx, user.Login, project, in.Generation, admission.CatalogOperator)
+	id, err := s.rfcContextProject(ctx, user, project, in.Generation, admission.CatalogOperator)
 	if err != nil {
 		remoteFailure(w, err)
 		return
@@ -77,12 +77,12 @@ func rfcContextFailure(w http.ResponseWriter, ctx context.Context, err error) {
 	remoteFailure(w, err)
 }
 
-func (s *Server) rfcContextProject(ctx context.Context, actor, project string, generation int64, role admission.CatalogRole) (admission.Identity, error) {
-	p, repo, err := s.rfcContextProjectState(ctx, actor, project, generation, role)
+func (s *Server) rfcContextProject(ctx context.Context, user *authUser, project string, generation int64, role admission.CatalogRole) (admission.Identity, error) {
+	p, repo, err := s.rfcContextProjectState(ctx, user.Login, project, generation, role)
 	if err != nil {
 		return admission.Identity{}, err
 	}
-	verified, err := s.remoteGitHub().Repository(ctx, repo.InstallationID, p.RepositoryID, false)
+	verified, err := s.repositoryForActor(ctx, repo, false, user.Login, user.GitHubID)
 	if err != nil || verified.ID != p.RepositoryID || ctx.Err() != nil {
 		return admission.Identity{}, rdad.ErrForbidden
 	}
