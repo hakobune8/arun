@@ -255,8 +255,9 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeBeforeDecision 
 	}
 	var operatorList struct{ Projects []remoteProjectView }
 	must(json.Unmarshal([]byte(f.call("GET", "", "operator", nil, http.StatusOK)), &operatorList))
-	for _, view := range operatorList.Projects {
-		if view.ID == a.Project || view.ID == b.Project {
+	for i := range operatorList.Projects {
+		id := operatorList.Projects[i].ID
+		if id == a.Project || id == b.Project {
 			t.Fatal("a catalog-only operator could read the owner's scoped project")
 		}
 	}
