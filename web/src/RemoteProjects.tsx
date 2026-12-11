@@ -399,9 +399,11 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
   </section>
 }
 
-function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?: Repository; login: string; changed: () => void; t: T }) {
+function IssueActions({ p, repo, login, refreshVersion, changed, t }: {
+  p: RemoteProject; repo?: Repository; login: string; refreshVersion: number; changed: () => void; t: T
+}) {
   const [draft, setDraft] = useState(emptyIssue)
-  const [review, setReview] = useState(false)
+  const [review, setReview] = useState<{ mode: IssueDraft['mode']; digest?: string; refreshVersion: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
@@ -412,7 +414,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
   const saved = !!localId && p.goals?.some(g => g.operationId === localId)
   const pendingId = p.pending?.operationId || (saved ? '' : localId)
   const needsIntake = !!repo && p.intakeRequired === true && !!p.rfc && !p.rfc.state && !p.pending
-  const intake = useProjectIntake(needsIntake ? p.repositoryId : 0, p.generation)
+  const intake = useProjectIntake(needsIntake ? p.repositoryId : 0, p.generation, refreshVersion)
   const selected = needsIntake ? intake.selected : undefined
   const selection = selected && { schemaVersion: selected.schemaVersion, bundle: selected.bundle, preset: selected.preset, selectionDigest: selected.selectionDigest }
 
@@ -445,26 +447,28 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       if (action === 'reconcile' && result.status === 'not_submitted') {
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
-        setDraft({...draft, mode: 'create'}); setReview(false)
+        setDraft({...draft, mode: 'create'}); setReview(null)
         setMessage(t('GitHub never received the request. To create the issue, review it again.',
           'GitHub への送信はありませんでした。起票するには、内容をもう一度確認してください。'))
         return
       }
       if (action === 'read') { setDraft({...draft, issue: ''}); readOperation.current = { input: '', id: '' } }
       if (action === 'create' || (action === 'reconcile' && localId === id && result.status !== 'pending')) {
-        setReview(false); setDraft({...draft, title: '', body: ''})
+        setReview(null); setDraft({...draft, title: '', body: ''})
       }
       if (result.status !== 'pending') setMessage(t('Source issue saved.', '起点 Issue を登録しました。'))
     } catch (err) {
       if (action === 'create' && (issueRejected(err) || intakeRejected(err))) remember('')
       if (needsIntake && (intakeRejected(err) || err instanceof ApiError && err.status === 403)) {
-        setReview(false)
+        setReview(null)
         intake.reject(err.status)
       } else setError(errorText(err, t))
     } finally { changed(); setBusy(false); creating.current = false }
   }
   const activeMode = repo?.canCreate ? draft.mode : 'read'
-  const confirming = (activeMode === 'create' || needsIntake) && review
+  const confirming = review?.mode === activeMode && (needsIntake
+    ? !!selection && review.digest === selection.selectionDigest && review.refreshVersion === refreshVersion
+    : activeMode === 'create' && !review.digest)
   if (!repo && !pendingId) return null
   return <section className={panel}>
     <h2 className="font-semibold">{pendingId ? t('Pending issue', '起票結果未確認') : confirming ? t('Review issue', '起票内容の確認') : t('Source issue', '起点 Issue')}</h2>
@@ -476,8 +480,12 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       {!repo && <p className="text-sm text-soft">{t('Check again once read access is restored.', '読取権限の復旧後に照合できます。')}</p>}
     </div> : repo && <form className="grid min-w-0 gap-3" onSubmit={e => {
       e.preventDefault()
-      if (busy) return
-      if ((activeMode === 'create' || needsIntake) && !review) { setReview(true); setError(''); setMessage(''); return }
+      if (busy || needsIntake && !selection) return
+      if ((activeMode === 'create' || needsIntake) && !confirming) {
+        setReview({ mode: activeMode, digest: selection?.selectionDigest, refreshVersion })
+        setError(''); setMessage('')
+        return
+      }
       void submit(activeMode)
     }}>
       {!confirming && <p className="text-sm text-soft">{t(
@@ -505,7 +513,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       </section>}
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || needsIntake && !selection || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
           {needsIntake && !confirming ? t('Review selection', '選択内容を確認') : activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
-        {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
+        {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(null)}>{t('Edit', '編集に戻る')}</button>}
       </div>
     </form>}
     {message && <p role="status" className="text-sm">{message}</p>}
@@ -559,6 +567,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   const [reading, updateRead] = useReadState<Remotes>()
   const { value: index, error } = reading
   const [revision, setRevision] = useState(0)
+  const [intakeRefresh, setIntakeRefresh] = useState(0)
   const reload = () => setRevision(v => v + 1)
   const detail = hash.startsWith('#repositories/')
   useEffect(() => {
@@ -693,7 +702,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     const status = statusInPanel ? '' : statusOf(p, !!repo, t)
     return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">
       <div className="flex flex-wrap items-center justify-between gap-2">{back}
-        <button type="button" className={button} onClick={reload}>{t('Refresh', '更新')}</button>
+        <button type="button" className={button} onClick={() => { setIntakeRefresh(value => value + 1); reload() }}>{t('Refresh', '更新')}</button>
       </div>
       {feedback}
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
@@ -725,7 +734,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
           reload()
         }} t={t} />}
       <GitHubNotification notification={p.notification} t={t} />
-      {p.state === 'active' && !p.planningReviewer && !requested && <IssueActions key={p.id + '/' + p.generation} p={p} repo={repo} login={login} changed={reload} t={t} />}
+      {p.state === 'active' && !p.planningReviewer && !requested && <IssueActions key={p.id + '/' + p.generation} p={p} repo={repo} login={login} refreshVersion={intakeRefresh} changed={reload} t={t} />}
       {!p.planningReviewer && <IssueInputs project={p} canRead={!!repo} t={t} />}
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>
         <p className="text-sm text-soft">{t('This setting applies to this browser.', 'このブラウザにのみ適用されます。')}</p>

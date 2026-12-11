@@ -31,6 +31,8 @@ export async function checkProjectReadStates(browser, origin, width) {
   const waits = new Map()
   const unexpected = []
   let submissions = 0
+  let conflict = false
+  let conflicts = 0
   function hold(path) {
     let resolve
     const pending = new Promise(done => { resolve = done })
@@ -52,8 +54,12 @@ export async function checkProjectReadStates(browser, origin, width) {
     const path = url.pathname
     if (path === '/api/auth/session') return route.fulfill({ json: { authenticated, rdadProjectsEnabled: true, ...(authenticated && { user: { login: 'owner' } }) } })
     if (request.method() === 'POST' && path === prefix + '/alpha/decide') {
-      submissions++
       assert.equal(request.postDataJSON().requestId, gate.id)
+      if (conflict) {
+        conflicts++
+        return route.fulfill({ status: 409, json: { error: 'Fixture decision conflict' } })
+      }
+      submissions++
       authenticated = false
       return route.fulfill({ status: 401, json: { error: 'session expired' } })
     }
@@ -121,6 +127,18 @@ export async function checkProjectReadStates(browser, origin, width) {
     retryDetail()
     await page.getByText('再取得中…', { exact: true }).first().waitFor({ state: 'hidden' })
 
+    conflict = true
+    await answer.click()
+    const reviewAgain = detail.getByRole('button', { name: '最新の候補を確認', exact: true })
+    await reviewAgain.waitFor()
+    assert.ok(await answer.isDisabled())
+    assert.equal(conflicts, 1)
+    conflict = false
+    await reviewAgain.click()
+    await detail.locator('[data-testid="rdad-approve"]:enabled').waitFor()
+    assert.equal(conflicts, 1)
+    assert.equal(submissions, 0, 'reviewing again must not submit a decision')
+
     const artifact = detail.getByTestId('rdad-request').getByTestId('rdad-artifact-preview').filter({ hasText: proof.path }).locator('..')
     const firstArtifact = hold(prefix + '/alpha/artifact')
     await artifact.getByTestId('rdad-artifact-preview').click()
@@ -137,6 +155,24 @@ export async function checkProjectReadStates(browser, origin, width) {
     retryArtifact(denial)
     await artifact.getByRole('alert').getByText('この内容を閲覧する権限がありません。').waitFor()
     await content.waitFor({ state: 'detached' })
+    assert.ok(await answer.isDisabled(), 'an unavailable review artifact must block judgment')
+    const artifactSummary = artifact.getByTestId('rdad-artifact-preview')
+    await artifactSummary.click()
+    await artifactSummary.click()
+    await content.waitFor()
+    await detail.locator('[data-testid="rdad-approve"]:enabled').waitFor()
+
+    const reviewRefresh = hold(prefix + '/alpha/artifact')
+    await detailRefresh.click()
+    await artifact.getByText('再取得中…', { exact: true }).waitFor()
+    assert.ok(await content.isVisible(), 'keep the last usable content while revalidating')
+    reviewRefresh(denial)
+    await content.waitFor({ state: 'detached' })
+    assert.ok(await answer.isDisabled())
+    await artifactSummary.click()
+    await artifactSummary.click()
+    await content.waitFor()
+    await detail.locator('[data-testid="rdad-approve"]:enabled').waitFor()
 
     const imagePreview = detail.getByTestId('rdad-request').getByTestId('rdad-artifact-preview').filter({ hasText: image.path }).locator('..')
     await detail.getByTestId('rdad-request').getByTestId('rdad-artifact-preview').filter({ hasText: image.path }).click()
@@ -147,6 +183,11 @@ export async function checkProjectReadStates(browser, origin, width) {
     imageDenied(denial)
     await detail.getByTestId('rdad-artifact-image').waitFor({ state: 'detached' })
     assert.equal(await detail.getByRole('link', { name: '画像を原寸で開く' }).count(), 0)
+    assert.ok(await answer.isDisabled())
+    await imagePreview.getByTestId('rdad-artifact-preview').click()
+    await imagePreview.getByTestId('rdad-artifact-preview').click()
+    await imagePreview.getByTestId('rdad-artifact-image').waitFor()
+    await detail.locator('[data-testid="rdad-approve"]:enabled').waitFor()
 
     await answer.click()
     await signIn().waitFor()

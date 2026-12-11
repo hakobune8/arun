@@ -30,8 +30,8 @@ export function intakeError(status: number, t: T) {
   return t('The available choices could not be loaded. Try again.', '選択肢を取得できませんでした。再取得してください。')
 }
 
-export function useProjectIntake(repositoryId: number, generation: number) {
-  const key = repositoryId ? repositoryId + '/' + generation : ''
+export function useProjectIntake(repositoryId: number, generation: number, refreshVersion: number) {
+  const key = repositoryId ? [repositoryId, generation, refreshVersion].join('/') : ''
   const [revision, setRevision] = useState(0)
   const [result, setResult] = useState<IntakeResult | null>(null)
   const [digest, select] = useState('')

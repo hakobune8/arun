@@ -1,14 +1,15 @@
 import { useEffect, useState } from 'react'
 import ReadFeedback from './ReadFeedback'
-import { useReadState } from './readState'
+import { readAccessLost, useReadState } from './readState'
 import { ApiError, read, readResponse } from './rdadApi'
 import type { T } from './rdadApi'
 
 type Preview = { digest: string; format: 'text' | 'large' | 'binary' | 'image'; text?: string; image?: string }
 
-export default function ArtifactPreview({ api, request, manifest, artifact, member, t }: {
+export default function ArtifactPreview({ api, request, manifest, artifact, member, refreshVersion = 0, onAvailability, t }: {
   api: string; request?: string; manifest: string; artifact: { path: string; sha256: string }
-  member?: { wp: string; kind: 'condition' | 'output'; name: string }; t: T
+  member?: { wp: string; kind: 'condition' | 'output'; name: string }
+  refreshVersion?: number; onAvailability?: (digest: string, available: boolean) => void; t: T
 }) {
   const [open, setOpen] = useState(false)
   const endpoint = member
@@ -17,12 +18,13 @@ export default function ArtifactPreview({ api, request, manifest, artifact, memb
   return <details className="min-w-0" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary data-testid="rdad-artifact-preview" className="cursor-pointer break-all text-sm text-cyan-os">{artifact.path}</summary>
     {open && <ArtifactContent key={endpoint + ':' + artifact.sha256} endpoint={endpoint} digest={artifact.sha256}
-      name={artifact.path} archived={!!member} t={t} />}
+      name={artifact.path} archived={!!member} refreshVersion={refreshVersion} onAvailability={onAvailability} t={t} />}
   </details>
 }
 
-function ArtifactContent({ endpoint, digest, name, archived, t }: {
-  endpoint: string; digest: string; name: string; archived: boolean; t: T
+function ArtifactContent({ endpoint, digest, name, archived, refreshVersion, onAvailability, t }: {
+  endpoint: string; digest: string; name: string; archived: boolean; refreshVersion: number
+  onAvailability?: (digest: string, available: boolean) => void; t: T
 }) {
   const [reading, updateRead] = useReadState<Preview>()
   const [revision, setRevision] = useState(0)
@@ -36,7 +38,10 @@ function ArtifactContent({ endpoint, digest, name, archived, t }: {
     async function load() {
       const data = await read<Preview>(endpoint, init)
       if (data.digest !== digest) {
-        if (!controller.signal.aborted) updateRead({ type: 'failure', error: new Error('artifact identity changed'), discard: true })
+        if (!controller.signal.aborted) {
+          updateRead({ type: 'failure', error: new Error('artifact identity changed'), discard: true })
+          onAvailability?.(digest, false)
+        }
         return
       }
       if (data.format === 'image') {
@@ -44,13 +49,19 @@ function ArtifactContent({ endpoint, digest, name, archived, t }: {
         if (controller.signal.aborted) return
         data.image = URL.createObjectURL(blob)
       }
-      if (!controller.signal.aborted) updateRead({ type: 'success', value: data })
+      if (!controller.signal.aborted) {
+        updateRead({ type: 'success', value: data })
+        onAvailability?.(digest, true)
+      }
     }
     void load().catch(error => {
-      if (!controller.signal.aborted) updateRead({ type: 'failure', error, discard: error instanceof ApiError && error.status === 409 })
+      if (controller.signal.aborted) return
+      const unavailable = readAccessLost(error) || error instanceof ApiError && error.status === 409
+      updateRead({ type: 'failure', error, discard: unavailable })
+      if (unavailable) onAvailability?.(digest, false)
     })
     return () => controller.abort()
-  }, [endpoint, digest, imageEndpoint, revision, updateRead])
+  }, [endpoint, digest, imageEndpoint, onAvailability, refreshVersion, revision, updateRead])
   useEffect(() => () => { if (image) URL.revokeObjectURL(image) }, [image])
 
   const message = archived && error instanceof ApiError ? (
@@ -67,7 +78,10 @@ function ArtifactContent({ endpoint, digest, name, archived, t }: {
         : preview.format === 'image' ? <div className="grid min-w-0 gap-2">
           <div className="max-h-[65vh] overflow-auto rounded-os border border-line bg-void">
             <img data-testid="rdad-artifact-image" src={image} alt={name} className="mx-auto h-auto max-w-full"
-              onError={() => updateRead({ type: 'failure', error: new Error('verified image unavailable'), discard: true })} />
+              onError={() => {
+                updateRead({ type: 'failure', error: new Error('verified image unavailable'), discard: true })
+                onAvailability?.(digest, false)
+              }} />
           </div>
           <a href={'/api/rdad/' + imageEndpoint} target="_blank" rel="noopener noreferrer" className="justify-self-start text-sm text-cyan-os underline">
             {t('Open full-size image', '画像を原寸で開く')}

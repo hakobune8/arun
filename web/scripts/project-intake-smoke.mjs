@@ -12,6 +12,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
     destination: 'Fixture destination ' + n, currency: 'JPY', limitMicros: 2_000_000,
   })
   let selectedVersion = 2
+  let intakeRevoked = false
   let linked = false
   let completed = false
   const writes = []
@@ -28,6 +29,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
       assert.ok(linked)
       assert.equal(searchParams.get('repositoryId'), '42')
       assert.equal(searchParams.get('generation'), '1')
+      if (intakeRevoked) return route.fulfill({ status: 403, json: { error: 'Fixture preview revoked' } })
       return route.fulfill({ json: { schemaVersion: 1, repositoryId: 42, generation: 1,
         choices: selectedVersion === 2 ? [choice(1), choice(2)] : [choice(selectedVersion)] } })
     }
@@ -80,6 +82,18 @@ export async function checkProjectIntake(browser, origin, width, mode) {
     const picker = detail.getByRole('combobox', { name: '資料 Bundle とモデルプリセット' })
     const review = detail.getByRole('button', { name: '選択内容を確認', exact: true })
     const submit = detail.getByRole('button', { name: mode === 'create' ? 'GitHub に起票' : '起点 Issue に登録', exact: true })
+    await picker.selectOption({ label: 'guide · b2 / draft · p2' })
+    await review.click()
+    await detail.getByText('Fixture destination 2', { exact: true }).waitFor()
+    intakeRevoked = true
+    await detail.getByRole('button', { name: '更新', exact: true }).click()
+    await detail.getByRole('alert').filter({ hasText: '権限が失効しました' }).waitFor()
+    assert.equal(await detail.getByText('Fixture destination 2', { exact: true }).count(), 0)
+    assert.equal(await submit.count(), 0)
+    assert.equal(writes.length, 1, 'refresh must not submit the issue')
+    intakeRevoked = false
+    await detail.getByRole('button', { name: '選択肢を再取得' }).click()
+
     for (const version of [2, 3, 4]) {
       await picker.waitFor()
       assert.equal(await picker.inputValue(), '')
