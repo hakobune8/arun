@@ -28,15 +28,45 @@ type fixtureGitHub struct {
 	posts, reads, searches       int
 	created                      github.ProjectIssue
 	marker, sourceBody           string
+	deniedActor                  string
 	hideResult, deny, denyOnPost bool
 	entered, release             chan struct{}
+	repositories                 map[int64]v02GitHubRoute
 }
 
 func (f *fixtureGitHub) Repository(_ context.Context, inst, id int64, write bool) (github.ProjectRepository, error) {
+	if f.repositories != nil {
+		route, ok := f.repositories[id]
+		if !ok || f.deny || route.Installation != inst {
+			return github.ProjectRepository{}, github.ErrProjectGitHubDenied
+		}
+		return github.ProjectRepository{ID: id, FullName: route.FullName, CanCreate: write && route.Creates > 0}, nil
+	}
 	if f.deny || inst != id+10 || (id != 10 && id != 20) {
 		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
 	}
 	return github.ProjectRepository{ID: id, FullName: fmt.Sprintf("example/repo%d", id), CanCreate: write && id == 10}, nil
+}
+
+func (f *fixtureGitHub) RepositoryForActors(ctx context.Context, inst, id int64, write bool, actors ...github.ProjectActor) (github.ProjectRepository, error) {
+	f.mu.Lock()
+	denied := false
+	for _, actor := range actors {
+		denied = denied || f.deniedActor != "" && f.deniedActor == actor.Login
+	}
+	f.mu.Unlock()
+	if denied {
+		return github.ProjectRepository{}, github.ErrProjectGitHubDenied
+	}
+	return f.Repository(ctx, inst, id, write)
+}
+
+func (f *fixtureGitHub) issue(repo, number int64, title, body string) github.ProjectIssue {
+	issue := fixtureIssue(repo, number, title, body)
+	if route, ok := f.repositories[repo]; ok {
+		issue.URL = fmt.Sprintf("https://github.com/%s/issues/%d", route.FullName, number)
+	}
+	return issue
 }
 
 func fixtureIssue(repo, number int64, title, body string) github.ProjectIssue {
@@ -56,7 +86,7 @@ func (f *fixtureGitHub) ReadIssue(_ context.Context, _, repo, number int64) (git
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reads++
-	return fixtureIssue(repo, number, "既存の課題", f.sourceBody), nil
+	return f.issue(repo, number, "既存の課題", f.sourceBody), nil
 }
 
 func (f *fixtureGitHub) CreateProjectIssue(_ context.Context, _, repo int64, title, body, marker string) (github.ProjectIssue, error) {
@@ -67,7 +97,7 @@ func (f *fixtureGitHub) CreateProjectIssue(_ context.Context, _, repo int64, tit
 		return github.ProjectIssue{}, github.ErrProjectGitHubDenied
 	}
 	f.marker = marker
-	f.created = fixtureIssue(repo, 1, title, body)
+	f.created = f.issue(repo, 1, title, body)
 	// GitHub committed the Issue, then the caller lost the response.
 	return github.ProjectIssue{}, github.ErrProjectIssueUncertain
 }
@@ -90,6 +120,14 @@ type issueFixture struct {
 
 func newIssueFixture(t *testing.T) *issueFixture {
 	t.Helper()
+	return newIssueFixtureWithCatalog(t, &projectCatalog{Registrars: []string{"owner"}, RemoteRepositories: []remoteRepositoryGrant{
+		{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner"}, AllowCreate: true},
+		{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner"}, AllowCreate: true},
+	}}, &fixtureGitHub{sourceBody: "取得時点の内容"})
+}
+
+func newIssueFixtureWithCatalog(t *testing.T, cat *projectCatalog, gh *fixtureGitHub) *issueFixture {
+	t.Helper()
 	dir, err := filepath.EvalSymlinks(rdadtest.PrivateTempDir(t))
 	if err != nil {
 		t.Fatal(err)
@@ -98,18 +136,15 @@ func newIssueFixture(t *testing.T) *issueFixture {
 	if err := os.Mkdir(registry, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cat := projectCatalog{Directory: registry, Registrars: []string{"owner"}, RemoteRepositories: []remoteRepositoryGrant{
-		{RepositoryID: 10, InstallationID: 20, Actors: []string{"owner"}, AllowCreate: true},
-		{RepositoryID: 20, InstallationID: 30, Actors: []string{"owner"}, AllowCreate: true},
-	}}
+	cat.Directory = registry
 	path := filepath.Join(dir, "catalog.json")
-	saveRecoveryJSON(t, path, &cat)
+	saveRecoveryJSON(t, path, cat)
 	t.Setenv("ARUN_RDAD_PROJECTS", path)
 	t.Setenv("ARUN_RDAD_CONFIG", "")
-	f := &issueFixture{t: t, gh: &fixtureGitHub{sourceBody: "取得時点の内容"}}
+	f := &issueFixture{t: t, gh: gh}
 	f.restart()
-	for _, id := range []int{10, 20} {
-		f.call("POST", "/link", "owner", map[string]any{"repositoryId": id, "generation": 0, "operationId": fmt.Sprintf("link-%d", id)}, 200)
+	for _, grant := range cat.RemoteRepositories {
+		f.call("POST", "/link", grant.Actors[0], map[string]any{"repositoryId": grant.RepositoryID, "generation": 0, "operationId": fmt.Sprintf("link-%d", grant.RepositoryID)}, 200)
 	}
 	return f
 }

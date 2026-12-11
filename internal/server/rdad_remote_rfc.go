@@ -19,48 +19,59 @@ import (
 
 	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
+const rfcHostCheckTimeout = 6 * time.Second
+
 type rfcPreparationGrant struct {
-	Expires              time.Time `json:"expires"`
-	Units                int64     `json:"units"`
-	ModelBudgetDirectory string    `json:"modelBudgetDirectory,omitempty"`
+	Expires              time.Time        `json:"expires"`
+	Units                int64            `json:"units"`
+	ModelBudgetDirectory string           `json:"modelBudgetDirectory,omitempty"`
+	Context              *rfcContextGrant `json:"context,omitempty"`
 }
 
 type remoteRFC struct {
-	OriginalOperation    string       `json:"originalOperation"`
-	SourceOperation      string       `json:"sourceOperation"`
-	InstallationID       int64        `json:"installationId"`
-	Expires              time.Time    `json:"expires"`
-	SourceSHA            string       `json:"sourceSha,omitempty"`
-	ReceiptID            string       `json:"receiptId,omitempty"`
-	Attempt              int          `json:"attempt,omitempty"`
-	TotalUsedUnits       int64        `json:"totalUsedUnits,omitempty"`
-	State                string       `json:"state,omitempty"`
-	ActionNeededAt       *time.Time   `json:"actionNeededAt,omitempty"`
-	ExecutionID          string       `json:"executionId,omitempty"`
-	ModelBudgetDirectory string       `json:"modelBudgetDirectory,omitempty"`
-	ReservedUnits        int64        `json:"reservedUnits,omitempty"`
-	UsedUnits            *int64       `json:"usedUnits,omitempty"`
-	Reason               string       `json:"reason,omitempty"`
-	Version              string       `json:"version,omitempty"`
-	Draft                *rfcDraft    `json:"draft,omitempty"`
-	Decision             *rfcDecision `json:"decision,omitempty"`
-	Cancellation         *rfcDecision `json:"cancellation,omitempty"`
-	History              []rfcAttempt `json:"history,omitempty"`
+	SearchConfig         *admission.IndexConfig     `json:"searchConfig,omitempty"`
+	SearchEvidence       []admission.SearchEvidence `json:"searchEvidence,omitempty"`
+	Admission            *admission.Selection       `json:"admission,omitempty"`
+	AdmissionDigest      string                     `json:"admissionDigest,omitempty"`
+	ProvenanceSHA256     string                     `json:"provenanceSha256,omitempty"`
+	OriginalOperation    string                     `json:"originalOperation"`
+	SourceOperation      string                     `json:"sourceOperation"`
+	InstallationID       int64                      `json:"installationId"`
+	Expires              time.Time                  `json:"expires"`
+	SourceSHA            string                     `json:"sourceSha,omitempty"`
+	SourceActorID        int64                      `json:"sourceActorId,omitempty"`
+	ReceiptID            string                     `json:"receiptId,omitempty"`
+	Attempt              int                        `json:"attempt,omitempty"`
+	TotalUsedUnits       int64                      `json:"totalUsedUnits,omitempty"`
+	State                string                     `json:"state,omitempty"`
+	ActionNeededAt       *time.Time                 `json:"actionNeededAt,omitempty"`
+	ExecutionID          string                     `json:"executionId,omitempty"`
+	ModelBudgetDirectory string                     `json:"modelBudgetDirectory,omitempty"`
+	ReservedUnits        int64                      `json:"reservedUnits,omitempty"`
+	UsedUnits            *int64                     `json:"usedUnits,omitempty"`
+	Reason               string                     `json:"reason,omitempty"`
+	Version              string                     `json:"version,omitempty"`
+	Draft                *rfcDraft                  `json:"draft,omitempty"`
+	Decision             *rfcDecision               `json:"decision,omitempty"`
+	Cancellation         *rfcDecision               `json:"cancellation,omitempty"`
+	History              []rfcAttempt               `json:"history,omitempty"`
 }
 
 type rfcAttempt struct {
-	Target       string       `json:"target"`
-	State        string       `json:"state"`
-	Reason       string       `json:"reason,omitempty"`
-	UsedUnits    *int64       `json:"usedUnits,omitempty"`
-	Cancellation *rfcDecision `json:"cancellation,omitempty"`
-	RestartedBy  string       `json:"restartedBy"`
-	RestartedAt  time.Time    `json:"restartedAt"`
-	Version      string       `json:"version,omitempty"`
-	Draft        *rfcDraft    `json:"draft,omitempty"`
-	Decision     *rfcDecision `json:"decision,omitempty"`
+	Target           string       `json:"target"`
+	State            string       `json:"state"`
+	Reason           string       `json:"reason,omitempty"`
+	UsedUnits        *int64       `json:"usedUnits,omitempty"`
+	Cancellation     *rfcDecision `json:"cancellation,omitempty"`
+	RestartedBy      string       `json:"restartedBy"`
+	RestartedAt      time.Time    `json:"restartedAt"`
+	Version          string       `json:"version,omitempty"`
+	Draft            *rfcDraft    `json:"draft,omitempty"`
+	Decision         *rfcDecision `json:"decision,omitempty"`
+	ProvenanceSHA256 string       `json:"provenanceSha256,omitempty"`
 }
 
 type rfcDraft = rdad.RFCDraft
@@ -74,24 +85,32 @@ type rfcDecision struct {
 }
 
 type remoteRFCView struct {
-	State            string       `json:"state"`
-	SourceOperation  string       `json:"sourceOperation"`
-	SourceCanceled   bool         `json:"sourceCanceled,omitempty"`
-	Reason           string       `json:"reason,omitempty"`
-	Version          string       `json:"version,omitempty"`
-	Draft            *rfcDraft    `json:"draft,omitempty"`
-	Decision         *rfcDecision `json:"decision,omitempty"`
-	DecisionDeadline *time.Time   `json:"decisionDeadline,omitempty"`
-	CanDecide        bool         `json:"canDecide,omitempty"`
-	CanStop          bool         `json:"canStop,omitempty"`
-	CanRestart       bool         `json:"canRestart,omitempty"`
-	ExecutionTarget  string       `json:"executionTarget,omitempty"`
-	Cancellation     *rfcDecision `json:"cancellation,omitempty"`
+	Provenance       *rfcDraftProvenance `json:"provenance,omitempty"`
+	Accounting       string              `json:"accounting,omitempty"`
+	DraftRestricted  bool                `json:"draftRestricted,omitempty"`
+	State            string              `json:"state"`
+	SourceOperation  string              `json:"sourceOperation"`
+	SourceCanceled   bool                `json:"sourceCanceled,omitempty"`
+	Reason           string              `json:"reason,omitempty"`
+	Version          string              `json:"version,omitempty"`
+	Draft            *rfcDraft           `json:"draft,omitempty"`
+	Decision         *rfcDecision        `json:"decision,omitempty"`
+	DecisionDeadline *time.Time          `json:"decisionDeadline,omitempty"`
+	CanDecide        bool                `json:"canDecide,omitempty"`
+	CanStop          bool                `json:"canStop,omitempty"`
+	CanRestart       bool                `json:"canRestart,omitempty"`
+	ExecutionTarget  string              `json:"executionTarget,omitempty"`
+	Cancellation     *rfcDecision        `json:"cancellation,omitempty"`
 }
 
 // A trusted adapter binds its response to the exact request. Authorization
 // and preparation-unit metering remain in the controller.
 type rfcRequest struct {
+	SearchConfig         *admission.IndexConfig
+	SearchEvidence       []admission.SearchEvidence
+	Admission            *admission.Selection
+	AdmissionDigest      string
+	Originals            map[string][]byte
 	ProjectID            string
 	Generation           int64
 	ExecutionID          string
@@ -174,16 +193,40 @@ func (s *Server) replaceRFCSource(p *remoteProject, op *issueOperation) error {
 	return s.saveRemoteProject(p)
 }
 
-func (p *remoteProject) acceptRFCSource(op *issueOperation, issue *github.ProjectIssue) {
+func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *github.ProjectIssue) error {
 	k := p.RFC
 	if k == nil || k.State != "" || k.SourceOperation != op.input.OperationID || !strings.EqualFold(p.LinkedBy, op.actor) {
-		return
+		return nil
+	}
+	if op.admission != nil {
+		if err := op.admission.freeze(p, issue); err != nil {
+			return err
+		}
+	} else if s.rfcAdmission.applies(p) && s.rfcAdmission.required == nil {
+		binding, err := s.rfcAdmission.bindIntake(p)
+		if err != nil {
+			return err
+		}
+		if err := binding.freeze(p, issue); err != nil {
+			return err
+		}
 	}
 	k.SourceSHA = issue.SnapshotSHA256
-	k.ReceiptID = fmt.Sprintf("rfc-%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA))))
+	if k.Admission != nil && k.Admission.Preset.Profile != nil {
+		k.SourceActorID = op.githubID
+	}
+	receipt := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA)
+	if k.AdmissionDigest != "" {
+		receipt += "/" + k.AdmissionDigest
+	}
+	if k.SearchConfig != nil {
+		receipt += "/" + k.SearchConfig.Digest()
+	}
+	k.ReceiptID = fmt.Sprintf("rfc-%x", sha256.Sum256([]byte(receipt)))
 	k.State = "queued"
 	k.Attempt = 1
 	k.Expires = op.expires
+	return nil
 }
 
 func (s *Server) runRemoteRFCs(ctx context.Context) {
@@ -324,11 +367,8 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 		reason = "runner_unavailable"
 	} else {
 		reason = s.rfcPermission(p)
-		if reason == "" {
-			repo, err := s.remoteGitHub().Repository(ctx, k.InstallationID, id, false)
-			if err != nil || repo.ID != id {
-				reason = "access_denied"
-			}
+		if reason == "" && s.verifyRFCHostAccess(runCtx, p, true) != nil {
+			reason = "access_denied"
 		}
 	}
 	err = update(func(active *remoteProject) error {
@@ -359,23 +399,118 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 			k.stop("source_unavailable")
 			return nil
 		}
-		k.ExecutionID = k.executionTarget()
+		request = makeRFCRequest(active, &active.Goals[i].Issue)
+		request.ExecutionID = k.executionTarget()
+		k.ExecutionID = request.ExecutionID
 		k.ReservedUnits = 1
 		s.rfcCancels.Store(k.ExecutionID, cancel)
 		registered = k.ExecutionID
-		request = makeRFCRequest(active, &active.Goals[i].Issue)
 		return nil
 	})
 	if err != nil || request.ExecutionID == "" {
 		return err
 	}
 
+	// Object reads, HTTPS search and embedding must not hold the project writer lock.
+	// Persist the execution fence first. An interruption cannot invent a fresh
+	// attempt or release a separate, possibly charged embedding reservation.
+	current := func() error {
+		active, err := s.activeRemoteProject(id, request.Generation)
+		if err != nil {
+			return rdad.ErrForbidden
+		}
+		k := active.RFC
+		if k == nil || k.State != "queued" || k.ExecutionID != request.ExecutionID || k.AdmissionDigest != request.AdmissionDigest ||
+			k.SourceActorID != p.RFC.SourceActorID || !sameRFCSearchConfig(k.SearchConfig, request.SearchConfig) {
+			return rdad.ErrForbidden
+		}
+		grant, reason := s.rfcDispatchGrant(active)
+		if reason != "" || grant.ModelBudgetDirectory != request.ModelBudgetDirectory {
+			return rdad.ErrForbidden
+		}
+		return s.verifyRFCHostAccess(runCtx, active, false)
+	}
+	if request.SearchConfig != nil {
+		if err := s.rfcAdmission.prepareSearch(runCtx, &request, current); err != nil {
+			return update(func(active *remoteProject) error {
+				k := active.RFC
+				if (k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
+					return rdad.ErrConflict
+				}
+				if errors.Is(err, admission.ErrEmbeddingOutcomeUnknown) {
+					// Retain the RFC preparation hold so a restart cannot allocate
+					// a new execution ID while the embedding remains unconfirmed.
+					k.stop("outcome_unknown")
+					return nil
+				}
+				k.ReservedUnits = 0 // No generation dispatched, embedding has its own ledger.
+				k.stop("search_unavailable")
+				return nil
+			})
+		}
+	} else if request.Admission != nil || request.AdmissionDigest != "" || (s.rfcAdmission != nil && s.rfcAdmission.required == nil) {
+		originals, err := s.rfcAdmission.prepare(runCtx, &request, current)
+		if err != nil || runCtx.Err() != nil {
+			return update(func(active *remoteProject) error {
+				k := active.RFC
+				if (k.State != "queued" && k.State != "stopping") || k.ExecutionID != request.ExecutionID {
+					return rdad.ErrConflict
+				}
+				k.ExecutionID, k.ReservedUnits = "", 0
+				if k.State == "stopping" {
+					k.State = "canceled"
+					return nil
+				}
+				k.stop("admission_unavailable")
+				return nil
+			})
+		}
+		request.Originals = originals
+	}
+
+	if current() != nil {
+		return update(func(active *remoteProject) error {
+			k := active.RFC
+			if k.ExecutionID != request.ExecutionID || k.State != "queued" && k.State != "stopping" {
+				return rdad.ErrConflict
+			}
+			k.ReservedUnits = 0
+			if k.State == "stopping" {
+				k.State = "canceled"
+			} else {
+				k.stop("access_denied")
+			}
+			return nil
+		})
+	}
 	result, runErr := s.rfcRunner(runCtx, request, func() error {
+		if err := current(); err != nil {
+			return err
+		}
 		return update(func(active *remoteProject) error {
 			k := active.RFC
 			if runCtx.Err() != nil || k.State != "queued" || k.ExecutionID != request.ExecutionID ||
-				s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
+				k.SourceActorID != p.RFC.SourceActorID || s.rfcPermission(active) != "" || !s.sameRFCModelBudget(active, &request) {
 				return rdad.ErrForbidden
+			}
+			if k.AdmissionDigest != request.AdmissionDigest {
+				return rdad.ErrForbidden
+			}
+			if k.SearchConfig != nil || request.SearchConfig != nil {
+				if k.SearchConfig == nil || request.SearchConfig == nil || *k.SearchConfig != *request.SearchConfig ||
+					!s.rfcAdmission.authorizeSearch(runCtx, &request) {
+					return rdad.ErrForbidden
+				}
+				k.SearchEvidence = append(k.SearchEvidence, request.SearchEvidence...)
+			} else if request.Admission != nil && !s.rfcAdmission.authorize(runCtx, &request) {
+				return rdad.ErrForbidden
+			}
+			if k.Admission != nil && k.Admission.Preset.Profile != nil {
+				proof, _ := k.provenance(admission.Identity{Project: request.ProjectID, Generation: request.Generation})
+				if proof == nil {
+					return rdad.ErrForbidden
+				}
+				k.ProvenanceSHA256 = proof.digest()
 			}
 			k.State = "running"
 			return nil
@@ -386,9 +521,14 @@ func (s *Server) driveRemoteRFC(ctx context.Context, id int64) error {
 	})
 }
 
+func sameRFCSearchConfig(a, b *admission.IndexConfig) bool {
+	return a == b || a != nil && b != nil && *a == *b
+}
+
 func makeRFCRequest(p *remoteProject, issue *github.ProjectIssue) rfcRequest {
 	return rfcRequest{ProjectID: p.ID, Generation: p.Generation, ExecutionID: p.RFC.ExecutionID,
-		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue}
+		SourceSHA: p.RFC.SourceSHA, Owner: p.LinkedBy, ModelBudgetDirectory: p.RFC.ModelBudgetDirectory, Issue: *issue,
+		Admission: p.RFC.Admission, AdmissionDigest: p.RFC.AdmissionDigest, SearchConfig: p.RFC.SearchConfig}
 }
 
 func (s *Server) sameRFCModelBudget(p *remoteProject, request *rfcRequest) bool {
@@ -423,17 +563,28 @@ func (s *Server) finishRFC(active *remoteProject, request *rfcRequest, result *r
 		k.stop(result.NotSentReason)
 		return nil
 	}
-	data, err := json.Marshal(result.Draft)
-	if k.State != "running" || err != nil || len(data) > rdad.MaxRFCDraftBytes || !result.Draft.Valid() {
+	version := rfcDraftVersion(k.ExecutionID, &result.Draft)
+	if k.State != "running" || version == "" {
 		k.stop("draft_unavailable")
 		return nil
 	}
-	k.Version = fmt.Sprintf("%x", sha256.Sum256(append([]byte(k.ExecutionID+"\x00"), data...)))
+	k.Version = version
 	draft := result.Draft
 	k.State, k.Draft = "ready", &draft
 	now := time.Now().UTC()
 	k.ActionNeededAt = &now
 	return nil
+}
+
+func rfcDraftVersion(execution string, draft *rfcDraft) string {
+	if execution == "" || draft == nil || !draft.Valid() {
+		return ""
+	}
+	data, err := json.Marshal(draft)
+	if err != nil || len(data) > rdad.MaxRFCDraftBytes {
+		return ""
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(append([]byte(execution+"\x00"), data...)))
 }
 
 func (k *remoteRFC) stop(reason string) {
@@ -459,6 +610,15 @@ func (s *Server) rfcDispatchGrant(p *remoteProject) (preparation *rfcPreparation
 	if reason != "" {
 		return nil, reason
 	}
+	if scope := grant.Context; scope != nil {
+		k := p.RFC
+		// A legacy intake can still reconcile its GitHub result. It has no
+		// frozen context authorizing dispatch under the current WP-02 grant.
+		if !s.rfcAdmission.servesContext(p, scope) || k.Admission == nil || k.AdmissionDigest == "" ||
+			k.Admission.Preset.Profile == nil || scope.Search != (k.SearchConfig != nil) {
+			return nil, "admission_unavailable"
+		}
+	}
 	if grant.Units <= p.RFC.TotalUsedUnits {
 		return nil, "budget_unavailable"
 	}
@@ -466,6 +626,14 @@ func (s *Server) rfcDispatchGrant(p *remoteProject) (preparation *rfcPreparation
 }
 
 func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, reason string) {
+	grant, reason := s.rfcRepositoryGrant(p)
+	if reason != "" {
+		return nil, reason
+	}
+	return grant.RFCPreparation, ""
+}
+
+func (s *Server) rfcRepositoryGrant(p *remoteProject) (repository *remoteRepositoryGrant, reason string) {
 	cat, err := s.currentRemoteCatalog()
 	if err != nil || !time.Now().Before(p.RFC.Expires) {
 		return nil, "access_denied"
@@ -475,7 +643,36 @@ func (s *Server) rfcGrant(p *remoteProject) (preparation *rfcPreparationGrant, r
 		grant.RFCPreparation == nil || !time.Now().Before(grant.RFCPreparation.Expires) {
 		return nil, "access_denied"
 	}
-	return grant.RFCPreparation, ""
+	return grant, ""
+}
+
+// Recheck live host permissions outside the project writer lock. Legacy
+// preparations retain their initial installation check.
+func (s *Server) verifyRFCHostAccess(ctx context.Context, p *remoteProject, initial bool) error {
+	grant, reason := s.rfcRepositoryGrant(p)
+	if reason != "" || ctx.Err() != nil {
+		return rdad.ErrForbidden
+	}
+	if grant.RFCPreparation.Context == nil && !initial {
+		return nil
+	}
+	client := s.remoteGitHub()
+	check := ctx
+	var repo github.ProjectRepository
+	var err error
+	if scope := grant.RFCPreparation.Context; scope != nil {
+		var cancel context.CancelFunc
+		check, cancel = context.WithTimeout(ctx, rfcHostCheckTimeout)
+		defer cancel()
+		repo, err = client.RepositoryForActors(check, grant.InstallationID, p.RepositoryID, false,
+			github.ProjectActor{Login: p.LinkedBy, ID: p.RFC.SourceActorID}, github.ProjectActor{Login: scope.Operator})
+	} else {
+		repo, err = client.Repository(check, grant.InstallationID, p.RepositoryID, false)
+	}
+	if err != nil || repo.ID != p.RepositoryID || check.Err() != nil {
+		return rdad.ErrForbidden
+	}
+	return nil
 }
 
 func (s *Server) handleRemoteRFCDecision(w http.ResponseWriter, r *http.Request, user *authUser, id string) {
@@ -509,6 +706,9 @@ func (s *Server) handleRemoteRFCDecision(w http.ResponseWriter, r *http.Request,
 		}
 		if k.State != "ready" {
 			return rdad.ErrConflict
+		}
+		if _, ok := s.reviewRFC(k, user.Login, admission.Identity{Project: id, Generation: input.Generation}); !ok {
+			return rdad.ErrForbidden
 		}
 		k.State = map[string]string{"adopt": "adopted", "return": "returned", "decline": "declined"}[input.Action]
 		k.Decision = &rfcDecision{Action: input.Action, Actor: user.Login, GitHubID: user.GitHubID, Reason: input.Reason, At: time.Now().UTC()}
@@ -585,12 +785,13 @@ func (s *Server) handleRemoteRFCRestart(w http.ResponseWriter, r *http.Request, 
 		}
 		k.History = append(k.History, rfcAttempt{Target: k.executionTarget(), State: k.State, Reason: k.Reason,
 			UsedUnits: k.UsedUnits, Cancellation: k.Cancellation, RestartedBy: user.Login, RestartedAt: time.Now().UTC(),
-			Version: k.Version, Draft: k.Draft, Decision: k.Decision})
+			Version: k.Version, Draft: k.Draft, Decision: k.Decision, ProvenanceSHA256: k.ProvenanceSHA256})
 		k.Expires = user.ExpiresAt
 		k.Attempt++
 		k.State, k.ExecutionID, k.Reason = "queued", "", ""
 		k.Cancellation, k.UsedUnits = nil, nil
 		k.Version, k.Draft, k.Decision = "", nil, nil
+		k.ProvenanceSHA256 = ""
 		return nil
 	})
 	if err != nil {
@@ -608,7 +809,7 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 	if !strings.EqualFold(p.LinkedBy, user.Login) {
 		return "", rdad.ErrForbidden
 	}
-	repo, err := s.remoteGitHub().Repository(r.Context(), grant.InstallationID, p.RepositoryID, false)
+	repo, err := s.repositoryForActor(r.Context(), grant, false, user.Login, user.GitHubID)
 	if err != nil || repo.ID != p.RepositoryID {
 		return "", rdad.ErrForbidden
 	}
@@ -629,6 +830,9 @@ func (s *Server) changeRemoteRFC(r *http.Request, user *authUser, id string, gen
 	k := current.RFC
 	if k == nil || k.InstallationID != currentGrant.InstallationID {
 		return "", rdad.ErrConflict
+	}
+	if k.SourceActorID != 0 && k.SourceActorID != user.GitHubID {
+		return "", rdad.ErrForbidden
 	}
 	if err := change(k); err != nil {
 		return "", err

@@ -17,6 +17,7 @@ import (
 
 	arungh "github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
 type remoteRequest struct {
@@ -245,6 +246,22 @@ func (s *Server) handleRemoteProjects(w http.ResponseWriter, r *http.Request, us
 		s.handleRemoteRFCRestart(w, r, user, id)
 		return
 	}
+	if id, ok := strings.CutSuffix(strings.TrimPrefix(path, "/"), "/rfc/index/rebuild"); ok {
+		s.handleRFCIndexRebuild(w, r, user, id)
+		return
+	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/originals/"); ok {
+		s.handleRFCOriginal(w, r, user, id, action)
+		return
+	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/presets/"); ok {
+		s.handleRFCPreset(w, r, user, id, action)
+		return
+	}
+	if id, action, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/rfc/bundles/"); ok {
+		s.handleRFCBundle(w, r, user, id, action)
+		return
+	}
 	if id, op, ok := strings.Cut(strings.TrimPrefix(path, "/"), "/planning/"); ok {
 		if op == "contract" || op == "plan" || op == "start" {
 			s.handleInitialPlanning(w, r, user, id, op)
@@ -306,6 +323,13 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		PlanningRefreshAfterMS int64               `json:"planningRefreshAfterMs,omitempty"`
 	}{Repositories: []remoteCandidate{}, Projects: []remoteProjectView{}}
 	var planningRefresh time.Time
+	type pendingRFCReview struct {
+		position int
+		id       admission.Identity
+		rfc      *remoteRFC
+		owner    bool
+	}
+	var reviews []pendingRFCReview
 	cat, err := s.currentRemoteCatalog()
 	if err != nil {
 		remoteFailure(w, err)
@@ -318,7 +342,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		if !canOperate && (g.Planning == nil || !g.Planning.viewer(user, time.Now().UTC())) {
 			continue
 		}
-		repo, getErr := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, canOperate && g.AllowCreate)
+		repo, getErr := s.repositoryForActor(r.Context(), g, canOperate && g.AllowCreate, user.Login, user.GitHubID)
 		live := getErr == nil && repo.ID == g.RepositoryID && githubRepoPathPattern.MatchString(repo.FullName)
 		rec, err := s.readRemoteRecord(g.RepositoryID)
 		registered := err == nil
@@ -331,6 +355,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			for i := range rec.Generations {
 				p := &rec.Generations[i]
 				identityOK := s.notificationIdentityAllowed(p, g, user)
+				if p.RFC != nil && p.RFC.SourceActorID != 0 && strings.EqualFold(p.LinkedBy, user.Login) {
+					identityOK = identityOK && p.RFC.SourceActorID == user.GitHubID
+				}
 				view := remoteView(p, live && identityOK && canOperate)
 				if live && identityOK && p.State == "active" {
 					view.Notification = s.visibleProjectNotification(p, user.Login)
@@ -348,6 +375,11 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 				view.PlanningReviewer = !canOperate
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
+					if (view.RFC.Draft != nil || view.RFC.State == "ready") && s.requiresRFCReview(p.RFC) {
+						reviews = append(reviews, pendingRFCReview{position: len(list.Projects), rfc: p.RFC,
+							id:    admission.Identity{Project: p.ID, Generation: p.Generation},
+							owner: owner && live && identityOK && canOperate && (g.Planning == nil || initialSameIdentity(g.Planning.Owner, user.GitHubID, user.Login))})
+					}
 					deadline := p.RFC.Expires
 					if g.RFCPreparation != nil {
 						deadline = minTime(deadline, g.RFCPreparation.Expires)
@@ -390,6 +422,25 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 	if err != nil || !time.Now().Before(user.ExpiresAt) || !slices.Equal(cat.Registrars, final.Registrars) || !reflect.DeepEqual(cat.RemoteRepositories, final.RemoteRepositories) {
 		remoteFailure(w, rdad.ErrForbidden)
 		return
+	}
+	// Read permissions cover the original versions actually used by the draft.
+	// Project listing can spend time waiting on another repository's GitHub
+	// metadata, so project them after the outbound checks are complete.
+	for _, review := range reviews {
+		view := list.Projects[review.position].RFC
+		if review.owner {
+			view.Provenance, _ = s.reviewRFC(review.rfc, user.Login, review.id)
+		}
+		if view.Provenance != nil {
+			view.Accounting = review.rfc.accountingStatus(r.Context())
+		} else {
+			view.Draft, view.DraftRestricted, view.CanDecide = nil, true, false
+			if view.Decision != nil {
+				decision := *view.Decision
+				decision.Reason = ""
+				view.Decision = &decision
+			}
+		}
 	}
 	if !planningRefresh.IsZero() {
 		// Later repositories may have taken the list past an earlier deadline.
@@ -440,7 +491,7 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 	if err != nil {
 		return nil, err
 	}
-	repo, err := s.remoteGitHub().Repository(r.Context(), g.InstallationID, g.RepositoryID, false)
+	repo, err := s.repositoryForActor(r.Context(), g, false, user.Login, user.GitHubID)
 	if err != nil {
 		return nil, err
 	}

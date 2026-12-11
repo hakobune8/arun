@@ -2,6 +2,22 @@ import type { T } from './rdadApi'
 
 export type RFCDecisionAction = 'adopt' | 'return' | 'decline'
 
+export type RFCProvenance = {
+  sha256?: string
+  executionId: string
+  issueSha256: string
+  admissionSha256: string
+  bundle: { id: string; version: string }
+  preset: { id: string; version: string }
+  gatewayId: string
+  deployment: string
+  modelVersion: string
+  indexVersion?: string
+  searchVersion?: string
+  indexSha256?: string
+  originals: { id: string; version: string; source: string; sha256: string; chunkId?: string; searchSha256?: string }[]
+}
+
 export type RFC = {
   state: '' | 'queued' | 'running' | 'ready' | 'stopped' | 'stopping' | 'canceled' | 'adopted' | 'returned' | 'declined'
   sourceOperation: string
@@ -13,9 +29,22 @@ export type RFC = {
   canStop?: boolean
   canRestart?: boolean
   executionTarget?: string
+  provenance?: RFCProvenance
+  accounting?: 'actual_cost_unknown' | 'usage_incomplete' | 'reconciled' | 'unavailable'
+  draftRestricted?: boolean
   cancellation?: {actor: string; reason: string; at: string}
   draft?: {goal: string; scope: string[]; acceptance: string[]; openIssues?: string[]}
   decision?: {action: RFCDecisionAction; actor: string; reason?: string; at: string}
+}
+
+export function rfcAccounting(accounting: RFC['accounting'], t: T) {
+  switch (accounting) {
+    case 'actual_cost_unknown': return t('Cost unconfirmed. The reservation stays held while the operator checks the bill.', '実費未確定。運用担当者が明細を確認するまで予約を保持します。')
+    case 'usage_incomplete': return t('Cost matched. The operator checks the remaining usage.', '実費は照合済みです。運用担当者が欠測している利用量を確認します。')
+    case 'reconciled': return t('Cost reconciled.', '実費照合済み')
+    case 'unavailable': return t('Accounting status unavailable. The operator checks the ledger.', '費用の照合状態を確認できません。運用担当者が台帳を確認します。')
+    default: return ''
+  }
 }
 
 export function rfcLabel(state: RFC['state'], t: T) {

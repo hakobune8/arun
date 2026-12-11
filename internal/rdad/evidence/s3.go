@@ -6,6 +6,7 @@ package evidence
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"io"
 	"time"
@@ -16,16 +17,57 @@ import (
 
 type S3 struct{ Client *minio.Client }
 
+// S3Originals binds the versioned transport to the documents bucket. A document
+// uses its own namespace and does not use the verifier's receipt format.
+type S3Originals struct {
+	S3     S3
+	Bucket string
+}
+
+func (s S3Originals) OriginalStoreID() string {
+	if s.S3.Client == nil || s.Bucket == "" {
+		return ""
+	}
+	return digest([]byte(s.S3.Client.EndpointURL().String() + "\x00" + s.Bucket))
+}
+
+func (s S3Originals) EnsureOriginal(ctx context.Context, id string, raw []byte, until time.Time) (string, error) {
+	key, err := originalObjectKey(id)
+	if err != nil || s.S3.Client == nil || s.Bucket == "" || len(raw) == 0 || until.IsZero() {
+		return "", ErrConflict
+	}
+	return s.S3.ensureKey(ctx, s.Bucket, key, "application/octet-stream", raw, until)
+}
+
+func (s S3Originals) ReadOriginal(ctx context.Context, id, version string, until time.Time, size int) ([]byte, error) {
+	key, err := originalObjectKey(id)
+	if err != nil || s.S3.Client == nil || s.Bucket == "" || version == "" || version == "null" || until.IsZero() || size < 1 {
+		return nil, ErrConflict
+	}
+	return s.S3.readKey(ctx, key, Reference{Bucket: s.Bucket, Version: version}, until, int64(size), false)
+}
+
+func originalObjectKey(id string) (string, error) {
+	value, err := hex.DecodeString(id)
+	if err != nil || len(value) != 32 || hex.EncodeToString(value) != id {
+		return "", ErrConflict
+	}
+	return "originals/v1/" + id, nil
+}
+
 func (s S3) Ensure(ctx context.Context, bucket, id string, raw []byte, until time.Time) (string, error) {
-	key := "evidence/v1/" + id
-	previous, lookupErr := s.Lookup(ctx, bucket, id)
+	return s.ensureKey(ctx, bucket, "evidence/v1/"+id, "application/json", raw, until)
+}
+
+func (s S3) ensureKey(ctx context.Context, bucket, key, contentType string, raw []byte, until time.Time) (string, error) {
+	previous, lookupErr := s.lookupKey(ctx, bucket, key)
 	if lookupErr == nil {
 		return previous, nil
 	}
 	if !errors.Is(lookupErr, ErrObjectAbsent) {
 		return "", lookupErr
 	}
-	opts := minio.PutObjectOptions{ContentType: "application/json", Mode: minio.Compliance, RetainUntilDate: until, DisableMultipart: true, SendContentMd5: true}
+	opts := minio.PutObjectOptions{ContentType: contentType, Mode: minio.Compliance, RetainUntilDate: until, DisableMultipart: true, SendContentMd5: true}
 	opts.SetMatchETagExcept("*")
 	info, err := s.Client.PutObject(ctx, bucket, key, bytes.NewReader(raw), int64(len(raw)), opts)
 	if err == nil {
@@ -37,7 +79,7 @@ func (s S3) Ensure(ctx context.Context, bucket, id string, raw []byte, until tim
 	// The first write may have succeeded before its response was lost. A
 	// concurrent retry may also have received a precondition failure. Select
 	// only a unique immutable version; never adopt the latest of multiple ones.
-	version, lookupErr := s.Lookup(ctx, bucket, id)
+	version, lookupErr := s.lookupKey(ctx, bucket, key)
 	if lookupErr != nil {
 		return "", errors.Join(err, lookupErr)
 	}
@@ -45,7 +87,10 @@ func (s S3) Ensure(ctx context.Context, bucket, id string, raw []byte, until tim
 }
 
 func (s S3) Lookup(ctx context.Context, bucket, id string) (string, error) {
-	key := "evidence/v1/" + id
+	return s.lookupKey(ctx, bucket, "evidence/v1/"+id)
+}
+
+func (s S3) lookupKey(ctx context.Context, bucket, key string) (string, error) {
 	lookup, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var version string
@@ -68,21 +113,20 @@ func (s S3) Lookup(ctx context.Context, bucket, id string) (string, error) {
 }
 
 func (s S3) Read(ctx context.Context, id string, ref Reference, until time.Time) ([]byte, error) {
-	return s.read(ctx, id, ref, until, false)
+	return s.readKey(ctx, "evidence/v1/"+id, ref, until, verifylink.MaxFrameBytes, false)
 }
 
 func (s S3) ReadExactRetention(ctx context.Context, id string, ref Reference, until time.Time) ([]byte, error) {
-	return s.read(ctx, id, ref, until, true)
+	return s.readKey(ctx, "evidence/v1/"+id, ref, until, verifylink.MaxFrameBytes, true)
 }
 
-func (s S3) read(ctx context.Context, id string, ref Reference, until time.Time, exact bool) ([]byte, error) {
-	key := "evidence/v1/" + id
+func (s S3) readKey(ctx context.Context, key string, ref Reference, until time.Time, maxBytes int64, exact bool) ([]byte, error) {
 	opts := minio.GetObjectOptions{VersionID: ref.Version}
 	info, err := s.Client.StatObject(ctx, ref.Bucket, key, opts)
 	if err != nil {
 		return nil, err
 	}
-	if info.VersionID != ref.Version || info.Size < 1 || info.Size > verifylink.MaxFrameBytes {
+	if info.VersionID != ref.Version || info.Size < 1 || info.Size > maxBytes {
 		return nil, ErrConflict
 	}
 	mode, end, err := s.Client.GetObjectRetention(ctx, ref.Bucket, key, ref.Version)

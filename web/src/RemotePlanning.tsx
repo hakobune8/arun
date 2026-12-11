@@ -88,7 +88,7 @@ function GatePanel({ gate, save, t }: { gate: Gate; save: Save; t: T }) {
 export function RemotePlanning({planning, only, save, t}: {planning: Planning; only?: string | null; save: Save; t: T}) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
-  const {start, plan, contract} = planning
+  const {start, plan, contract, defaultModelPreset} = planning
   async function launch() {
     if (!plan) return
     setBusy(true)
@@ -101,6 +101,10 @@ export function RemotePlanning({planning, only, save, t}: {planning: Planning; o
   return <>
     {!only && <section className={panel} data-testid="initial-planning-state">
       <h2 className="font-semibold" aria-live="polite">{planningLabel(planning.state, t)}</h2>
+      {defaultModelPreset && <dl className="rdad-facts text-sm"><div>
+        <dt>{t('Default model preset for work packages', '後続 WP の既定モデルプリセット')}</dt>
+        <dd><code>{defaultModelPreset.id}</code> <span>{t('Version', '版')} <code>{defaultModelPreset.version}</code></span></dd>
+      </div></dl>}
       {start?.canStart && plan && <>
         <dl className="rdad-facts text-sm">
           <div><dt>{t('Environment', '実行環境')}</dt><dd>{start.environment}</dd></div>

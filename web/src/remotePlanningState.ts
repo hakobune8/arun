@@ -10,6 +10,7 @@ export type Gate = GateRecord & {
 export type Planning = {
   state: string
   contract?: Gate; plan?: Gate; history?: GateRecord[]
+  defaultModelPreset?: { id: string; version: string }
   start?: {canStart: boolean; environment?: string; maxBudget?: number; expires?: string; actor?: string; approvedAt?: string; startedAt?: string}
 }
 export type PlanningAction = Pick<GateRecord, 'requestId' | 'version'> & {action?: Decision; reason?: string}

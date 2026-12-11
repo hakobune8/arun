@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/admission"
 )
 
 type initialStartRecord struct {
@@ -106,6 +107,24 @@ func initialConfigAuthorized(g *initialPlanningGrant, cfg *rdadConfig, actualDig
 	return true
 }
 
+func (s *Server) initialModelScopeMatches(p *remoteProject, g *remoteRepositoryGrant, plan *rdad.Plan) bool {
+	scopeActive := g.RFCPreparation != nil && g.RFCPreparation.Context != nil && g.RFCPreparation.Context.Generation == p.Generation
+	if plan.ModelScope != nil {
+		want := admission.Identity{Project: p.ID, Generation: p.Generation}
+		return scopeActive && s.rfcContext != nil && s.rfcAdmission.applies(p) && *plan.ModelScope == want
+	}
+	if scopeActive || p.RFC.Admission != nil && p.RFC.Admission.Preset.Profile != nil {
+		for i := range plan.Packages {
+			for j := range plan.Packages[i].Attempts {
+				if len(plan.Packages[i].Attempts[j].ProposalPaths) != 0 {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
 func (s *Server) authorizeInitialStart(p *remoteProject, g *remoteRepositoryGrant, state *initialPlanningState, plan *initialDraft,
 	user *authUser, in *initialPlanningAction, now time.Time) (*initialPlanningView, error) {
 	if !state.Contract.approved() || !state.Plan.approved() || in.RequestID != state.Plan.Request || in.Version != state.Plan.Version {
@@ -159,6 +178,7 @@ func (s *Server) authorizeInitialStart(p *remoteProject, g *remoteRepositoryGran
 	}
 	binding := bindingFor(spec, &config)
 	if !initialConfigAuthorized(g.Planning, &config, digest, plan.PhaseGrant, now) || !initialPlanMatches(plan, &config) ||
+		!s.initialModelScopeMatches(p, g, &config.Plan) ||
 		overlappingRoots([]string{g.Planning.Drafts}, binding.roots()) || !initialPhaseUnopened(&config) {
 		return nil, rdad.ErrConflict
 	}
@@ -316,6 +336,7 @@ func (s *Server) activeInitialStart(repoID int64, start *initialStartRecord) (*r
 	}
 	config, digest, err := readRDADConfigSnapshot(spec.Config)
 	if err != nil || !initialConfigAuthorized(grant.Planning, &config, digest, start.PhaseGrant, now) ||
+		!s.initialModelScopeMatches(p, grant, &config.Plan) ||
 		!initialPlanMatches(draft, &config) {
 		return nil, rdad.ErrForbidden
 	}

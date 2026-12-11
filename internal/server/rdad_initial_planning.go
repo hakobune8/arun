@@ -20,6 +20,7 @@ import (
 
 	"github.com/hakobune8/arun/internal/github"
 	"github.com/hakobune8/arun/internal/rdad"
+	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/protectedfs"
 )
 
@@ -320,12 +321,13 @@ type initialGateView struct {
 }
 
 type initialPlanningView struct {
-	Contract    *initialGateView    `json:"contract,omitempty"`
-	Plan        *initialGateView    `json:"plan,omitempty"`
-	History     []initialGateRecord `json:"history,omitempty"`
-	State       string              `json:"state"`
-	Start       *initialStartView   `json:"start,omitempty"`
-	nextRefresh time.Time
+	Contract           *initialGateView      `json:"contract,omitempty"`
+	Plan               *initialGateView      `json:"plan,omitempty"`
+	History            []initialGateRecord   `json:"history,omitempty"`
+	State              string                `json:"state"`
+	Start              *initialStartView     `json:"start,omitempty"`
+	DefaultModelPreset *admission.VersionRef `json:"defaultModelPreset,omitempty"`
+	nextRefresh        time.Time
 }
 
 func (v *initialPlanningView) scheduleRefresh(now, deadline time.Time) {
@@ -343,6 +345,13 @@ func (s *Server) planningView(p *remoteProject, g *remoteRepositoryGrant, user *
 	grant := g.Planning
 	view := &initialPlanningView{State: "preparing_contract"}
 	view.scheduleRefresh(now, grant.delegateExpiry(user))
+	if s.rfcContext != nil && p.RFC.Admission != nil &&
+		initialSameIdentity(grant.Owner, user.GitHubID, user.Login) && now.Before(user.ExpiresAt) {
+		id := admission.Identity{Project: p.ID, Generation: p.Generation}
+		if preset, err := s.rfcContext.catalog.DefaultPreset(user.Login, id); err == nil && s.rfcContext.presetAllowed(id, preset) {
+			view.DefaultModelPreset = &admission.VersionRef{ID: preset.ID, Version: preset.Version}
+		}
+	}
 	if planning == nil || planning.Subject != subject {
 		return view
 	}

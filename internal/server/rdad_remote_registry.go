@@ -22,6 +22,7 @@ import (
 
 type projectGitHubClient interface {
 	Repository(context.Context, int64, int64, bool) (arungh.ProjectRepository, error)
+	RepositoryForActors(context.Context, int64, int64, bool, ...arungh.ProjectActor) (arungh.ProjectRepository, error)
 	ReadIssue(context.Context, int64, int64, int64) (arungh.ProjectIssue, error)
 	CreateProjectIssue(context.Context, int64, int64, string, string, string) (arungh.ProjectIssue, error)
 	FindProjectIssue(context.Context, int64, int64, string) (arungh.ProjectIssue, bool, error)
@@ -32,6 +33,14 @@ func (s *Server) remoteGitHub() projectGitHubClient {
 		return s.projectGitHub
 	}
 	return arungh.ProjectGitHub{}
+}
+
+func (s *Server) repositoryForActor(ctx context.Context, grant *remoteRepositoryGrant, wantWrite bool, actor string, actorID int64) (arungh.ProjectRepository, error) {
+	client := s.remoteGitHub()
+	if grant.RFCPreparation == nil || grant.RFCPreparation.Context == nil {
+		return client.Repository(ctx, grant.InstallationID, grant.RepositoryID, wantWrite)
+	}
+	return client.RepositoryForActors(ctx, grant.InstallationID, grant.RepositoryID, wantWrite, arungh.ProjectActor{Login: actor, ID: actorID})
 }
 
 type remoteRepositoryGrant struct {
@@ -88,11 +97,15 @@ func (cat *projectCatalog) remoteGrant(actor string, repoID int64) (*remoteRepos
 	}
 	for i := range cat.RemoteRepositories {
 		g := &cat.RemoteRepositories[i]
-		if g.RepositoryID == repoID && slices.ContainsFunc(g.Actors, func(a string) bool { return strings.EqualFold(actor, a) }) {
+		if g.RepositoryID == repoID && g.hasActor(actor) {
 			return g, nil
 		}
 	}
 	return nil, rdad.ErrForbidden
+}
+
+func (g *remoteRepositoryGrant) hasActor(actor string) bool {
+	return slices.ContainsFunc(g.Actors, func(a string) bool { return strings.EqualFold(actor, a) })
 }
 
 type remoteProject struct {
@@ -200,6 +213,9 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 			p.LegacyProjectID != "" && !projectIDPattern.MatchString(p.LegacyProjectID) {
 			return nil, errors.New("invalid remote project identity")
 		}
+		if p.Pending != nil && p.Pending.Admission != nil && !p.Pending.Admission.validFor(p) {
+			return nil, errors.New("invalid RFC context on pending Issue")
+		}
 		switch p.State {
 		case "active":
 			if i != len(record.Generations)-1 || p.UnlinkOperation != "" || p.UnlinkedBy != "" {
@@ -262,15 +278,23 @@ func (s *Server) remoteProjectForOperation(actor, id string, generation int64) (
 	if err != nil {
 		return nil, nil, err
 	}
-	rec, err := s.readRemoteRecord(repoID)
+	p, err := s.activeRemoteProject(repoID, generation)
 	if err != nil {
 		return nil, nil, err
 	}
+	return p, grant, nil
+}
+
+func (s *Server) activeRemoteProject(repoID, generation int64) (*remoteProject, error) {
+	rec, err := s.readRemoteRecord(repoID)
+	if err != nil {
+		return nil, err
+	}
 	p := &rec.Generations[len(rec.Generations)-1]
 	if p.Generation != generation || p.State != "active" {
-		return nil, nil, rdad.ErrConflict
+		return nil, rdad.ErrConflict
 	}
-	return p, grant, nil
+	return p, nil
 }
 
 // Call with remoteMu held, using a freshly read active generation.

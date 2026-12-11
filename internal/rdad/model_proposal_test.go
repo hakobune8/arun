@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hakobune8/arun/internal/rdad/admission"
 	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
@@ -37,7 +38,7 @@ func TestMain(m *testing.M) {
 
 func TestModelGatewayProposalFeedsNative(t *testing.T) {
 	for _, scenario := range []string{"valid", "web assets", "model edits generated assets", "wrong path", "tool call", "unsettled predecessor", "over budget", "changed input", "revoked phase", "unstarted phase", "wrong project",
-		"final operations", "final validation history", "final wrong phase"} {
+		"final operations", "final validation history", "final wrong phase", "scoped proposal", "scoped wrong version", "scoped missing reference"} {
 		t.Run(scenario, func(t *testing.T) {
 			webGrant := os.Getenv("ARUN_WP03_WEB_FIXTURE_GRANT")
 			if webGrant != "" && scenario != "valid" {
@@ -45,6 +46,7 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			}
 			var calls atomic.Int32
 			final := strings.HasPrefix(scenario, "final ")
+			scoped := strings.HasPrefix(scenario, "scoped ")
 			historical := scenario == "final validation history"
 			fresh := final && !historical
 			expectedBuilderCalls := int32(2)
@@ -144,6 +146,14 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			wp.Attempts = []Revision{{Meter: "files", Units: 1, ProposalPaths: []string{"out.txt"}}}
 			wp.Contract.TargetOS = runtime.GOOS
 			wp.Contract.Conditions = []verify.Condition{{ID: "output", Path: "out.txt", SHA256: historyDigest([]byte(content))}}
+			if scoped {
+				plan.ModelScope = &admission.Identity{Project: "github-10", Generation: 2}
+				wp.ModelPreset = &admission.Preset{ID: "approved-builder", Version: "v2", Deployment: grant.ResolvedModel,
+					Route: srv.URL + gatewayResponsesPath, LimitMicros: *grant.Pricing.MaxCostMicros,
+					Profile: &admission.ModelProfile{GatewayID: "fixture-gateway", Model: grant.Model, ModelVersion: "backend-v1",
+						HarnessVersion: ProposalResponsesHarnessVersion, DataClass: "synthetic", Currency: grant.Pricing.Currency,
+						ContextTokens: 16, InputTokens: 4, OutputTokens: 4, TimeoutSeconds: 5, MaxSeconds: 30, MaxCalls: 2, MaxAttempts: 1}}
+			}
 			if webAssets {
 				wp.Attempts[0].Units = 2
 				wp.Attempts[0].ProposalPaths = append(wp.Attempts[0].ProposalPaths, asset)
@@ -216,6 +226,18 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 				PlanSHA256: planID, IssueSHA256: historyDigest([]byte(issue)),
 				ContextSHA256: historyDigest([]byte(details)), Inbox: inbox, WP: wp.ID, Revision: 1, BaseSHA: wp.BaseSHA}
 			grant.Builder.WebAssets = webAssets
+			if scoped {
+				preset := wp.ModelPreset
+				grant.Controls.GatewayID, grant.Controls.ModelVersion = preset.Profile.GatewayID, preset.Profile.ModelVersion
+				grant.Controls.HarnessVersion, grant.Controls.DataClass = preset.Profile.HarnessVersion, preset.Profile.DataClass
+				grant.Controls.ContextTokens = preset.Profile.ContextTokens
+				if scenario != "scoped missing reference" {
+					grant.Builder.Preset = &admission.VersionRef{ID: preset.ID, Version: preset.Version}
+					if scenario == "scoped wrong version" {
+						grant.Builder.Preset.Version = "v1"
+					}
+				}
+			}
 			if scenario == "wrong project" {
 				grant.Builder.ProjectID = "unrelated-project"
 			}
@@ -242,11 +264,13 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if scenario == "changed input" {
 				writeHistoryFile(t, dir, "model-builder-builder-issue.json", []byte(`{"number":999}`))
 			}
+			var authorize ModelProposalAuthorizer
 			run := func(inspect bool) (PreflightResult, error) {
-				return runApprovedGateway(context.Background(), dir, "builder", "", f.roots, inspect, true)
+				return runGateway(context.Background(), dir, "builder", "", f.roots, inspect, true, nil, authorize)
 			}
 			preview, err := run(true)
-			if scenario == "unsettled predecessor" || scenario == "changed input" || scenario == "revoked phase" || scenario == "unstarted phase" || scenario == "wrong project" || scenario == "final wrong phase" {
+			if scenario == "unsettled predecessor" || scenario == "changed input" || scenario == "revoked phase" || scenario == "unstarted phase" ||
+				scenario == "wrong project" || scenario == "final wrong phase" || scoped && scenario != "scoped proposal" {
 				if err == nil {
 					t.Fatal("unsafe approval was ready")
 				}
@@ -261,13 +285,43 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if _, err := f.run("builder", ""); err == nil || calls.Load() != expectedBuilderCalls-1 {
 				t.Fatal("probe entry point admitted a Builder execution")
 			}
+			if scoped {
+				if _, err := run(false); !errors.Is(err, ErrForbidden) || calls.Load() != 1 {
+					t.Fatal("scoped proposal could send without current authority")
+				}
+				authorize = func(context.Context, *ModelProposalAdmission) error { return ErrForbidden }
+				if _, err := run(false); !errors.Is(err, ErrForbidden) || calls.Load() != 1 {
+					t.Fatal("a revoked proposal was sent")
+				}
+				original := readHistoryFile(t, filepath.Dir(phaseGrant), filepath.Base(phaseGrant))
+				authorize = func(context.Context, *ModelProposalAdmission) error {
+					revoked := plan
+					revoked.Revoked = true
+					writeProbeJSON(t, stateDir, "phase-grant.json", map[string]any{"directory": stateDir, "plan": revoked,
+						"proposalDirectory": inbox, "executionEnvironment": environment})
+					return nil
+				}
+				if _, err := run(false); !errors.Is(err, ErrForbidden) || calls.Load() != 1 {
+					t.Fatal("revocation during the current authority check reached the gateway")
+				}
+				writeHistoryFile(t, filepath.Dir(phaseGrant), filepath.Base(phaseGrant), original)
+				if got := readHistoryFile(t, dir, "model-preflight-ledger.json"); !bytes.Equal(got, previous) {
+					t.Fatal("a denied proposal reserved budget")
+				}
+				authorize = func(_ context.Context, req *ModelProposalAdmission) error {
+					if req.Scope != *plan.ModelScope || req.PhaseID != projectID || req.PhaseGrant != phaseGrant || !req.Preset.Equal(wp.ModelPreset) {
+						t.Fatal("approval check received a different project, plan or preset")
+					}
+					return nil
+				}
+			}
 			first, err := run(false)
 			if err == nil || calls.Load() != expectedBuilderCalls || first.Observation == nil {
 				t.Fatalf("expected one model execution retaining its financial reservation: %+v %v", first, err)
 			}
 			name := wp.ID + "-r1.json"
 			destination := filepath.Join(inbox, name)
-			if scenario != "valid" && scenario != "web assets" && !final {
+			if scenario != "valid" && scenario != "web assets" && !final && !scoped {
 				if _, err := os.Stat(destination); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("ineligible result reached the inbox: %v", err)
 				}
@@ -307,6 +361,9 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 					completed.Model.SourceProposalSHA256 != sourceID || len(completed.Edits) != 2 || completed.Edits[1].Content != built {
 					t.Fatal("completed proposal does not bind the source proposal and generated assets")
 				}
+			}
+			if scoped {
+				authorize = func(context.Context, *ModelProposalAdmission) error { return ErrForbidden }
 			}
 			if _, err := run(false); !errors.Is(err, errAwaitingBilling) || calls.Load() != expectedBuilderCalls {
 				t.Fatal("retry sent the model request again")
