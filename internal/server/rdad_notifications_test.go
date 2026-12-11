@@ -303,6 +303,18 @@ func TestNotificationOAuthReturnUsesSignedSameOriginRoute(t *testing.T) {
 			if got := callback.Header().Get("Location"); callback.Code != http.StatusFound || got != test.location {
 				t.Fatalf("callback: status %d, location %q, want %q", callback.Code, got, test.location)
 			}
+			for _, failure := range []struct{ query, status string }{
+				{"error=access_denied&error_description=provider-private-detail", "canceled"},
+				{"error=server_error&error_description=provider-private-detail", "failed"},
+			} {
+				recorder := httptest.NewRecorder()
+				r.URL.RawQuery = "state=" + url.QueryEscape(nonce) + "&" + failure.query
+				s.handleAuthCallback(recorder, r)
+				want := "/?signIn=" + failure.status + strings.TrimPrefix(test.location, "/")
+				if got := recorder.Header().Get("Location"); recorder.Code != http.StatusFound || got != want {
+					t.Fatalf("failure redirect: status %d location %q, want %q", recorder.Code, got, want)
+				}
+			}
 			wrong := httptest.NewRecorder()
 			r.URL.RawQuery = "state=bad&code=fixture-code"
 			s.handleAuthCallback(wrong, r)

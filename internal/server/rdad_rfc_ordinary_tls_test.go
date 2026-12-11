@@ -154,10 +154,63 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 		approve := true
 		call("POST", base+"bundles/resolve", "operator", rfcBundleInput{SchemaVersion: 1, Generation: 1, Bundle: bundle, Approve: &approve}, http.StatusNoContent)
 	}
+	approvedChoice := func(preview, owner, version string) intakeSelection {
+		t.Helper()
+		var approved struct{ Choices []intakeChoiceView }
+		raw := call("GET", preview, owner, nil, http.StatusOK)
+		if err := json.Unmarshal(raw, &approved); err != nil || len(approved.Choices) != 1 ||
+			bytes.Contains(raw, []byte(wp02OriginalBody)) || bytes.Contains(raw, []byte(config.ResponsesEndpoint)) {
+			t.Fatalf("unexpected approved preview: %s %v", raw, err)
+		}
+		choice := approved.Choices[0]
+		if choice.Approval != "approved" || choice.Destination != config.GatewayID || !choice.valid() ||
+			choice.Bundle.Version != version || choice.Preset.Version != version || len(choice.Originals) != 1 {
+			t.Fatalf("incomplete approved preview: %+v", choice)
+		}
+		return choice.intakeSelection
+	}
+	intakes := make(map[int64]issueInput)
 	for _, p := range projects {
+		preview := fmt.Sprintf("/intake?repositoryId=%d&generation=1", p.repo)
+		call("GET", preview, p.owner, nil, http.StatusNotFound)
 		call("POST", "/link", p.owner, map[string]any{"repositoryId": p.repo, "generation": 0,
 			"operationId": "link-" + p.op, "initialIssueOperation": p.op}, http.StatusOK)
+		var unapproved struct{ Choices []intakeChoiceView }
+		if err := json.Unmarshal(call("GET", preview, p.owner, nil, http.StatusOK), &unapproved); err != nil || len(unapproved.Choices) != 0 {
+			t.Fatalf("unapproved intake exposes choices: %+v %v", unapproved, err)
+		}
+		publish(p, "0", "previously approved original for "+p.op)
+		stale := approvedChoice(preview, p.owner, "0")
 		publish(p, "1", wp02OriginalBody)
+		call("GET", preview, "operator", nil, http.StatusForbidden)
+		current := approvedChoice(preview, p.owner, "1")
+		input := issueInput{Generation: 1, OperationID: p.op}
+		if p.op == "create" {
+			input.Title, input.Body = "fixture Issue", "created source"
+		} else {
+			input.Issue = "1"
+		}
+		issuePath := "/" + remoteID(p.repo) + "/issues/" + p.op
+		before, err := server.readRemoteRecord(p.repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, rejected := range []struct {
+			name      string
+			selection *intakeSelection
+		}{{"missing", nil}, {"stale", &stale}} {
+			input.Intake = rejected.selection
+			body := call("POST", issuePath, p.owner, input, http.StatusConflict)
+			if !bytes.Contains(body, []byte("intake_selection_rejected")) {
+				t.Fatalf("%s %s selection was not identified: %s", p.op, rejected.name, body)
+			}
+			after, err := server.readRemoteRecord(p.repo)
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("%s %s selection changed the project record: %v", p.op, rejected.name, err)
+			}
+		}
+		input.Intake = &current
+		intakes[p.repo] = input
 		selection, err := server.rfcContext.catalog.Candidate(p.owner, admission.Identity{Project: remoteID(p.repo), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
@@ -168,6 +221,12 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 		}
 		writeWP02TLSGenerationGrant(t, p.modelDir, p.owner, &selection, selectionSHA, config.Index.Digest(), expires)
 	}
+	gh.mu.Lock()
+	issueCalls := gh.posts + gh.reads + gh.searches
+	gh.mu.Unlock()
+	if issueCalls != 0 {
+		t.Fatalf("rejected selections made %d GitHub Issue calls", issueCalls)
+	}
 	fixture.mu.Lock()
 	readsBeforeIntake := fixture.reads
 	if distance == "Cosine" {
@@ -176,10 +235,9 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 		}
 	}
 	fixture.mu.Unlock()
-	call("POST", "/github-10/issues/create", projects[0].owner,
-		issueInput{Generation: 1, OperationID: "create", Title: "fixture Issue", Body: "created source"}, http.StatusAccepted)
+	call("POST", "/github-10/issues/create", projects[0].owner, intakes[10], http.StatusAccepted)
 	call("POST", "/github-10/issues/reconcile", projects[0].owner, issueInput{Generation: 1, OperationID: "create"}, http.StatusOK)
-	call("POST", "/github-20/issues/read", projects[1].owner, issueInput{Generation: 1, OperationID: "read", Issue: "1"}, http.StatusOK)
+	call("POST", "/github-20/issues/read", projects[1].owner, intakes[20], http.StatusOK)
 	read := func(p project, actor string) *remoteRFCView {
 		t.Helper()
 		var listing struct{ Projects []remoteProjectView }

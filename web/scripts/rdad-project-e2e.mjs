@@ -1,6 +1,5 @@
 // Driven by TestProjectBrowser. Each run owns its real server, Git repos and grants.
 import assert from 'node:assert/strict'
-import { createHash } from 'node:crypto'
 import { access, readdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -147,14 +146,19 @@ async function readVerifiedImage(page, api, project, req) {
   assert.equal(headers['x-content-type-options'], 'nosniff')
   assert.equal(headers['cache-control'], 'no-store')
   assert.equal(headers['cross-origin-resource-policy'], 'same-origin')
-  const bytes = await response.body()
-  assert.ok(bytes.length > 64 * 1024)
-  assert.equal(createHash('sha256').update(bytes).digest('hex'), artifact.sha256)
   const image = proof.getByRole('img', {name:artifact.path})
-  assert.deepEqual(await image.evaluate(async element => {
+  const rendered = await image.evaluate(async element => {
     await element.decode()
-    return [element.naturalWidth, element.naturalHeight]
-  }), [320, 200])
+    const bytes = await (await fetch(element.src)).arrayBuffer()
+    const hash = await crypto.subtle.digest('SHA-256', bytes)
+    return {
+      width: element.naturalWidth, height: element.naturalHeight, size: bytes.byteLength,
+      digest: Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join(''),
+    }
+  })
+  assert.ok(rendered.size > 64 * 1024)
+  assert.equal(rendered.digest, artifact.sha256)
+  assert.deepEqual([rendered.width, rendered.height], [320, 200])
   const [fullSize] = await Promise.all([
     page.waitForEvent('popup'),
     proof.getByRole('link', {name:'画像を原寸で開く'}).click(),

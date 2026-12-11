@@ -2,6 +2,9 @@ import { mkdir } from 'node:fs/promises'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
 import { preview } from 'vite'
+import { checkWorkspaceHeader } from './header-smoke.mjs'
+import { checkProjectReadStates } from './project-read-smoke.mjs'
+import { checkProjectIntake } from './project-intake-smoke.mjs'
 import { checkPlanningRefresh, checkRemoteProjects } from './remote-project-smoke.mjs'
 
 const port = 4173
@@ -64,6 +67,7 @@ async function checkViewport(browser, name, width, height) {
   await page.screenshot({ path: `../tmp/wp03-account-menu-${width}.png` })
   await page.getByRole('heading', {level: 1, name: 'プロジェクト一覧'}).click()
   assert.equal(await page.getByRole('combobox', { name: '表示言語' }).isVisible(), false)
+  if (width < 640) await page.getByRole('button', { name: 'ナビゲーションメニュー' }).click()
   const navigation = page.getByRole('navigation', { name: 'メインナビゲーション' })
   assert.equal(await navigation.getByRole('link', { name: 'プロジェクト', exact: true }).getAttribute('href'), '#projects')
   const [reference] = await Promise.all([
@@ -129,6 +133,10 @@ try {
   await checkViewport(browser, 'desktop', 1440, 1000)
   await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 1440)
   await checkRemoteProjects(browser, `http://127.0.0.1:${port}`, 390)
+  await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 1440, 'create')
+  await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 320, 'read')
+  await checkProjectReadStates(browser, `http://127.0.0.1:${port}`, 390)
+  for (const width of [320, 390, 1440]) await checkWorkspaceHeader(browser, `http://127.0.0.1:${port}`, width)
   await checkPlanningRefresh(browser, `http://127.0.0.1:${port}`)
 } finally {
   if (browser) await browser.close()

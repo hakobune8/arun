@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -240,7 +241,7 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeAt string) {
 		return r
 	}
 	r := attachLocal()
-	create := map[string]any{"generation": 2, "operationId": "create", "title": "synthetic Issue", "body": "synthetic body"}
+	create := issueInput{Generation: 2, OperationID: "create", Title: "synthetic Issue", Body: "synthetic body"}
 	f.call("POST", "/github-10/issues/create", "owner-a", create, http.StatusForbidden)
 	f.call("POST", "/link", "operator", map[string]any{"repositoryId": 10, "generation": 2, "operationId": "operator-link"}, http.StatusForbidden)
 	f.call("POST", "/github-10/issues/create", "operator", create, http.StatusForbidden)
@@ -285,9 +286,20 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeAt string) {
 		f.call("POST", base+"bundles/resolve", actor, resolve, http.StatusForbidden)
 		f.call("POST", base+"bundles/resolve", "operator", resolve, http.StatusNoContent)
 	}
+	confirmedSelection := func(repo int64, actor string, githubID int64) *intakeSelection {
+		t.Helper()
+		var preview struct{ Choices []intakeChoiceView }
+		path := fmt.Sprintf("/intake?repositoryId=%d&generation=2", repo)
+		must(json.Unmarshal([]byte(f.callAs("GET", path, actor, githubID, nil, http.StatusOK)), &preview))
+		if len(preview.Choices) != 1 {
+			t.Fatalf("expected one approved intake choice for %s, got %d", actor, len(preview.Choices))
+		}
+		return &preview.Choices[0].intakeSelection
+	}
 	original := []byte("same approved source on each project")
 	selectVersion(a, "owner-a", "1", original)
 	selectVersion(b, "owner-b", "1", original)
+	create.Intake = confirmedSelection(10, "owner-a", 0)
 	f.call("POST", "/github-10/issues/create", "owner-a", create, http.StatusAccepted)
 	selectVersion(a, "owner-a", "2", []byte("later source"))
 	must(r.close())
@@ -299,7 +311,9 @@ func testWP02OrdinaryControllerContextIntake(t *testing.T, revokeAt string) {
 	if revokeAt == "model" {
 		ownerBID = 102
 	}
-	f.callAs("POST", "/github-20/issues/read", "owner-b", ownerBID, map[string]any{"generation": 2, "operationId": "read", "issue": "1"}, http.StatusOK)
+	f.callAs("POST", "/github-20/issues/read", "owner-b", ownerBID, issueInput{
+		Generation: 2, OperationID: "read", Issue: "1", Intake: confirmedSelection(20, "owner-b", ownerBID),
+	}, http.StatusOK)
 	f.call("POST", "/github-30/issues/read", "legacy", map[string]any{"generation": 2, "operationId": "legacy-read", "issue": "1"}, http.StatusOK)
 	first := f.rfc(10).Admission
 	if gh.posts != 1 || first == nil || first.BundleVersion != "1" || first.Preset.Version != "1" ||

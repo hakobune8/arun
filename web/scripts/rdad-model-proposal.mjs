@@ -68,6 +68,7 @@ try {
       await detail.getByText('変更案を準備中', { exact: true }).waitFor()
       assert.equal(await detail.getByTestId('recovery-request').count(), 0)
       if (evidence) await page.screenshot({ path: join(evidence, 'waiting-detail-' + width + '.png'), fullPage: true })
+      if (width < 640) await page.getByRole('button', {name: 'ナビゲーションメニュー'}).click()
       const [reference] = await Promise.all([page.waitForEvent('popup'), page.getByRole('link', {name: /^RDAD 仕様/}).click()])
       assert.equal(new URL(reference.url()).pathname, '/rdad-v0.4.html')
       await reference.getByRole('heading', { name: /Gate Integrity and Self-Modification Constraints/ }).waitFor()
