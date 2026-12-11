@@ -368,7 +368,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     alphaReadable=false
     await button('更新').click()
     await repoLink(overview,'sample/alpha',1).waitFor()
-    assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
+    await repoLink(localCard,'sample/alpha',1).waitFor({state:'detached'})
     assert.equal(await page.getByText(/通知設定を見直す/).count(),0)
     await beta.getByText('#7 在庫表を更新する',{exact:true}).waitFor()
     await open('sample/alpha',1)
@@ -416,7 +416,7 @@ export async function checkRemoteProjects(browser, origin, width) {
     assert.equal(await localCard.count(),0)
     await openHistory()
     await repoLink(history,'sample/alpha',1).waitFor()
-    assert.equal(await repoLink(localCard,'sample/alpha',1).count(),0)
+    await repoLink(localCard,'sample/alpha',1).waitFor({state:'detached'})
     assert.equal(await localCard.getByText(/通知設定を見直す/).count(),0)
     await link(repositories[0],{newIssue:true})
     await history.locator('summary').waitFor()

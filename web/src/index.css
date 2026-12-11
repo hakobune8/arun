@@ -1,13 +1,13 @@
 @import "tailwindcss";
 
 @theme {
-  --color-void: #070b11;
-  --color-panel: #0d131c;
-  --color-panel-2: #111a26;
-  --color-line: #233041;
-  --color-soft: #7e8da1;
-  --color-ink: #e6edf7;
-  --color-cyan-os: #38bdf8;
+  --color-void: #100f19;
+  --color-panel: #171623;
+  --color-panel-2: #211d2c;
+  --color-line: #40364a;
+  --color-soft: #aca6bc;
+  --color-ink: #f2edf5;
+  --color-cyan-os: #ffd39f;
   --color-green-os: #34d399;
   --color-amber-os: #fbbf24;
   --color-red-os: #fb7185;
@@ -27,9 +27,9 @@ body {
   min-width: 320px;
   overflow-x: hidden;
   background:
-    radial-gradient(circle at 20% -20%, rgb(56 189 248 / 0.12), transparent 32rem),
-    linear-gradient(180deg, #070b11 0%, #0a1018 45%, #070b11 100%);
-  color: #e6edf7;
+    radial-gradient(circle at 20% -20%, rgb(250 171 120 / 0.20), transparent 32rem),
+    linear-gradient(180deg, #100f19 0%, #16121d 45%, #100f19 100%);
+  color: #f2edf5;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 

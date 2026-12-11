@@ -37,10 +37,11 @@ type remoteResult struct {
 }
 
 type remoteCandidate struct {
-	RepositoryID int64  `json:"repositoryId"`
-	FullName     string `json:"fullName"`
-	CanCreate    bool   `json:"canCreate"`
-	CanLink      bool   `json:"canLink"`
+	RepositoryID   int64  `json:"repositoryId"`
+	FullName       string `json:"fullName"`
+	CanCreate      bool   `json:"canCreate"`
+	CanLink        bool   `json:"canLink"`
+	IntakeRequired bool   `json:"intakeRequired,omitempty"`
 }
 
 type remoteGoalView struct {
@@ -68,6 +69,7 @@ type remoteProjectView struct {
 	Notification     *notificationStatus  `json:"notification,omitempty"`
 	Planning         *initialPlanningView `json:"planning,omitempty"`
 	PlanningReviewer bool                 `json:"planningReviewer,omitempty"`
+	IntakeRequired   bool                 `json:"intakeRequired,omitempty"`
 }
 
 func remoteView(p *remoteProject, canReadIssues bool) remoteProjectView {
@@ -375,6 +377,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 				view.PlanningReviewer = !canOperate
 				if view.RFC != nil {
 					owner := p.State == "active" && p.RFC.InstallationID == g.InstallationID && strings.EqualFold(p.LinkedBy, user.Login)
+					view.IntakeRequired = owner && live && identityOK && g.RFCPreparation != nil && g.RFCPreparation.Context != nil
 					if (view.RFC.Draft != nil || view.RFC.State == "ready") && s.requiresRFCReview(p.RFC) {
 						reviews = append(reviews, pendingRFCReview{position: len(list.Projects), rfc: p.RFC,
 							id:    admission.Identity{Project: p.ID, Generation: p.Generation},
@@ -414,7 +417,7 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			}
 		}
 		if live {
-			list.Repositories = append(list.Repositories, remoteCandidate{g.RepositoryID, repo.FullName, canOperate && g.AllowCreate && repo.CanCreate, canOperate && !active})
+			list.Repositories = append(list.Repositories, remoteCandidate{g.RepositoryID, repo.FullName, canOperate && g.AllowCreate && repo.CanCreate, canOperate && !active, g.RFCPreparation != nil && g.RFCPreparation.Context != nil})
 		}
 	}
 	// Permissions can change while GitHub responds to a multi-repository list.

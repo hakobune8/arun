@@ -1,21 +1,31 @@
+export const sessionRequiredEvent = 'arun:session-required'
+
 export type Language = 'ja' | 'en'
 export type T = (en: string, ja: string) => string
 
 export class ApiError extends Error {
   status: number
-  constructor(status: number, detail: string) {
+  readonly code?: string
+  constructor(status: number, detail: string, code?: string) {
     super(detail)
     this.status = status
+    this.code = code
   }
 }
 
-export async function read<T>(path: string, init?: RequestInit): Promise<T> {
+export async function readResponse(path: string, init?: RequestInit): Promise<Response> {
   const res = await fetch('/api/rdad/' + path, { cache: 'no-store', ...init })
   if (!res.ok) {
+    if (res.status === 401 && !init?.signal?.aborted) window.dispatchEvent(new Event(sessionRequiredEvent))
     const problem = await res.json().catch(() => ({}))
-    throw new ApiError(res.status, typeof problem.error === 'string' ? problem.error : res.statusText)
+    throw new ApiError(res.status, typeof problem.error === 'string' ? problem.error : res.statusText,
+      typeof problem.code === 'string' ? problem.code : undefined)
   }
-  return res.json()
+  return res
+}
+
+export async function read<T>(path: string, init?: RequestInit): Promise<T> {
+  return (await readResponse(path, init)).json()
 }
 
 export function explain(err: unknown, t: T): string {

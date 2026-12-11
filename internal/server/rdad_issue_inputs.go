@@ -41,16 +41,18 @@ type remotePending struct {
 }
 
 type issueInput struct {
-	Generation              int64  `json:"generation"`
-	OperationID             string `json:"operationId"`
-	Issue                   string `json:"issue,omitempty"`
-	Title                   string `json:"title,omitempty"`
-	Body                    string `json:"body,omitempty"`
-	PreviousSourceOperation string `json:"previousSourceOperation,omitempty"`
+	Generation              int64            `json:"generation"`
+	OperationID             string           `json:"operationId"`
+	Issue                   string           `json:"issue,omitempty"`
+	Title                   string           `json:"title,omitempty"`
+	Body                    string           `json:"body,omitempty"`
+	PreviousSourceOperation string           `json:"previousSourceOperation,omitempty"`
+	Intake                  *intakeSelection `json:"selection,omitempty"`
 }
 
 func (i *issueInput) valid(action string) bool {
 	if i.Generation < 1 || !remoteOperationID.MatchString(i.OperationID) ||
+		i.Intake != nil && (action == "reconcile" || !i.Intake.valid()) ||
 		i.PreviousSourceOperation != "" && (!remoteOperationID.MatchString(i.PreviousSourceOperation) ||
 			i.PreviousSourceOperation == i.OperationID || action == "reconcile") {
 		return false
@@ -180,6 +182,15 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 			if err != nil {
 				return nil, nil, false, errors.Join(rdad.ErrForbidden, err)
 			}
+		}
+	}
+	if op.input.Intake != nil {
+		if op.admission == nil {
+			return nil, nil, false, errIntakeChanged
+		}
+		view, err := intakeView(&op.admission.Selection)
+		if err != nil || view.intakeSelection != *op.input.Intake {
+			return nil, nil, false, errIntakeChanged
 		}
 	}
 	if err := s.replaceRFCSource(p, op); err != nil {
@@ -321,6 +332,13 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 func issueFailure(w http.ResponseWriter, err error) {
 	status, msg := http.StatusServiceUnavailable, "GitHub またはプロジェクト台帳に接続できません。プロジェクトを開き直して状態を確認してください。"
 	switch {
+	case errors.Is(err, errIntakeChanged):
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"code": "intake_selection_rejected", "error": "資料またはモデルの選択が変更されました。版を確認し直してください。",
+		})
+		return
 	case errors.Is(err, errRemoteRecordFull):
 		status, msg = http.StatusInsufficientStorage, remoteCapacityMessage
 	case errors.Is(err, rdad.ErrForbidden), errors.Is(err, github.ErrProjectGitHubDenied):

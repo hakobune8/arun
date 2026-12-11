@@ -1,4 +1,6 @@
 import { projectSignInURL } from './authNavigation'
+import ReadFeedback from './ReadFeedback'
+import { readAccessLost, useReadState } from './readState'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { RefreshCw } from 'lucide-react'
@@ -180,6 +182,9 @@ function DecisionForm({ request, overview, current, path, projectName, decisionE
     } catch (err) {
       if (controller.signal.aborted) return
       if (path && err instanceof ApiError && [401, 403, 404, 409, 410].includes(err.status)) {
+        setLocked(true)
+        setRetry(null)
+        setReason('')
         onRefresh(explain(err, t))
         return
       }
@@ -456,6 +461,11 @@ function requestElementId(id: string) {
   return 'rdad-decision-' + id
 }
 
+function reviewTargetKey(request: Gate) {
+  const { candidateSHA, contractSHA256, manifestSHA256 } = request.target
+  return [request.id, candidateSHA, contractSHA256, manifestSHA256].join('/')
+}
+
 function scheduledRequest(snapshot: Snapshot, gate: Forecast) {
   const { phase, overview } = snapshot
   if (!phase || overview.revoked || phase.planVersion !== overview.planVersion
@@ -514,11 +524,12 @@ function Grant({ snapshot, onReview, t }: { snapshot: Snapshot; onReview: (reque
   </section>
 }
 
-export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, remoteHistoryOnly, owner, myDecisions, onProjectRefresh }: {
+export default function RdadPage({ language, projectId, projectName, initialRequestId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, revisionLinks, proposalReviews, canStart, remoteHistoryOnly, owner, myDecisions, onProjectRefresh, refreshVersion = 0, onAccessLost }: {
   language: Language; projectId?: string; projectName?: string; initialRequestId?: string; canStart?: boolean; remoteHistoryOnly?: boolean; owner?: string
   initialProposalWP?: string; initialProposalTarget?: string; draftOnly?: boolean; executionWP?: string; selectedRevision?: string; proposalReviews?: string[]
   revisionLinks?: RevisionLink[]; myDecisions?: { wp: string; requestId: string; expires: string }[]
   onProjectRefresh?: (message: string) => void
+  refreshVersion?: number; onAccessLost?: () => void
 }) {
   const t: T = (en, ja) => language === 'ja' ? ja : en
   const path = projectId ? 'projects/' + encodeURIComponent(projectId) + '/' : ''
@@ -527,18 +538,20 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   const startPost = useRef<AbortController | null>(null)
   useEffect(() => () => startPost.current?.abort(), [])
   const [revision, setRevision] = useState(0)
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
+  const [reading, updateRead] = useReadState<Snapshot>()
+  const snapshot = reading.value
+  const accessLost = reading.error != null && readAccessLost(reading.error)
+  useEffect(() => { if (accessLost) onAccessLost?.() }, [accessLost, onAccessLost])
   // A background recovery update may change a different WP's decision target.
   // Keep new requests behind explicit review before enabling their actions.
   const reviewedRequests = useRef<Set<string> | null>(null)
   const [reviewedExecutionTarget, setReviewedExecutionTarget] = useState<string | null>(null)
   const requested = useRef<{ id: string; target?: Target } | null>(initialRequestId ? { id: initialRequestId } : null)
   const [selectionChanged, setSelectionChanged] = useState(false)
-  const [failure, setFailure] = useState<{ error: unknown } | null>(null)
-
   useEffect(() => {
     const controller = new AbortController()
     const init = { signal: controller.signal }
+    updateRead({ type: 'start' })
     Promise.all([read<Overview>(path + 'overview', init), read<Phase>(path + 'state', init).catch(err => {
       if (err instanceof ApiError && err.status === 404) return null
       throw err
@@ -570,14 +583,14 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       }
       if (reviewedRequests.current === null) {
         reviewedRequests.current = new Set(Object.values(phase?.requests ?? {})
-          .filter(request => request.state === 'pending').map(request => request.id))
+          .filter(request => request.state === 'pending' && request.target).map(reviewTargetKey))
       }
-      setSnapshot({ overview, phase })
-    }).catch(err => {
-      if (!controller.signal.aborted) { setSnapshot(null); setFailure({ error: err }) }
+      updateRead({ type: 'success', value: { overview, phase } })
+    }).catch(error => {
+      if (!controller.signal.aborted) updateRead({ type: 'failure', error })
     })
     return () => controller.abort()
-  }, [revision, path, projectId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision])
+  }, [revision, refreshVersion, path, projectId, initialProposalWP, initialProposalTarget, draftOnly, executionWP, selectedRevision, updateRead])
 
   useEffect(() => {
     const visible = Object.values(snapshot?.phase?.work ?? {})
@@ -620,12 +633,13 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }, [snapshot, myDecisions])
 
   function refresh(selected?: Gate) {
-    reviewedRequests.current = null
-    requested.current = selected ?? null
-    setSelectionChanged(false)
-    // Only explicit review loads a new target. Clear the previous form and reason.
-    setSnapshot(null)
-    setFailure(null)
+    if (selected) {
+      reviewedRequests.current = null
+      requested.current = selected
+      setSelectionChanged(false)
+      // Selecting a new review target clears the previous form and reason.
+      updateRead({ type: 'reset' })
+    }
     setRevision(v => v + 1)
   }
 
@@ -649,6 +663,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   }
 
   const phase = snapshot?.phase
+  const feedback = <ReadFeedback state={reading} onRetry={reading.value ? undefined : () => refresh()} t={t} />
   function executionPanel(work: Work, plan: PlanRevision) {
     if (!projectId || !phase || !snapshot || !onProjectRefresh || work.id !== plan.wp ||
       plan.projectId !== projectId || plan.phase !== phase.phase) return null
@@ -677,6 +692,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
   if (projectId && executionWP && snapshot) {
     const work = phase?.work[executionWP]
     return <div className="grid min-w-0 gap-3">
+      {feedback}
       {work?.planRevision && executionPanel(work, work.planRevision) ||
         <p role="status">{t('The selected execution plan is unavailable. Check current project work.', '選んだ実行計画を取得できません。プロジェクトの現在の作業を確認してください。')}</p>}
     </div>
@@ -695,9 +711,10 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       phase?.planVersion === overview.planVersion
     if (selected && work?.planRevision?.requestId === selected.id && work.planRevision.proposalDigest === selected.proposalDigest) {
       const combined = executionPanel(work, work.planRevision)
-      if (combined) return combined
+      if (combined) return <>{feedback}{combined}</>
     }
     return <div className="grid min-w-0 gap-3">
+      {feedback}
       {selected ? <ProposalReviewPanel key={initialProposalTarget} projectId={projectId} projectName={projectName || projectId}
         request={selected} phase={phase?.phase || ''} login={overview.actor} owner={overview.owner}
         hasExecutionPlan={work?.planRevision?.requestId === selected.id} currentStop={selected === current && selected.stopId === work?.stopId} canReview={!!actionable && selected === current}
@@ -719,6 +736,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
     (linkedRequest.decision || (linkedRequest.state === 'pending' && !linkedRequestStatus))
   if (projectId && initialRequestId && snapshot && !showLinkedDecision) {
     return <section className={panel + ' grid justify-items-start gap-3'}>
+      {feedback}
       <p role="status">{linkedRequestStatus || t('This request is no longer available.', 'この依頼は現在操作できません。')}</p>
       <a className={button} href={'#projects/' + encodeURIComponent(projectId)}>{t('Open project', 'プロジェクトを開く')}</a>
     </section>
@@ -733,9 +751,7 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
       <button type="button" data-testid="rdad-refresh" className={button} onClick={() => projectId ? onProjectRefresh?.('') : refresh()}>
         <RefreshCw className="size-4" />{t('Refresh', '更新')}</button>
     </header>
-    {failure && <p role="alert" data-testid="rdad-error" className="break-words text-sm text-red-os">{explain(failure.error, t)}</p>}
-    {failure?.error instanceof ApiError && failure.error.status === 401 && <a className="text-sm text-cyan-os underline" href={projectSignInURL()}>{t('Sign in', 'サインイン')}</a>}
-    {!snapshot && !failure && <p role="status" className="text-sm text-soft">{t('Loading phase…', 'Phase を読み込み中…')}</p>}
+    {feedback}
     {snapshot && <>
       {projectId ? <details className={panel}>
         <summary className="cursor-pointer text-sm">{t('Permissions and scheduled decisions', '権限と判断予定')}</summary>
@@ -812,11 +828,11 @@ export default function RdadPage({ language, projectId, projectName, initialRequ
             <PublicationConflict key={operation} operation={operation} record={record} t={t} />)}
           {comparison && <BrowserComparison comparison={comparison} t={t} />}
           <Attempts wp={work.id} archivePath={phase?.evidenceArchived ? path : undefined} attempts={attempts} checks={checks} t={t} />
-          {request && !evidenceHeld && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(request.id)
+          {request && !evidenceHeld && (projectId && request.state === 'pending' && !!request.allowedDecisions?.length && !reviewedRequests.current?.has(reviewTargetKey(request))
             ? <div className="grid justify-items-start gap-2 text-sm">
               <p>{t('Candidate updated.', '候補が更新されました。')}</p>
               <button type="button" className={button} onClick={() => refresh(request)}>{t('Review the current candidate', '最新の候補を確認')}</button>
-            </div> : <DecisionForm key={request.id} request={request} overview={snapshot.overview} current={current} path={path} projectName={projectName} decisionExpires={myDecisions?.find(item => item.requestId === request.id)?.expires} onRefresh={message => onProjectRefresh?.(message)} t={t} />)}
+            </div> : <DecisionForm key={reviewTargetKey(request)} request={request} overview={snapshot.overview} current={current} path={path} projectName={projectName} decisionExpires={myDecisions?.find(item => item.requestId === request.id)?.expires} onRefresh={message => onProjectRefresh?.(message)} t={t} />)}
           {!!prior.length && <details className="min-w-0 border-t border-line pt-3">
             <summary className="cursor-pointer text-sm">{t('Earlier gate requests', '過去の判断要求')} ({prior.length})</summary>
             {prior.map(r => <div key={r.id} className="mt-3 grid min-w-0 gap-2">

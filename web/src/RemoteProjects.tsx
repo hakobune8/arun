@@ -1,6 +1,11 @@
 import { GitHubNotification } from './GitHubNotification'
 import type { NotificationStatus } from './GitHubNotification'
 import { Plus } from 'lucide-react'
+import ReadFeedback from './ReadFeedback'
+import { useReadState } from './readState'
+import { IntakeSummary } from './IntakeSummary'
+import { intakeError, intakeRejected, useProjectIntake } from './projectIntake'
+import type { IntakeSelection } from './projectIntake'
 import { useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, explain, read } from './rdadApi'
@@ -15,12 +20,12 @@ import type { Planning } from './remotePlanningState'
 import { rfcLabel, rfcNext } from './remoteRFCState'
 import type { RFC } from './remoteRFCState'
 
-type Repository = { repositoryId: number; fullName: string; canCreate: boolean; canLink: boolean }
+type Repository = { repositoryId: number; fullName: string; canCreate: boolean; canLink: boolean; intakeRequired?: boolean }
 type Issue = { id: number; repositoryId: number; number: number; url: string; title: string; body: string | null; updatedAt: string }
 export type RemoteProject = {
   id: string; name: string; repositoryId: number; fullName: string; generation: number; state: 'active' | 'unlinked'
   goals: { operationId: string; issue: Issue }[]; pending?: { operationId: string; title: string }
-  holdReason?: string; legacyProjectId?: string; rfc?: RFC; planning?: Planning; planningReviewer?: boolean; notification?: NotificationStatus
+  holdReason?: string; legacyProjectId?: string; rfc?: RFC; planning?: Planning; planningReviewer?: boolean; notification?: NotificationStatus; intakeRequired?: boolean
 }
 type Remotes = { repositories: Repository[]; projects: RemoteProject[]; planningRefreshAfterMs?: number }
 type Legacy = { id: string; name: string; owner?: string }
@@ -69,10 +74,11 @@ function storeIssueOperation(key: string, id: string) {
   try { if (id) sessionStorage.setItem(key, id); else sessionStorage.removeItem(key) } catch { /* The server also holds the operation. */ }
 }
 
-function issuePost(project: RemoteBinding, action: IssueDraft['mode'] | 'reconcile', operationId: string, draft: IssueDraft, previousSourceOperation?: string) {
+function issuePost(project: RemoteBinding, action: IssueDraft['mode'] | 'reconcile', operationId: string, draft: IssueDraft, previousSourceOperation?: string, selection?: IntakeSelection) {
   return post<IssueResult>(encodeURIComponent(project.id) + '/issues/' + action, {
     generation: project.generation, operationId,
     ...(previousSourceOperation && {previousSourceOperation}),
+    ...(selection && {selection}),
     ...(action === 'read' && {issue: draft.issue.trim()}),
     ...(action === 'create' && {title: draft.title.trim(), body: draft.body}),
   })
@@ -87,6 +93,9 @@ function IssueFields({ draft, setDraft, repo, confirming, busy, t }: {
 }) {
   const modeName = useId()
   const create = repo.canCreate && draft.mode === 'create'
+  if (confirming && !create) return <dl className={'rdad-facts text-sm ' + wrap}>
+    <div><dt>{t('Existing source issue', '既存の起点 Issue')}</dt><dd>{draft.issue.trim()}</dd></div>
+  </dl>
   if (confirming) return <div className={'grid gap-2 rounded-os border border-line p-3 ' + wrap}>
     <dl className="rdad-facts text-sm"><div><dt>{t('Repository', '起票先')}</dt><dd>{repo.fullName}</dd></div></dl>
     <h3 className="font-semibold">{draft.title.trim()}</h3>
@@ -203,13 +212,15 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
   const legacyChoices = legacy.filter(l => !index.projects.some(p => p.legacyProjectId === l.id))
   const legacyTarget = showLegacy ? legacyChoices.find(l => l.id === legacyId) : undefined
   const action = repo?.canCreate ? draft.mode : 'read'
-  const confirming = !legacyTarget && action === 'create' && review
+  const staged = repo?.intakeRequired && !legacyTarget
+  const confirming = !legacyTarget && !staged && action === 'create' && review
+  const previousGeneration = repo ? Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation)) : 0
   const issueOperation = useRef({key: '', id: '', previous: '', rejected: false})
-  const ready = legacyTarget || (action === 'read' ? draft.issue.trim() : draft.title.trim())
+  const ready = legacyTarget || staged || (action === 'read' ? draft.issue.trim() : draft.title.trim())
 
   async function register(repo: Repository) {
     if (busy || !ready || awaitingIssue) return
-    if (!legacyTarget && action === 'create' && !review) {
+    if (!legacyTarget && !staged && action === 'create' && !review) {
       setError('')
       setReview(true)
       return
@@ -220,7 +231,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
     setError('')
     try {
       if (!project) {
-        const generation = Math.max(0, ...index.projects.filter(p => p.repositoryId === repo.repositoryId).map(p => p.generation))
+        const generation = previousGeneration
         const key = JSON.stringify([repo.repositoryId, generation, legacyTarget?.id, projectName])
         if (operation.current.key !== key) operation.current = {key, id: crypto.randomUUID(), sourceId: legacyTarget ? '' : crypto.randomUUID()}
         project = await post<RemoteBinding>('link', { repositoryId: repo.repositoryId, generation, operationId: operation.current.id,
@@ -229,6 +240,12 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
         if (!project.id || project.generation !== generation + 1 || project.state !== 'active') throw new Error('Registration reply did not match')
         issueOperation.current = {key: '', id: operation.current.sourceId, previous: '', rejected: false}
         operation.current = {key: '', id: '', sourceId: ''}
+      }
+      if (staged) {
+        dialog.current?.close()
+        changed()
+        window.location.hash = remoteLink(project)
+        return
       }
       if (!legacyTarget) {
         setLinked({project, repo})
@@ -332,11 +349,14 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
                 '「' + legacyTarget.name + '」に ' + repo.fullName + ' を紐付けます。履歴は残ります。')}
             </p>}
           </details>}
-          {repo && !legacyTarget && <section className="grid gap-3 border-t border-line pt-3" aria-label={t('Source issue', '起点 Issue')}>
-            <h3 className="font-semibold">{confirming ? t('Review the new source issue', '起点 Issue の作成内容を確認') : t('Source issue', '起点 Issue')}</h3>
+          {repo && !legacyTarget && !staged && <section className="grid gap-3 border-t border-line pt-3" aria-label={t('Source issue', '起点 Issue')}>
+            <h3 className="font-semibold">{confirming && action === 'create' ? t('Review the new source issue', '起点 Issue の作成内容を確認') : t('Source issue', '起点 Issue')}</h3>
             {!confirming && <p className="text-sm text-soft">{t('The agent drafts the RFC after registration.', '登録後、エージェントが RFC 案を作成します。')}</p>}
             <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
           </section>}
+          {staged && <p className="text-sm text-soft">{t(
+            'Register the repository first. Then confirm the approved documents and preset before choosing or creating the source issue.',
+            'まずリポジトリを登録します。その後、承認済みの資料とプリセットを確認して、起点 Issue を指定または起票します。')}</p>}
           {linked && <p role="status" className="text-sm text-soft">
             {t('Project registered. Finish setting its source issue.', 'プロジェクトを登録しました。起点 Issue の設定を完了してください。')}
           </p>}
@@ -351,7 +371,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
           </button>}
           {awaitingIssue && linked ? <a className={primary} href={remoteLink(linked.project)}>{t('Open project', 'プロジェクトを開く')}</a>
             : (choices.length > 0 || linked) && <button type="submit" className={primary} disabled={busy || !repo || !ready}>
-              {legacyTarget ? t('Link repository', '紐付ける') : action === 'read' ? t('Create project', '作成')
+              {legacyTarget ? t('Link repository', '紐付ける') : staged ? t('Register repository', 'リポジトリを登録') : action === 'read' ? t('Create project', '作成')
                 : confirming ? t('Create project and GitHub issue', 'GitHub に起票して作成') : t('Review issue', '起票内容を確認')}
             </button>}
         </div>
@@ -391,6 +411,11 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
   const creating = useRef(false)
   const saved = !!localId && p.goals?.some(g => g.operationId === localId)
   const pendingId = p.pending?.operationId || (saved ? '' : localId)
+  const needsIntake = !!repo && p.intakeRequired === true && !!p.rfc && !p.rfc.state && !p.pending
+  const intake = useProjectIntake(needsIntake ? p.repositoryId : 0, p.generation)
+  const selected = needsIntake ? intake.selected : undefined
+  const selection = selected && { schemaVersion: selected.schemaVersion, bundle: selected.bundle, preset: selected.preset, selectionDigest: selected.selectionDigest }
+
   function remember(id: string) {
     setLocalId(id)
     storeIssueOperation(pendingKey, id)
@@ -399,7 +424,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     if (saved) { try { sessionStorage.removeItem(pendingKey) } catch { /* Optional across reloads. */ } }
   }, [saved, pendingKey])
   async function submit(action: 'read'|'create'|'reconcile') {
-    if (creating.current) return
+    if (creating.current || action !== 'reconcile' && needsIntake && !selection) return
     creating.current = true; setBusy(true); setMessage(''); setError('')
     let id = pendingId
     let previousSourceOperation: string | undefined
@@ -416,7 +441,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     } else if (action === 'create') id = crypto.randomUUID()
     if (action === 'create') remember(id)
     try {
-      const result = await issuePost(p, action, id, draft, previousSourceOperation)
+      const result = await issuePost(p, action, id, draft, previousSourceOperation, action === 'reconcile' ? undefined : selection)
       if (action === 'reconcile' && result.status === 'not_submitted') {
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
@@ -431,12 +456,15 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
       }
       if (result.status !== 'pending') setMessage(t('Source issue saved.', '起点 Issue を登録しました。'))
     } catch (err) {
-      if (action === 'create' && issueRejected(err)) remember('')
-      setError(errorText(err, t))
+      if (action === 'create' && (issueRejected(err) || intakeRejected(err))) remember('')
+      if (needsIntake && (intakeRejected(err) || err instanceof ApiError && err.status === 403)) {
+        setReview(false)
+        intake.reject(err.status)
+      } else setError(errorText(err, t))
     } finally { changed(); setBusy(false); creating.current = false }
   }
   const activeMode = repo?.canCreate ? draft.mode : 'read'
-  const confirming = activeMode === 'create' && review
+  const confirming = (activeMode === 'create' || needsIntake) && review
   if (!repo && !pendingId) return null
   return <section className={panel}>
     <h2 className="font-semibold">{pendingId ? t('Pending issue', '起票結果未確認') : confirming ? t('Review issue', '起票内容の確認') : t('Source issue', '起点 Issue')}</h2>
@@ -449,7 +477,7 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
     </div> : repo && <form className="grid min-w-0 gap-3" onSubmit={e => {
       e.preventDefault()
       if (busy) return
-      if (activeMode === 'create' && !review) { setReview(true); setError(''); setMessage(''); return }
+      if ((activeMode === 'create' || needsIntake) && !review) { setReview(true); setError(''); setMessage(''); return }
       void submit(activeMode)
     }}>
       {!confirming && <p className="text-sm text-soft">{t(
@@ -457,8 +485,26 @@ function IssueActions({ p, repo, login, changed, t }: { p: RemoteProject; repo?:
         '起点 Issue は開発依頼です。Phase Tracking Issue は進捗を記録します。')}</p>}
       {!repo.canCreate && <p className="text-sm text-soft">{t('Read-only access', '読取専用')}</p>}
       <IssueFields draft={draft} setDraft={value => { setDraft(value); setError('') }} repo={repo} confirming={confirming} busy={busy} t={t} />
-      <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
-          {activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
+      {needsIntake && <section className="grid gap-2" aria-label={t('Bundle and preset', 'Bundle とプリセット')}>
+        {confirming && selected ? <IntakeSummary choice={selected} t={t} /> : <>
+          {intake.loading && <p role="status">{t('Loading available choices…', '利用可能な選択肢を取得中…')}</p>}
+          {intake.status !== null && <p role="alert">{intakeError(intake.status, t)}</p>}
+          {intake.choices.length > 0 && <label>{t('Context Bundle and model preset', '資料 Bundle とモデルプリセット')}
+            <select className={input} value={selected?.selectionDigest ?? ''} disabled={busy} onChange={event => intake.select(event.target.value)}>
+              <option value="" disabled>{t('Choose an approved combination', '承認済みの組み合わせを選択')}</option>
+              {intake.choices.map(choice => <option key={choice.selectionDigest} value={choice.selectionDigest}>
+                {choice.bundle.id} · {choice.bundle.version} / {choice.preset.id} · {choice.preset.version}
+              </option>)}
+            </select>
+          </label>}
+          {!intake.loading && !intake.choices.length && <>
+            {intake.status === null && <p role="status">{t('Waiting for approved documents and a model preset.', '資料とモデルプリセットの承認待ちです。')}</p>}
+            <button type="button" className={button} disabled={busy} onClick={intake.refresh}>{t('Reload choices', '選択肢を再取得')}</button>
+          </>}
+        </>}
+      </section>}
+      <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || needsIntake && !selection || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
+          {needsIntake && !confirming ? t('Review selection', '選択内容を確認') : activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
         {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(false)}>{t('Edit', '編集に戻る')}</button>}
       </div>
     </form>}
@@ -510,8 +556,8 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
 }
 
 export default function RemoteProjects({ t, login, legacyProjects, hash, legacyId, refreshVersion, emptyLocal, visibility, hiddenDecisions = 0, onRFCDecisions, renderWorkCards }: Props) {
-  const [index, setIndex] = useState<Remotes | null>(null)
-  const [error, setError] = useState<unknown>(null)
+  const [reading, updateRead] = useReadState<Remotes>()
+  const { value: index, error } = reading
   const [revision, setRevision] = useState(0)
   const reload = () => setRevision(v => v + 1)
   const detail = hash.startsWith('#repositories/')
@@ -522,14 +568,14 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   }, [])
   useEffect(() => {
     const controller = new AbortController()
+    updateRead({ type: 'start' })
     read<Remotes>(base, {signal: controller.signal}).then(result => {
-      if (!controller.signal.aborted) {
-        setIndex({repositories: result.repositories ?? [], projects: result.projects ?? [], planningRefreshAfterMs: result.planningRefreshAfterMs})
-        setError(null)
-      }
-    }).catch(e => { if (!controller.signal.aborted) setError(e) })
+      if (!controller.signal.aborted) updateRead({ type: 'success', value: {
+        ...result, repositories: result.repositories ?? [], projects: result.projects ?? [],
+      } })
+    }).catch(error => { if (!controller.signal.aborted) updateRead({ type: 'failure', error }) })
     return () => controller.abort()
-  }, [revision, refreshVersion])
+  }, [revision, refreshVersion, updateRead])
   useEffect(() => {
     const now = Date.now()
     let delay = index?.planningRefreshAfterMs ?? Infinity
@@ -550,12 +596,12 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     return () => window.clearTimeout(timer)
   }, [index])
   useEffect(() => {
-    onRFCDecisions?.(error ? 0 : index?.projects.filter(p => p.state === 'active' && (p.rfc?.canDecide || planningPending(p.planning))).length ?? 0)
-  }, [index, error, onRFCDecisions])
+    onRFCDecisions?.(index?.projects.filter(p => p.state === 'active' && (p.rfc?.canDecide || planningPending(p.planning))).length ?? 0)
+  }, [index, onRFCDecisions])
   const back = <a className="justify-self-start text-sm text-cyan-os underline" href="#projects">{t('Back to all projects', 'プロジェクト一覧に戻る')}</a>
   const sources = new Map<string, RemoteProject>()
   const readableRepos = new Set(index?.repositories.map(r => r.repositoryId))
-  if (renderWorkCards && index && !error) {
+  if (renderWorkCards && index) {
     const visibleWork = new Set(legacyProjects.map(p => p.id))
     for (const p of index.projects) {
       if (p.state === 'active' && p.legacyProjectId && visibleWork.has(p.legacyProjectId) && readableRepos.has(p.repositoryId)) {
@@ -563,7 +609,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       }
     }
   }
-  const remoteProjects = index && !error ? index.projects : []
+  const remoteProjects = index?.projects ?? []
   const active = remoteProjects.filter(p => p.state === 'active')
   const history = remoteProjects.filter(p => p.state === 'unlinked').sort((a, b) => b.generation - a.generation)
   const activeWork = new Set(active.map(p => p.legacyProjectId))
@@ -582,8 +628,11 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
   const hiddenCards = cards(true)
   const hiddenTotal = hiddenDecisions + standalone.filter(p => (p.rfc?.canDecide || planningPending(p.planning)) && visibility.hidden.has(remoteVisibilityKey(p, legacyProjects))).length
   const projectGrid = 'project-grid grid min-w-0 gap-3 md:grid-cols-2'
-  const overview = (content?: ReactNode, actions?: ReactNode) => activeCards.length || hiddenCards.length || content || actions
-    ? <div className="grid min-w-0 gap-3" data-testid={index && !error ? 'remote-projects' : undefined}>
+  const showFeedback = detail || !(error instanceof ApiError && error.status === 404)
+  const feedback = showFeedback ? <ReadFeedback state={reading} onRetry={reload} t={t} /> : null
+  const overview = (content?: ReactNode, actions?: ReactNode) => activeCards.length || hiddenCards.length || (showFeedback && (reading.loading || error != null)) || content || actions
+    ? <div className="grid min-w-0 gap-3" data-testid={index ? 'remote-projects' : undefined}>
+      {feedback}
       {actions}
       {activeCards.length > 0 && <div className={projectGrid} data-testid="active-projects">{activeCards}</div>}
       {hiddenCards.length > 0 && <details className={panel} data-testid="hidden-projects">
@@ -599,16 +648,10 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
       {content}
     </div>
     : null
-  if (error) {
-    if (!detail && error instanceof ApiError && error.status === 404) return overview()
-    const failure = <div className={panel}>{detail && back}<p role="alert">{t('Could not load repository links.', 'リポジトリの紐付けを取得できません。')} {errorText(error, t)}</p>
-      <button className={button} onClick={reload}>{t('Refresh links', '紐付けを再取得')}</button></div>
-    return renderWorkCards ? overview(failure) : failure
-  }
-  if (!index) return detail ? <p role="status">{t('Loading project…', 'プロジェクトを読み込み中…')}</p> : overview()
+  if (!index) return detail || !renderWorkCards ? <>{detail && back}{feedback}</> : overview()
   if (legacyId) {
     const linked = index.projects.filter(p => p.legacyProjectId === legacyId)
-    return linked.length ? <div className={panel}><h2 className="font-semibold">{t('Linked repositories', '紐付け先')}</h2>
+    return linked.length ? <div className={panel}>{feedback}<h2 className="font-semibold">{t('Linked repositories', '紐付け先')}</h2>
       {linked.map(p => <div className="mt-2 grid gap-1" key={remoteLink(p)}>
         <RepositoryLink project={p} />
         <p className="rdad-meta text-sm text-soft"><span>{t('Generation', '世代')} {p.generation}</span>{statusOf(p,readableRepos.has(p.repositoryId),t) || null}</p>
@@ -648,7 +691,11 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     const showGeneration = p.generation > 1 || p.state === 'unlinked'
     const statusInPanel = p.state === 'active' && (p.pending || repo && (p.planning || p.rfc?.state))
     const status = statusInPanel ? '' : statusOf(p, !!repo, t)
-    return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">{back}
+    return <section className="grid min-w-0 gap-4" data-testid="remote-project-detail">
+      <div className="flex flex-wrap items-center justify-between gap-2">{back}
+        <button type="button" className={button} onClick={reload}>{t('Refresh', '更新')}</button>
+      </div>
+      {feedback}
       <header className={wrap}><h1 className="text-2xl font-semibold">{p.name}</h1>
         {p.name !== p.fullName && <p className="mt-1 text-sm text-soft">{p.fullName}</p>}
         {(showGeneration || status) && <p className="rdad-meta mt-1 text-sm text-soft">
@@ -668,8 +715,8 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
         }} t={t} />}
       {p.rfc?.state && !planningRequest && <RemoteRFC compact={!!p.planning} key={p.rfc.version || p.rfc.executionTarget} rfc={p.rfc} source={p.goals.find(goal => goal.operationId === p.rfc?.sourceOperation)?.issue}
         save={async (action, reason) => {
-          await post(encodeURIComponent(p.id) + '/rfc/decide', {generation: p.generation, version: p.rfc?.version, action, reason})
-          reload()
+          try { await post(encodeURIComponent(p.id) + '/rfc/decide', {generation: p.generation, version: p.rfc?.version, action, reason}) }
+          finally { reload() }
         }} stop={async reason => {
           await post(encodeURIComponent(p.id) + '/rfc/stop', {generation: p.generation, executionId: p.rfc?.executionTarget, reason})
           reload()
@@ -678,7 +725,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
           reload()
         }} t={t} />}
       <GitHubNotification notification={p.notification} t={t} />
-      {p.state === 'active' && !p.planningReviewer && !requested && <IssueActions p={p} repo={repo} login={login} changed={reload} t={t} />}
+      {p.state === 'active' && !p.planningReviewer && !requested && <IssueActions key={p.id + '/' + p.generation} p={p} repo={repo} login={login} changed={reload} t={t} />}
       {!p.planningReviewer && <IssueInputs project={p} canRead={!!repo} t={t} />}
       {p.state === 'active' && <section className={panel} aria-label={t('Project list visibility', '一覧への表示')}>
         <p className="text-sm text-soft">{t('This setting applies to this browser.', 'このブラウザにのみ適用されます。')}</p>

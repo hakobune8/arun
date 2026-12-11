@@ -314,6 +314,10 @@ func (s *Server) handleRDADProjects(w http.ResponseWriter, r *http.Request, user
 		rdadFailure(w, 503, "project catalog unavailable")
 		return
 	}
+	if path == "projects/remotes/intake" {
+		s.handleIntakePreview(w, r, user)
+		return
+	}
 	if path == "projects/remotes" || path == "projects/remotes/link" || path == "projects/remotes/unlink" ||
 		strings.HasPrefix(path, "projects/remotes/") && (strings.Contains(path, "/issues/") || strings.Contains(path, "/rfc/") || strings.Contains(path, "/planning/")) {
 		s.handleRemoteProjects(w, r, user, strings.TrimPrefix(path, "projects/remotes"))

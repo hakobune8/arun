@@ -1,6 +1,7 @@
 import { GitHubNotification } from './GitHubNotification'
 import type { NotificationStatus } from './GitHubNotification'
-import { projectSignInURL } from './authNavigation'
+import ReadFeedback from './ReadFeedback'
+import { useReadState } from './readState'
 import { useEffect, useState } from 'react'
 import { ArrowLeft, RefreshCw } from 'lucide-react'
 import RdadPage from './RdadPage'
@@ -13,7 +14,7 @@ import WorkRecovery from './WorkRecovery'
 import { ExecutionSummary } from './ExecutionPlan'
 import { evidenceRecoveryStep, executionLink, pendingWorker, proposalLink, recoveryReason, revisionLinkLabel, signedEvidenceUnavailable, waitingForAgent } from './recoveryState'
 import type { RecoveryFields, RevisionLink } from './recoveryState'
-import { ApiError, explain, read } from './rdadApi'
+import { explain, read } from './rdadApi'
 import type { Language, T } from './rdadApi'
 
 type WorkStatus = 'not_started' | 'pending' | 'in_progress' | 'awaiting_proposal' | 'decision_required' | 'stopping' | 'stopped' | 'complete'
@@ -269,30 +270,35 @@ function ProjectCard({ project, source, login, onRefresh, restore, t }: {
 function ProjectWorkspace({ language, login, hash, visibility }: { language: Language; login: string; hash: string; visibility: ProjectVisibility }) {
   const t: T = (en, ja) => language === 'ja' ? ja : en
   const route = projectRoute(hash)
-  const [index, setIndex] = useState<Index | null>(null)
+  const [reading, updateRead] = useReadState<Index>()
+  const index = reading.value
   const [rfcDecisions, setRFCDecisions] = useState(0)
   const [notice, setNotice] = useState('')
-  const [failure, setFailure] = useState<unknown>(null)
+  const [unavailableId, setUnavailableId] = useState<string>()
+  const [detailRefresh, setDetailRefresh] = useState(0)
   const [revision, setRevision] = useState(0)
   const [remoteRefresh, setRemoteRefresh] = useState(0)
   function refresh() {
-    setIndex(null)
-    setFailure(null)
     setRevision(value => value + 1)
   }
   function afterAction(message: string) {
     setNotice(message)
+    setDetailRefresh(value => value + 1)
     refresh()
   }
   useEffect(() => {
     const controller = new AbortController()
+    updateRead({ type: 'start' })
     read<Index>('projects', { signal: controller.signal }).then(value => {
-      if (!controller.signal.aborted) setIndex(value)
-    }).catch(err => {
-      if (!controller.signal.aborted) { setIndex(null); setFailure(err) }
+      if (!controller.signal.aborted) updateRead({ type: 'success', value })
+    }).catch(error => {
+      if (!controller.signal.aborted) updateRead({ type: 'failure', error })
     })
     return () => controller.abort()
-  }, [revision])
+  }, [revision, updateRead])
+  useEffect(() => {
+    setUnavailableId(undefined)
+  }, [route.id])
   useEffect(() => {
     if (!index || hash.startsWith('#repositories/')) return
     const now = Date.now()
@@ -315,10 +321,8 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
 
   const back = <a data-testid="projects-back" href="#projects" className="inline-flex items-center gap-1 text-sm text-cyan-os hover:underline">
     <ArrowLeft aria-hidden="true" className="size-4" />{t('All projects', 'プロジェクト一覧に戻る')}</a>
-  if (failure != null) return <>{route.id && back}<div role="alert">{explain(failure, t)}
-    <button type="button" className={button + ' ml-2'} onClick={refresh}>{t('Refresh', '再取得')}</button>
-    {failure instanceof ApiError && failure.status === 401 && <a href={projectSignInURL()} className="ml-2 underline">{t('Sign in', 'サインイン')}</a>}</div></>
-  if (!index) return <>{route.id && back}<p role="status">{t('Loading projects…', 'プロジェクトを読み込み中…')}</p></>
+  const feedback = <ReadFeedback state={reading} onRetry={index ? undefined : refresh} t={t} />
+  if (!index) return <>{route.id && back}{feedback}</>
   const projects = index.projects.map<Project>(project => awaitingUsageReconciliation(project)
     ? { ...project, decisions: [], planApprovals: [], proposalReviews: [], canStart: false }
     : { ...project,
@@ -328,7 +332,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
   if (hash.startsWith('#repositories/')) return <RemoteProjects {...remotes} />
   if (route.id) {
     const project = projects.find(item => encodeURIComponent(item.id) === route.id)
-    if (!project) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'このプロジェクトは閲覧できません。')}</p></>
+    if (!project || unavailableId === route.id) return <>{back}<p role="alert">{t('This project is unavailable to you.', 'このプロジェクトは閲覧できません。')}</p></>
     const next = nextStep(project, login, t)
     const usagePending = awaitingUsageReconciliation(project)
     const focused = !!(route.execution || route.proposal)
@@ -340,6 +344,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
       <nav className="flex flex-wrap items-center gap-x-4 gap-y-1">{back}
         {focused && <a className="text-sm text-cyan-os underline" href={projectLink(project.id)}>{t('Project work', '作業一覧')}</a>}
       </nav>
+      {feedback}
       {(!focused || usagePending) && <div>
         <h1 className="break-words text-2xl font-semibold">{project.name}</h1>
         {!reviewingDecision && <div className="mt-1 grid gap-1 text-sm">
@@ -358,7 +363,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
         {!project.remoteHistoryOnly && <ProjectVisibilityAction project={workVisibilityKey(project.id)} visibility={visibility} returnToList t={t} />}
       </>}
       {!usagePending && <RdadPage key={JSON.stringify([project.id, route.request])} language={language} projectId={project.id} initialRequestId={route.request} initialProposalWP={route.proposal} initialProposalTarget={route.target} draftOnly={route.draftOnly} executionWP={route.execution} selectedRevision={route.revision} revisionLinks={project.revisionLinks} proposalReviews={project.proposalReviews} canStart={project.canStart}
-        remoteHistoryOnly={project.remoteHistoryOnly}
+        remoteHistoryOnly={project.remoteHistoryOnly} refreshVersion={detailRefresh} onAccessLost={() => setUnavailableId(route.id)}
         projectName={project.name} owner={project.owner || project.nextActor} myDecisions={project.decisions} onProjectRefresh={afterAction} />}
     </section>
   }
@@ -382,6 +387,7 @@ function ProjectWorkspace({ language, login, hash, visibility }: { language: Lan
       </div>
       <button type="button" className={button} onClick={() => { refresh(); setRemoteRefresh(v => v + 1) }}><RefreshCw aria-hidden="true" className="size-4" />{t('Refresh', '更新')}</button>
     </div>
+    {feedback}
     {notice && <p role="status" className="text-sm">{notice}</p>}
     <RemoteProjects {...remotes} hiddenDecisions={hiddenDecisions} onRFCDecisions={setRFCDecisions}
       renderWorkCards={(sources, showHidden, archived) => projects

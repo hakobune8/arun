@@ -154,10 +154,30 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 		approve := true
 		call("POST", base+"bundles/resolve", "operator", rfcBundleInput{SchemaVersion: 1, Generation: 1, Bundle: bundle, Approve: &approve}, http.StatusNoContent)
 	}
+	selections := make(map[int64]*intakeSelection)
 	for _, p := range projects {
+		preview := fmt.Sprintf("/intake?repositoryId=%d&generation=1", p.repo)
+		call("GET", preview, p.owner, nil, http.StatusNotFound)
 		call("POST", "/link", p.owner, map[string]any{"repositoryId": p.repo, "generation": 0,
 			"operationId": "link-" + p.op, "initialIssueOperation": p.op}, http.StatusOK)
+		var unapproved struct{ Choices []intakeChoiceView }
+		if err := json.Unmarshal(call("GET", preview, p.owner, nil, http.StatusOK), &unapproved); err != nil || len(unapproved.Choices) != 0 {
+			t.Fatalf("unapproved intake exposes choices: %+v %v", unapproved, err)
+		}
 		publish(p, "1", wp02OriginalBody)
+		call("GET", preview, "operator", nil, http.StatusForbidden)
+		var approved struct{ Choices []intakeChoiceView }
+		raw := call("GET", preview, p.owner, nil, http.StatusOK)
+		if err := json.Unmarshal(raw, &approved); err != nil || len(approved.Choices) != 1 ||
+			bytes.Contains(raw, []byte(wp02OriginalBody)) || bytes.Contains(raw, []byte(config.ResponsesEndpoint)) {
+			t.Fatalf("unexpected approved preview: %s %v", raw, err)
+		}
+		choice := &approved.Choices[0]
+		if choice.Approval != "approved" || choice.Destination != config.GatewayID || !choice.intakeSelection.valid() ||
+			choice.Bundle.Version != "1" || choice.Preset.Version != "1" || len(choice.Originals) != 1 {
+			t.Fatalf("incomplete approved preview: %+v", choice)
+		}
+		selections[p.repo] = &choice.intakeSelection
 		selection, err := server.rfcContext.catalog.Candidate(p.owner, admission.Identity{Project: remoteID(p.repo), Generation: 1})
 		if err != nil {
 			t.Fatal(err)
@@ -176,10 +196,16 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 		}
 	}
 	fixture.mu.Unlock()
-	call("POST", "/github-10/issues/create", projects[0].owner,
-		issueInput{Generation: 1, OperationID: "create", Title: "fixture Issue", Body: "created source"}, http.StatusAccepted)
+	stale := *selections[10]
+	stale.Digest = fixtureHash([]byte("stale preview"))
+	staleRequest := issueInput{Generation: 1, OperationID: "create", Title: "fixture Issue", Body: "created source", Intake: &stale}
+	if body := call("POST", "/github-10/issues/create", projects[0].owner, staleRequest, http.StatusConflict); !bytes.Contains(body, []byte("intake_selection_rejected")) {
+		t.Fatalf("stale selection was not identified: %s", body)
+	}
+	staleRequest.Intake = selections[10]
+	call("POST", "/github-10/issues/create", projects[0].owner, staleRequest, http.StatusAccepted)
 	call("POST", "/github-10/issues/reconcile", projects[0].owner, issueInput{Generation: 1, OperationID: "create"}, http.StatusOK)
-	call("POST", "/github-20/issues/read", projects[1].owner, issueInput{Generation: 1, OperationID: "read", Issue: "1"}, http.StatusOK)
+	call("POST", "/github-20/issues/read", projects[1].owner, issueInput{Generation: 1, OperationID: "read", Issue: "1", Intake: selections[20]}, http.StatusOK)
 	read := func(p project, actor string) *remoteRFCView {
 		t.Helper()
 		var listing struct{ Projects []remoteProjectView }

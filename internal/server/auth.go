@@ -351,6 +351,14 @@ func (s *Server) handleAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
 	slog.Info("authentication", "actor", user.Login, "action", "auth.device.poll", "outcome", auditOutcomeSuccess)
 }
 
+// The status and return fragment are produced locally. Provider error details
+// are excluded from the URL and from the unauthenticated screen.
+func redirectSignInStatus(w http.ResponseWriter, r *http.Request, status, returnTo string) {
+	http.SetCookie(w, expiredCookie(stateCookieName))
+	w.Header().Set("Cache-Control", "no-store")
+	http.Redirect(w, r, "/?signIn="+status+returnTo, http.StatusFound)
+}
+
 func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	if !s.auth.oauthConfigured() {
 		http.Error(w, "GitHub OAuth is not configured", http.StatusServiceUnavailable)
@@ -366,19 +374,27 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid OAuth state", http.StatusBadRequest)
 		return
 	}
+	returnTo := ""
+	if now.Before(login.ReturnUntil) {
+		returnTo = projectReturnFragment(login.ReturnTo)
+	}
 	if code == "" {
-		http.Error(w, "missing OAuth code", http.StatusBadRequest)
+		status := "failed"
+		if r.URL.Query().Get("error") == "access_denied" {
+			status = "canceled"
+		}
+		redirectSignInStatus(w, r, status, returnTo)
 		return
 	}
 
 	token, err := s.exchangeGitHubCode(r.Context(), code)
 	if err != nil {
-		http.Error(w, "exchange OAuth code: "+err.Error(), http.StatusBadGateway)
+		redirectSignInStatus(w, r, "failed", returnTo)
 		return
 	}
 	user, err := s.fetchGitHubUser(r.Context(), token)
 	if err != nil {
-		http.Error(w, "fetch GitHub user: "+err.Error(), http.StatusBadGateway)
+		redirectSignInStatus(w, r, "failed", returnTo)
 		return
 	}
 	user.ExpiresAt = time.Now().UTC().Add(24 * time.Hour)
@@ -389,11 +405,7 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	http.SetCookie(w, signedCookie(sessionCookieName, string(session), 24*time.Hour, s.auth.SessionSecret))
 	http.SetCookie(w, expiredCookie(stateCookieName))
-	destination := "/"
-	if now.Before(login.ReturnUntil) {
-		destination += projectReturnFragment(login.ReturnTo)
-	}
-	http.Redirect(w, r, destination, http.StatusFound)
+	http.Redirect(w, r, "/"+returnTo, http.StatusFound)
 }
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
