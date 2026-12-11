@@ -173,7 +173,7 @@ func testWP02OrdinaryControllerThroughTLS(t *testing.T, distance string) {
 			t.Fatalf("unexpected approved preview: %s %v", raw, err)
 		}
 		choice := &approved.Choices[0]
-		if choice.Approval != "approved" || choice.Destination != config.GatewayID || !choice.intakeSelection.valid() ||
+		if choice.Approval != "approved" || choice.Destination != config.GatewayID || !choice.valid() ||
 			choice.Bundle.Version != "1" || choice.Preset.Version != "1" || len(choice.Originals) != 1 {
 			t.Fatalf("incomplete approved preview: %+v", choice)
 		}
