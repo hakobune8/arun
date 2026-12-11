@@ -184,8 +184,9 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 			}
 		}
 	}
-	if op.input.Intake != nil {
-		if op.admission == nil {
+	// A fresh scoped intake must match the caller's selection before changing the source or saving an intent.
+	if op.admission != nil || op.input.Intake != nil {
+		if op.admission == nil || op.input.Intake == nil {
 			return nil, nil, false, errIntakeChanged
 		}
 		view, err := intakeView(&op.admission.Selection)
@@ -336,7 +337,7 @@ func issueFailure(w http.ResponseWriter, err error) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"code": "intake_selection_rejected", "error": "資料またはモデルの選択が変更されました。版を確認し直してください。",
+			"code": "intake_selection_rejected", "error": "資料とモデルの選択肢を再取得し、版を確認し直してください。",
 		})
 		return
 	case errors.Is(err, errRemoteRecordFull):
