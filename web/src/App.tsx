@@ -1,3 +1,4 @@
+import { GitHost } from './gitHost'
 import { projectSignInURL } from './authNavigation'
 import { useEffect, useState } from 'react'
 import ProjectsPage from './ProjectsPage'
@@ -7,6 +8,7 @@ import { sessionRequiredEvent } from './rdadApi'
 import type { Language } from './rdadApi'
 
 type Session = {
+  provider?: 'github' | 'gitea'
   rdadEnabled?: boolean
   rdadProjectsEnabled?: boolean
   authRequired?: boolean
@@ -40,6 +42,7 @@ function Workspace({ session, error, retry, reauthRequired }: { session: Session
     setLanguage(next)
   }
 
+  const host = session?.provider === 'gitea' ? 'Gitea' : 'GitHub'
   const needsLogin = session && (session.authRequired || session.rdadEnabled || session.rdadProjectsEnabled) && !session.authenticated
   const pilot = !!session?.rdadEnabled && !session.rdadProjectsEnabled
   return <div className="min-h-dvh">
@@ -50,14 +53,14 @@ function Workspace({ session, error, retry, reauthRequired }: { session: Session
         : !session ? <p role="status">{t('Checking your session…', 'ログイン状態を確認中…')}</p>
         : needsLogin ? <section className="max-w-md rounded-os border border-line bg-panel p-5 sm:p-7">
           <h1 className="text-2xl font-semibold">{t('Sign in to ARUN', 'ARUN にサインイン')}</h1>
-          {signInStatus === 'canceled' && <p role="status" className="mt-2 text-sm">{t('GitHub sign-in was canceled.', 'GitHub でのサインインをキャンセルしました。')}</p>}
-          {signInStatus === 'failed' && <p role="alert" className="mt-2 text-sm">{t('Could not sign in with GitHub. Try again.', 'GitHub でサインインできませんでした。再試行してください。')}</p>}
+          {signInStatus === 'canceled' && <p role="status" className="mt-2 text-sm">{t(`${host} sign-in was canceled.`, `${host} でのサインインをキャンセルしました。`)}</p>}
+          {signInStatus === 'failed' && <p role="alert" className="mt-2 text-sm">{t(`Could not sign in with ${host}. Try again.`, `${host} でサインインできませんでした。再試行してください。`)}</p>}
           {reauthRequired && <p role="alert" className="mt-2 text-sm">{t('Sign in again to return to your work.', '作業を続けるには再度サインインしてください。')}</p>}
           <a className="mt-4 inline-flex min-h-11 items-center rounded-os border border-cyan-os/65 px-4 font-medium text-cyan-os focus-visible:outline-cyan-os"
-            href={projectSignInURL()} onClick={() => setSigningIn(true)}>{t('Sign in with GitHub', 'GitHub でサインイン')}</a>
-          {signingIn && <p role="status" className="mt-2 text-sm">{t('Connecting to GitHub…', 'GitHub に接続しています…')}</p>}
+            href={projectSignInURL()} onClick={() => setSigningIn(true)}>{t(`Sign in with ${host}`, `${host} でサインイン`)}</a>
+          {signingIn && <p role="status" className="mt-2 text-sm">{t(`Connecting to ${host}…`, `${host} に接続しています…`)}</p>}
         </section>
-        : session.rdadProjectsEnabled ? <ProjectsPage language={language} login={session.user?.login ?? ''} />
+        : session.rdadProjectsEnabled ? <GitHost.Provider value={host}><ProjectsPage language={language} login={session.user?.login ?? ''} /></GitHost.Provider>
         : pilot ? <><div><button className="text-sm text-cyan-os" type="button" onClick={() => setPilotRevision(value => value + 1)}>RDAD</button></div>
           <RdadPage key={pilotRevision} language={language} /></>
         : <section><h1 className="text-xl font-semibold">{t('Project setup required', 'プロジェクト未設定')}</h1>

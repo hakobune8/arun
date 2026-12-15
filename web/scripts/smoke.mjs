@@ -136,6 +136,9 @@ try {
   await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 1440, 'create')
   await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 320, 'read')
   await checkProjectReadStates(browser, `http://127.0.0.1:${port}`, 390)
+  await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 320, 'create', 'gitea')
+  await checkProjectIntake(browser, `http://127.0.0.1:${port}`, 1440, 'read', 'gitea')
+  await checkProjectReadStates(browser, `http://127.0.0.1:${port}`, 390, 'gitea')
   for (const width of [320, 390, 1440]) await checkWorkspaceHeader(browser, `http://127.0.0.1:${port}`, width)
   await checkPlanningRefresh(browser, `http://127.0.0.1:${port}`)
 } finally {
