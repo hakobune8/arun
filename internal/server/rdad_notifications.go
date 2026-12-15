@@ -520,13 +520,22 @@ func (s *Server) legacyProjectNotification(id string, user *authUser) (*notifica
 		return nil, false
 	}
 	if project == nil {
-		return nil, true
+		return nil, !s.isGitea()
 	}
 	catalog, err := s.currentRemoteCatalog()
 	if err != nil {
 		return nil, false
 	}
 	grant, _ := catalog.remoteGrant(project.LinkedBy, project.RepositoryID)
+	if s.isGitea() {
+		if grant == nil || project.State != "active" || user.GitHubID <= 0 || !grant.hasActor(user.Login) {
+			return nil, false
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rfcHostCheckTimeout)
+		defer cancel()
+		_, _, err := s.giteaRepo(ctx, grant, user.Login, user.GitHubID)
+		return nil, err == nil
+	}
 	if project.Planning != nil && project.Planning.Start != nil &&
 		strings.EqualFold(project.LinkedBy, user.Login) && project.Planning.Start.GitHubID != user.GitHubID {
 		return nil, false

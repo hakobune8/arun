@@ -93,7 +93,7 @@ func (s *Server) rfcContextProjectState(ctx context.Context, actor, project stri
 	if s.rfcContext == nil || ctx.Err() != nil {
 		return nil, nil, rdad.ErrForbidden
 	}
-	repoID, err := remoteRepoID(project)
+	repoID, err := s.remoteRepoID(project)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -239,6 +239,19 @@ func (s *Server) driveInitialPlanning(ctx context.Context, repoID int64) error {
 // unlink. The remote record commits authorization before the controller can
 // persist its idempotent start operation.
 func (s *Server) driveInitialStart(ctx context.Context, repoID int64, start *initialStartRecord) error {
+	if s.isGitea() {
+		cat, err := s.currentRemoteCatalog()
+		if err != nil {
+			return err
+		}
+		grant, err := cat.remoteGrant(start.Actor, repoID)
+		if err != nil {
+			return err
+		}
+		if _, _, err = s.giteaRepo(ctx, grant, start.Actor, start.GitHubID); err != nil {
+			return err
+		}
+	}
 	fence := s.legacyFence(start.Phase)
 	fence.Lock()
 	defer fence.Unlock()

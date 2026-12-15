@@ -20,6 +20,9 @@ type oauthLoginState struct {
 // Only known project request routes may leave the login flow. The
 // fragment is deliberately separate from OAuth's registered redirect URI.
 func projectReturnFragment(raw string) string {
+	return (&Server{}).projectReturnFragment(raw)
+}
+func (s *Server) projectReturnFragment(raw string) string {
 	if len(raw) > 400 || !strings.HasPrefix(raw, "#") {
 		return ""
 	}
@@ -51,7 +54,7 @@ func projectReturnFragment(raw string) string {
 		}
 	}
 	if len(parts) == 3 && parts[0] == "repositories" {
-		_, repoErr := remoteRepoID(parts[1])
+		_, repoErr := s.remoteRepoID(parts[1])
 		generation, genErr := strconv.ParseInt(parts[2], 10, 64)
 		request := query["request"]
 		if repoErr == nil && genErr == nil && generation > 0 && parts[2] == strconv.FormatInt(generation, 10) &&

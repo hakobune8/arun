@@ -83,6 +83,7 @@ type Server struct {
 	legacyFences          sync.Map // project ID -> *sync.Mutex
 	projectRegistry       *Server  // on phase servers only
 	projectGitHub         projectGitHubClient
+	gitea                 *giteaClient
 	decisionGitHub        projectNotificationClient
 	rfcContext            *rfcContextRuntime
 	rfcAdmission          *localRFCAdmission
@@ -121,6 +122,9 @@ func NewServer(port int) *Server {
 
 	if s.rdadProjectsPath != "" {
 		s.projects, s.projectSetupErr = readProjectCatalog(s.rdadProjectsPath)
+		if s.projectSetupErr == nil && s.isGitea() {
+			s.projectSetupErr = s.configureGitea()
+		}
 		if s.rdadPath != "" {
 			s.projectSetupErr = errors.New("configure one RDAD grant or a project catalog")
 		}
@@ -170,6 +174,9 @@ func (s *Server) Start() error {
 			return fmt.Errorf("acquire project catalog writer lease: %w", err)
 		}
 		defer lease.Close()
+		if err := s.projects.pinHost(); err != nil {
+			return err
+		}
 		if s.projects.RFCContext != nil {
 			contextRuntime, err := s.openRFCContext()
 			if err != nil {
@@ -199,7 +206,9 @@ func (s *Server) Start() error {
 		s.recoveryWorkers.Add(1)
 		go func() {
 			defer s.recoveryWorkers.Done()
-			s.runProjectNotifications(s.rdadContext)
+			if !s.isGitea() {
+				s.runProjectNotifications(s.rdadContext)
+			}
 		}()
 		s.recoveryWorkers.Add(1)
 		go func() {

@@ -205,7 +205,7 @@ func remoteFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, errRemoteRecordFull):
 		rdadFailure(w, http.StatusInsufficientStorage, remoteCapacityMessage)
 	case errors.Is(err, rdad.ErrForbidden), errors.Is(err, arungh.ErrProjectGitHubDenied):
-		rdadFailure(w, 403, "このリポジトリを操作する権限を確認できません。所管者が登録権限と GitHub App の設定を確認してください。")
+		rdadFailure(w, 403, "このリポジトリを操作する権限を確認できません。所管者が登録権限と Git ホストの設定を確認してください。")
 	case errors.Is(err, os.ErrNotExist), errors.Is(err, arungh.ErrProjectGitHubTarget):
 		rdadFailure(w, 404, "対象のプロジェクトまたはリポジトリを確認できません。プロジェクト一覧を更新してください。")
 	case errors.Is(err, rdad.ErrConflict):
@@ -213,7 +213,7 @@ func remoteFailure(w http.ResponseWriter, err error) {
 	case errors.Is(err, rdad.ErrInvalid):
 		rdadFailure(w, 400, "プロジェクト、世代、操作 ID を確認してください。")
 	default:
-		rdadFailure(w, 503, "プロジェクト台帳または GitHub との接続を確認できません。所管者が接続状態を確認してください。")
+		rdadFailure(w, 503, "プロジェクト台帳または Git ホストとの接続を確認できません。所管者が接続状態を確認してください。")
 	}
 }
 
@@ -346,6 +346,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 		}
 		repo, getErr := s.repositoryForActor(r.Context(), g, canOperate && g.AllowCreate, user.Login, user.GitHubID)
 		live := getErr == nil && repo.ID == g.RepositoryID && githubRepoPathPattern.MatchString(repo.FullName)
+		if s.isGitea() && !live {
+			continue
+		}
 		rec, err := s.readRemoteRecord(g.RepositoryID)
 		registered := err == nil
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -519,7 +522,7 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 		return nil, err
 	}
 	current, err := cat.remoteGrant(user.Login, in.RepositoryID)
-	if err != nil || current.InstallationID != g.InstallationID {
+	if err != nil || !sameRemoteTarget(current, g) {
 		return nil, rdad.ErrForbidden
 	}
 	rec, err := s.readRemoteRecord(repo.ID)
@@ -556,7 +559,10 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 	if name == "" {
 		name = repo.FullName
 	}
-	p := remoteProject{ID: remoteID(repo.ID), Host: "github.com", RepositoryID: repo.ID, Name: name, CustomName: in.Name != "", FullName: repo.FullName, State: "active", Generation: *in.Generation + 1, LinkedBy: user.Login, LinkOperation: in.OperationID, LegacyProjectID: in.LegacyProjectID, Goals: []remoteGoal{}}
+	p := remoteProject{ID: s.remoteID(repo.ID), Host: s.remoteHost(), RepositoryID: repo.ID, Name: name, CustomName: in.Name != "", FullName: repo.FullName, State: "active", Generation: *in.Generation + 1, LinkedBy: user.Login, LinkOperation: in.OperationID, LegacyProjectID: in.LegacyProjectID, Goals: []remoteGoal{}}
+	if s.isGitea() {
+		p.LinkedByID = user.GitHubID
+	}
 	if in.InitialIssueOperation != "" {
 		p.RFC = &remoteRFC{OriginalOperation: in.InitialIssueOperation, SourceOperation: in.InitialIssueOperation,
 			Expires: user.ExpiresAt, InstallationID: current.InstallationID}
@@ -573,13 +579,22 @@ type unlinkHold struct{ reason string }
 func (e *unlinkHold) Error() string { return e.reason }
 
 func (s *Server) unlinkRemote(r *http.Request, user *authUser, in *remoteRequest) (*remoteResult, error) {
-	repoID, err := remoteRepoID(in.ProjectID)
+	repoID, err := s.remoteRepoID(in.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	cat, err := s.currentRemoteCatalog()
 	if err != nil {
 		return nil, err
+	}
+	if s.isGitea() {
+		grant, err := cat.remoteGrant(user.Login, repoID)
+		if err != nil {
+			return nil, err
+		}
+		if _, _, err = s.giteaRepo(r.Context(), grant, user.Login, user.GitHubID); err != nil {
+			return nil, err
+		}
 	}
 	if _, err := cat.remoteGrant(user.Login, repoID); err != nil {
 		return nil, err

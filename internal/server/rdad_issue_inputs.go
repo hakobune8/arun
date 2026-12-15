@@ -32,6 +32,7 @@ type remoteGoal struct {
 // Persist the intent before the one outbound POST. The marker is server-generated
 // and scoped by repository and App identity when looking for a lost response.
 type remotePending struct {
+	Gitea          *giteaIntent      `json:"gitea,omitempty"`
 	Admission      *rfcIntakeBinding `json:"admission,omitempty"`
 	InstallationID int64             `json:"installationId"`
 	OperationID    string            `json:"operationId"`
@@ -127,14 +128,14 @@ func (op *issueOperation) completed(p *remoteProject) (*github.ProjectIssue, err
 
 // prepare runs under the registry lock. A returned fresh intent belongs to the
 // only caller allowed to send it. A replay can only search for an existing Issue.
-func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCreate bool) (done *github.ProjectIssue, pending *remotePending, send bool, err error) {
+func (op *issueOperation) prepare(s *Server, grant *remoteRepositoryGrant, canCreate bool) (done *github.ProjectIssue, pending *remotePending, send bool, err error) {
 	s.remoteMu.Lock()
 	defer s.remoteMu.Unlock()
 	p, liveGrant, err := op.current(s)
 	if err != nil {
 		return nil, nil, false, err
 	}
-	if liveGrant.InstallationID != grant.InstallationID {
+	if !sameRemoteTarget(liveGrant, grant) {
 		return nil, nil, false, rdad.ErrConflict
 	}
 	if p.RFC != nil && p.RFC.SourceOperation == op.input.OperationID && !strings.EqualFold(p.LinkedBy, op.actor) {
@@ -205,6 +206,9 @@ func (op *issueOperation) prepare(s *Server, grant remoteRepositoryGrant, canCre
 		return nil, nil, false, err
 	}
 	p.Pending = &remotePending{Admission: op.admission, InstallationID: grant.InstallationID, OperationID: op.input.OperationID, Title: op.input.Title, Marker: hex.EncodeToString(nonce[:]), RequestSHA256: op.digest}
+	if s.isGitea() {
+		bindGiteaIntent(p.Pending, grant, op)
+	}
 	if err := s.saveRemoteProject(p); err != nil {
 		return nil, nil, false, err
 	}
@@ -234,14 +238,14 @@ func (op *issueOperation) reject(s *Server, repoID int64, pending *remotePending
 	return reason
 }
 
-func (op *issueOperation) finish(s *Server, grant remoteRepositoryGrant, issue *github.ProjectIssue, pending *remotePending) (*github.ProjectIssue, error) {
+func (op *issueOperation) finish(s *Server, grant *remoteRepositoryGrant, issue *github.ProjectIssue, pending *remotePending) (*github.ProjectIssue, error) {
 	s.remoteMu.Lock()
 	defer s.remoteMu.Unlock()
 	p, liveGrant, err := op.current(s)
 	if err != nil {
 		return nil, err
 	}
-	if liveGrant.InstallationID != grant.InstallationID || issue.RepositoryID != p.RepositoryID || issue.ID < 1 || issue.Number < 1 || issue.URL == "" || issue.SnapshotSHA256 == "" {
+	if !sameRemoteTarget(liveGrant, grant) || issue.RepositoryID != p.RepositoryID || issue.ID < 1 || issue.Number < 1 || issue.URL == "" || issue.SnapshotSHA256 == "" {
 		return nil, rdad.ErrConflict
 	}
 	if done, err := op.completed(p); done != nil || err != nil {
@@ -290,9 +294,12 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 	if repo.ID != grant.RepositoryID {
 		return nil, github.ErrProjectGitHubTarget
 	}
-	done, pending, send, err := op.prepare(s, grant, wantWrite && repo.CanCreate)
+	done, pending, send, err := op.prepare(s, &grant, wantWrite && repo.CanCreate)
 	if done != nil || err != nil {
 		return done, err
+	}
+	if s.isGitea() {
+		return op.runGitea(ctx, s, &grant, pending, send)
 	}
 	if op.action == "read" {
 		n, err := projectIssueNumber(op.input.Issue, repo.FullName)
@@ -306,7 +313,7 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 		if issue.Number != n {
 			return nil, github.ErrProjectGitHubTarget
 		}
-		return op.finish(s, grant, &issue, nil)
+		return op.finish(s, &grant, &issue, nil)
 	}
 	var issue github.ProjectIssue
 	if send {
@@ -327,11 +334,11 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 		}
 		return nil, err
 	}
-	return op.finish(s, grant, &issue, pending)
+	return op.finish(s, &grant, &issue, pending)
 }
 
 func issueFailure(w http.ResponseWriter, err error) {
-	status, msg := http.StatusServiceUnavailable, "GitHub またはプロジェクト台帳に接続できません。プロジェクトを開き直して状態を確認してください。"
+	status, msg := http.StatusServiceUnavailable, "Git ホストまたはプロジェクト台帳に接続できません。プロジェクトを開き直して状態を確認してください。"
 	switch {
 	case errors.Is(err, errIntakeChanged):
 		w.Header().Set("Content-Type", "application/json")
