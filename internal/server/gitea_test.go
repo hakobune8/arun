@@ -58,7 +58,7 @@ func (f *giteaFixture) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(403)
 			return
 		}
-		if path == "/login/oauth/token" {
+		if path == "/login/oauth/access_token" {
 			sum := sha256.Sum256([]byte(r.FormValue("code_verifier")))
 			if r.FormValue("code") != "fixture-code" || base64.RawURLEncoding.EncodeToString(sum[:]) != f.challenge || r.FormValue("redirect_uri") != "https://arun.example.test/auth/callback" {
 				w.WriteHeader(400)

@@ -127,7 +127,7 @@ type giteaRequest struct {
 func (g *giteaClient) request(ctx context.Context, call giteaRequest, out any) error {
 	route, query, _ := strings.Cut(call.route, "?")
 	if path.Clean(route) != route || strings.ContainsAny(route, "%#\\") ||
-		(!strings.HasPrefix(route, "/api/v1/") && route != "/login/oauth/token" && route != "/login/oauth/introspect") {
+		(!strings.HasPrefix(route, "/api/v1/") && route != "/login/oauth/access_token" && route != "/login/oauth/introspect") {
 		return rdad.ErrForbidden
 	}
 	method := http.MethodGet
@@ -208,7 +208,7 @@ func (s *Server) finishGiteaLogin(w http.ResponseWriter, r *http.Request, code, 
 		Lifetime int64  `json:"expires_in"`
 	}
 	form := url.Values{"grant_type": {"authorization_code"}, "code": {code}, "redirect_uri": {s.auth.RedirectURL}, "code_verifier": {verifier}, "client_id": {s.auth.ClientID}}
-	if s.giteaForm(r.Context(), "token", form, &reply) != nil || reply.Lifetime <= 0 {
+	if s.giteaForm(r.Context(), "access_token", form, &reply) != nil || reply.Lifetime <= 0 {
 		redirectSignInStatus(w, r, "failed", returnTo)
 		return
 	}
