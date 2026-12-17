@@ -2,7 +2,7 @@
 
 [Phase Tracking #474](https://github.com/hakobune8/arun/issues/474) ｜ [RFC v0.4](arun-2.1-rfc.md) R4・R8 ｜ [PD v0.2](arun-2.1-pd.md) C6・C8 ｜ [IP v0.2](arun-2.1-ip-v0.2.md) V-04
 
-2026-12-15 JST、[WP-03 統合](https://github.com/hakobune8/arun/issues/474#issuecomment-7613312657) の `2bb027d98527207eb479842854e257858af96396` を基点に、合成入力と模擬接続による実装・検証と Draft PR までを承認。上位の契約・受入条件は維持する。実 Gitea での V-04、独立検証と正式受入は未実施。
+2026-12-15 JST、[WP-03 統合](https://github.com/hakobune8/arun/issues/474#issuecomment-7613312657) の `2bb027d98527207eb479842854e257858af96396` を基点に、合成入力と模擬接続による実装・検証と Draft PR までを承認。上位の契約・受入条件は維持する。12月17日に [実 Gitea の V-04 開発窓](arun-2.1-v04-results.md) を実施。独立検証と正式受入は未実施。
 
 ## 接続設定
 
@@ -49,4 +49,4 @@ go build ./... && go vet ./... && go test -count=1 ./...
 (cd web && npm ci && npm run lint && npm run build && npm run smoke && node scripts/rdad-pilot-e2e.mjs)
 ```
 
-**V-04 への引継ぎ**　IP §5 に沿って保守対象の Gitea 28 系パッチ・digest、隔離環境、対象2 repo・同番号 Issue、主体、callback、回数・期限、限定資格、保管・失効・撤去を確定する。実効 scope、指定外の公開 repo での資格拒否、両受付と本人判断、応答喪失・再送・再起動、失効を別ケースで検証する。候補 SHA、初回・失敗・再実行、実画面と操作記録、独立検証の根拠を #474 に結ぶ。最小権限が成立しない場合は C6 を保留し Contract Gate に戻す。
+**独立検証への引継ぎ**　[着手時の計画](arun-2.1-v04-readiness.md) と [開発窓の結果・独立検証の手順](arun-2.1-v04-results.md) を参照。実 Gitea の認可コード交換先は `/login/oauth/access_token`。旧候補の模擬 API と実装が共に誤った経路を使用し、実接続時に 404 となったため両方を修正した。
