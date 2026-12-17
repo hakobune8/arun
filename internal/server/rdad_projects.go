@@ -34,6 +34,8 @@ type projectSpec struct {
 	PlanningOnly bool   `json:"planningOnly,omitempty"`
 }
 type projectCatalog struct {
+	Host               gitHost                 `json:"gitHost"`
+	GiteaUsers         map[string]int64        `json:"giteaUsers,omitempty"`
 	Directory          string                  `json:"directory"`
 	Registrars         []string                `json:"registrars"`
 	Projects           []projectSpec           `json:"projects"`
@@ -145,6 +147,9 @@ func readProjectCatalog(path string) (*projectCatalog, error) {
 			return nil, errors.New("project grants must be distinct from each other and the registry")
 		}
 		ids[p.ID], grants[p.Config] = true, true
+	}
+	if err := cat.validateHost(); err != nil {
+		return nil, err
 	}
 	if err := validateRemoteGrants(cat.RemoteRepositories); err != nil {
 		return nil, err

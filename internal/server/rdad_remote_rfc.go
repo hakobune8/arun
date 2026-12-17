@@ -212,7 +212,7 @@ func (s *Server) acceptRFCSource(p *remoteProject, op *issueOperation, issue *gi
 		}
 	}
 	k.SourceSHA = issue.SnapshotSHA256
-	if k.Admission != nil && k.Admission.Preset.Profile != nil {
+	if s.isGitea() || (k.Admission != nil && k.Admission.Preset.Profile != nil) {
 		k.SourceActorID = op.githubID
 	}
 	receipt := fmt.Sprintf("%s/%d/%s/%s", p.ID, p.Generation, k.SourceOperation, k.SourceSHA)
@@ -279,7 +279,7 @@ func (s *Server) remoteRFCWork(ctx context.Context) []int64 {
 		if !ok {
 			continue
 		}
-		id, err := remoteRepoID(name)
+		id, err := s.remoteRepoID(name)
 		if err != nil {
 			continue
 		}
@@ -652,6 +652,13 @@ func (s *Server) verifyRFCHostAccess(ctx context.Context, p *remoteProject, init
 	grant, reason := s.rfcRepositoryGrant(p)
 	if reason != "" || ctx.Err() != nil {
 		return rdad.ErrForbidden
+	}
+	if s.isGitea() {
+		_, _, err := s.giteaRepo(ctx, grant, p.LinkedBy, p.RFC.SourceActorID)
+		if scope := grant.RFCPreparation.Context; err == nil && scope != nil {
+			_, _, err = s.giteaRepo(ctx, grant, scope.Operator, 0)
+		}
+		return err
 	}
 	if grant.RFCPreparation.Context == nil && !initial {
 		return nil

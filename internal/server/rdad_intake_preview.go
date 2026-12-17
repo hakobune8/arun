@@ -83,7 +83,7 @@ func (s *Server) handleIntakePreview(w http.ResponseWriter, r *http.Request, use
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), user.ExpiresAt)
 	defer cancel()
-	id, err := s.rfcContextProject(ctx, user, remoteID(repo), generation, admission.CatalogOwner)
+	id, err := s.rfcContextProject(ctx, user, s.remoteID(repo), generation, admission.CatalogOwner)
 	if err != nil {
 		remoteFailure(w, err)
 		return

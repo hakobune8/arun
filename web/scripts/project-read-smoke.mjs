@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 
-export async function checkProjectReadStates(browser, origin, width) {
+export async function checkProjectReadStates(browser, origin, width, provider = 'github') {
+  const host = provider === 'gitea' ? 'Gitea' : 'GitHub'
+  const id = provider === 'gitea' ? 'gitea-' + 'a'.repeat(32) + '-42' : 'github-42'
   const page = await browser.newPage({ locale: 'ja-JP', viewport: { width, height: 844 } })
   const direct = '#projects/alpha?request=gate-fixture'
-  const remoteDirect = '#repositories/github-42/1?request=rfc-fixture'
+  const remoteDirect = '#repositories/' + id + '/1?request=rfc-fixture'
   const prefix = '/api/rdad/projects'
   const until = '2099-01-01T00:00:00Z'
   const proof = { path: 'proof.txt', sha256: 'a'.repeat(64) }
@@ -20,7 +22,7 @@ export async function checkProjectReadStates(browser, origin, width) {
     budget: {}, gates: [{ wp: gate.wp, judge: gate.owner, trigger: 'awaiting_decision', requestId: gate.id, expires: until }] }
   const phase = { phase: 'Fixture Phase', goal: 'Sensitive phase content', planVersion: 'v1', requests: { [gate.id]: gate },
     work: { [gate.wp]: { id: gate.wp, state: 'awaiting_acceptance', requestId: gate.id, attempts: [{ id: 'run', number: 1, state: 'verified', candidateSHA: target.candidateSHA, verification }] } } }
-  const remote = { id: 'github-42', repositoryId: 42, generation: 1, name: 'Fixture Remote', fullName: 'fixture/remote', state: 'active', goals: [],
+  const remote = { id, repositoryId: 42, generation: 1, name: 'Fixture Remote', fullName: 'fixture/remote', state: 'active', goals: [],
     rfc: { version: 'fixture', state: 'ready', canDecide: true, decisionDeadline: until, draft: { goal: 'Remote sensitive content', scope: ['fixture'], acceptance: ['fixture'] } } }
   let authenticated = true
   let allowed = true
@@ -52,7 +54,7 @@ export async function checkProjectReadStates(browser, origin, width) {
     const request = route.request()
     const url = new URL(request.url())
     const path = url.pathname
-    if (path === '/api/auth/session') return route.fulfill({ json: { authenticated, rdadProjectsEnabled: true, ...(authenticated && { user: { login: 'owner' } }) } })
+    if (path === '/api/auth/session') return route.fulfill({ json: { provider, authenticated, rdadProjectsEnabled: true, ...(authenticated && { user: { login: 'owner' } }) } })
     if (request.method() === 'POST' && path === prefix + '/alpha/decide') {
       assert.equal(request.postDataJSON().requestId, gate.id)
       if (conflict) {
@@ -88,7 +90,7 @@ export async function checkProjectReadStates(browser, origin, width) {
     return route.fulfill({ status: 404 })
   })
 
-  const signIn = () => page.getByRole('link', { name: 'GitHub でサインイン', exact: true })
+  const signIn = () => page.getByRole('link', { name: host + ' でサインイン', exact: true })
   const waiting = (name) => page.getByText(name, { exact: true }).first()
   const denial = { status: 403, json: { error: 'forbidden' } }
   const initial = hold(prefix)

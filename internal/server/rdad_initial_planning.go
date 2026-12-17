@@ -475,7 +475,7 @@ func (s *Server) handleInitialPlanning(w http.ResponseWriter, r *http.Request, u
 		remoteFailure(w, err)
 		return
 	}
-	repo, err := s.remoteGitHub().Repository(r.Context(), grant.InstallationID, grant.RepositoryID, false)
+	repo, err := s.repositoryForActor(r.Context(), grant, false, user.Login, user.GitHubID)
 	if err != nil || repo.ID != grant.RepositoryID {
 		remoteFailure(w, rdad.ErrForbidden)
 		return
@@ -584,7 +584,7 @@ func (g *initialPlanningGrant) viewer(user *authUser, now time.Time) bool {
 // Gate delegates use only this boundary, never the registrar permission used
 // by Issue mutation, repository linking, and the legacy project routes.
 func (s *Server) initialProjectForOperation(user *authUser, id string, generation int64) (*remoteProject, *remoteRepositoryGrant, error) {
-	repoID, err := remoteRepoID(id)
+	repoID, err := s.remoteRepoID(id)
 	if err != nil {
 		return nil, nil, err
 	}

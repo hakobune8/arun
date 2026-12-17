@@ -26,7 +26,7 @@ const MaxRFCDraftBytes = 16 << 10
 const RFCResponsesHarnessVersion = "arun-rfc-responses-v1"
 
 var rfcExecutionID = regexp.MustCompile(`^rfc-[0-9a-f]{64}-[1-9]\d{0,17}$`)
-var rfcProjectID = regexp.MustCompile(`^github-[1-9]\d{0,18}$`)
+var rfcProjectID = regexp.MustCompile(`^(github|gitea-[a-f0-9]{32})-[1-9]\d{0,18}$`)
 var rfcProjectLogin = regexp.MustCompile(`^[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*$`)
 
 // rfcModelBinding is the operator's approval for RFC preparation in a

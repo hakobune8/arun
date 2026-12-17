@@ -260,7 +260,7 @@ func (s *Server) bindRFCContext(c *rfcContextConfig, catalogPath, ledgerPath str
 			continue
 		}
 		grant := *repo.RFCPreparation.Context
-		id := admission.Identity{Project: remoteID(repo.RepositoryID), Generation: grant.Generation}
+		id := admission.Identity{Project: s.remoteID(repo.RepositoryID), Generation: grant.Generation}
 		scopes[id] = rfcContextScope{repository: repo.RepositoryID, installation: repo.InstallationID, grant: grant}
 	}
 	if len(scopes) == 0 {

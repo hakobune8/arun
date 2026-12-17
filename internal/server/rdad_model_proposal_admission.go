@@ -26,7 +26,7 @@ func AuthorizeModelProposal(ctx context.Context, request *rdad.ModelProposalAdmi
 }
 
 func (s *Server) authorizeModelProposal(ctx context.Context, request *rdad.ModelProposalAdmission) error {
-	repoID, err := remoteRepoID(request.Scope.Project)
+	repoID, err := s.remoteRepoID(request.Scope.Project)
 	if err != nil || ctx.Err() != nil {
 		return rdad.ErrForbidden
 	}
@@ -37,9 +37,17 @@ func (s *Server) authorizeModelProposal(ctx context.Context, request *rdad.Model
 	owner := grant.Planning.Owner
 	check, cancel := context.WithTimeout(ctx, rfcHostCheckTimeout)
 	defer cancel()
-	repo, err := s.remoteGitHub().RepositoryForActors(check, grant.InstallationID, repoID, false,
-		github.ProjectActor{Login: owner.Login, ID: owner.UserID},
-		github.ProjectActor{Login: grant.RFCPreparation.Context.Operator})
+	var repo github.ProjectRepository
+	if s.isGitea() {
+		repo, _, err = s.giteaRepo(check, grant, owner.Login, owner.UserID)
+		if err == nil {
+			_, _, err = s.giteaRepo(check, grant, grant.RFCPreparation.Context.Operator, 0)
+		}
+	} else {
+		repo, err = s.remoteGitHub().RepositoryForActors(check, grant.InstallationID, repoID, false,
+			github.ProjectActor{Login: owner.Login, ID: owner.UserID},
+			github.ProjectActor{Login: grant.RFCPreparation.Context.Operator})
+	}
 	if err != nil || repo.ID != repoID || check.Err() != nil {
 		return rdad.ErrForbidden
 	}

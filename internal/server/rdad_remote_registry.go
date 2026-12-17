@@ -36,6 +36,10 @@ func (s *Server) remoteGitHub() projectGitHubClient {
 }
 
 func (s *Server) repositoryForActor(ctx context.Context, grant *remoteRepositoryGrant, wantWrite bool, actor string, actorID int64) (arungh.ProjectRepository, error) {
+	if s.isGitea() {
+		repo, _, err := s.giteaRepo(ctx, grant, actor, actorID)
+		return repo, err
+	}
 	client := s.remoteGitHub()
 	if grant.RFCPreparation == nil || grant.RFCPreparation.Context == nil {
 		return client.Repository(ctx, grant.InstallationID, grant.RepositoryID, wantWrite)
@@ -44,6 +48,7 @@ func (s *Server) repositoryForActor(ctx context.Context, grant *remoteRepository
 }
 
 type remoteRepositoryGrant struct {
+	Gitea          *giteaGrant               `json:"gitea,omitempty"`
 	RepositoryID   int64                     `json:"repositoryId"`
 	InstallationID int64                     `json:"installationId"`
 	Actors         []string                  `json:"actors"`
@@ -56,12 +61,12 @@ type remoteRepositoryGrant struct {
 func validateRemoteGrants(grants []remoteRepositoryGrant) error {
 	ids := make(map[int64]bool)
 	for _, g := range grants {
-		if g.RepositoryID <= 0 || ids[g.RepositoryID] || g.InstallationID <= 0 || len(g.Actors) == 0 {
-			return errors.New("invalid GitHub repository grant in project catalog")
+		if g.RepositoryID <= 0 || ids[g.RepositoryID] || (g.Gitea == nil && g.InstallationID <= 0) || len(g.Actors) == 0 {
+			return errors.New("invalid Git repository grant in project catalog")
 		}
 		for _, a := range g.Actors {
 			if a == "" || strings.TrimSpace(a) != a {
-				return errors.New("invalid registrar in GitHub repository grant")
+				return errors.New("invalid registrar in Git repository grant")
 			}
 		}
 		if prep := g.RFCPreparation; prep != nil && prep.ModelBudgetDirectory != "" &&
@@ -85,7 +90,7 @@ func (s *Server) currentRemoteCatalog() (*projectCatalog, error) {
 	}
 	// Grant revocation applies on the next operation without moving the writer's lease.
 	cat, err := readProjectCatalog(s.projects.path)
-	if err != nil || cat.Directory != s.projects.Directory || cat.path != s.projects.path {
+	if err != nil || cat.Directory != s.projects.Directory || cat.path != s.projects.path || !s.sameHost(cat) {
 		return nil, rdad.ErrForbidden
 	}
 	return cat, nil
@@ -123,6 +128,7 @@ type remoteProject struct {
 	Pending                 *remotePending        `json:"pending,omitempty"`
 	RFC                     *remoteRFC            `json:"rfc,omitempty"`
 	Planning                *initialPlanningState `json:"planning,omitempty"`
+	LinkedByID              int64                 `json:"linkedById,omitempty"`
 	LinkedBy                string                `json:"linkedBy"`
 	LinkOperation           string                `json:"linkOperation"`
 	UnlinkedBy              string                `json:"unlinkedBy,omitempty"`
@@ -198,7 +204,7 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, remoteID(repoID)+".json")
+	path := filepath.Join(dir, s.remoteID(repoID)+".json")
 	var record remoteRecord
 	if err := decodeProtectedRecord(path, remoteRecordLimit, &record); err != nil {
 		return nil, err
@@ -208,7 +214,10 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 	}
 	for i := range record.Generations {
 		p := &record.Generations[i]
-		if p.ID != remoteID(repoID) || p.Host != "github.com" || p.RepositoryID != repoID || p.Generation != int64(i)+1 ||
+		if s.isGitea() && (p.LinkedByID <= 0 || s.projects.GiteaUsers[strings.ToLower(p.LinkedBy)] != p.LinkedByID) {
+			return nil, errors.New("registered Gitea identity changed")
+		}
+		if p.ID != s.remoteID(repoID) || p.Host != s.remoteHost() || p.RepositoryID != repoID || p.Generation != int64(i)+1 ||
 			p.Name == "" || !githubRepoPathPattern.MatchString(p.FullName) || p.LinkedBy == "" || !remoteOperationID.MatchString(p.LinkOperation) ||
 			p.LegacyProjectID != "" && !projectIDPattern.MatchString(p.LegacyProjectID) {
 			return nil, errors.New("invalid remote project identity")
@@ -258,7 +267,7 @@ func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
-	target := filepath.Join(dir, remoteID(repoID)+".json")
+	target := filepath.Join(dir, s.remoteID(repoID)+".json")
 	if err := os.Rename(f.Name(), target); err != nil {
 		return err
 	}
@@ -266,7 +275,7 @@ func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
 }
 
 func (s *Server) remoteProjectForOperation(actor, id string, generation int64) (*remoteProject, *remoteRepositoryGrant, error) {
-	repoID, err := remoteRepoID(id)
+	repoID, err := s.remoteRepoID(id)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -354,7 +363,7 @@ func (s *Server) findRemoteGeneration(matches func(*remoteProject) bool) (*remot
 		if !strings.HasSuffix(f.Name(), ".json") {
 			continue
 		}
-		id, err := remoteRepoID(strings.TrimSuffix(f.Name(), ".json"))
+		id, err := s.remoteRepoID(strings.TrimSuffix(f.Name(), ".json"))
 		if err != nil {
 			return nil, err
 		}

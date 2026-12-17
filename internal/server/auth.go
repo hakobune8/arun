@@ -55,6 +55,7 @@ type authUser struct {
 }
 
 type sessionResponse struct {
+	Provider            string    `json:"provider,omitempty"`
 	RDADProjectsEnabled bool      `json:"rdadProjectsEnabled,omitempty"`
 	RDADEnabled         bool      `json:"rdadEnabled,omitempty"`
 	AuthRequired        bool      `json:"authRequired"`
@@ -202,7 +203,13 @@ func (s *Server) requireAutomationPermission(w http.ResponseWriter, r *http.Requ
 func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	user, _ := s.userFromRequest(r)
+	provider := "github"
+	if s.isGitea() {
+		provider = "gitea"
+	}
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(sessionResponse{
+		Provider:            provider,
 		RDADEnabled:         s.rdadPath != "" || s.rdadProjectsPath != "",
 		RDADProjectsEnabled: s.rdadProjectsPath != "",
 		AuthRequired:        s.auth.enabled(),
@@ -238,8 +245,8 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 
 	const loginLifetime = 10 * time.Minute
 	now := time.Now().UTC()
-	state := oauthLoginState{Nonce: randomToken(), ExpiresAt: now.Add(loginLifetime)}
-	if redirect := projectReturnFragment(r.URL.Query().Get("returnTo")); redirect != "" {
+	state := oauthLoginState{Nonce: secureNonce(), ExpiresAt: now.Add(loginLifetime)}
+	if redirect := s.projectReturnFragment(r.URL.Query().Get("returnTo")); redirect != "" {
 		state.ReturnTo = redirect
 		state.ReturnUntil = now.Add(5 * time.Minute)
 	}
@@ -259,6 +266,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	q.Set("redirect_uri", s.auth.RedirectURL)
 	q.Set("scope", s.auth.OAuthScope)
 	q.Set("state", state.Nonce)
+	if s.isGitea() && !s.gitea.begin(q, state.Nonce, state.ExpiresAt) {
+		http.Error(w, "login busy", http.StatusServiceUnavailable)
+		return
+	}
 	u.RawQuery = q.Encode()
 	http.Redirect(w, r, u.String(), http.StatusFound)
 }
@@ -376,9 +387,22 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	returnTo := ""
 	if now.Before(login.ReturnUntil) {
-		returnTo = projectReturnFragment(login.ReturnTo)
+		returnTo = s.projectReturnFragment(login.ReturnTo)
 	}
-	if code == "" {
+	var verifier string
+	if s.isGitea() {
+		http.SetCookie(w, expiredCookie(stateCookieName))
+		verifier = s.gitea.consume(state)
+		if "https://"+r.Host+r.URL.Path != s.auth.RedirectURL {
+			http.Error(w, "invalid OAuth callback", http.StatusBadRequest)
+			return
+		}
+		if verifier == "" {
+			http.Error(w, "expired OAuth state", http.StatusBadRequest)
+			return
+		}
+	}
+	if code == "" || (s.isGitea() && r.URL.Query().Get("error") != "") {
 		status := "failed"
 		if r.URL.Query().Get("error") == "access_denied" {
 			status = "canceled"
@@ -387,6 +411,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if s.isGitea() {
+		s.finishGiteaLogin(w, r, code, verifier, returnTo)
+		return
+	}
 	token, err := s.exchangeGitHubCode(r.Context(), code)
 	if err != nil {
 		redirectSignInStatus(w, r, "failed", returnTo)
@@ -410,6 +438,11 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	user, _ := s.userFromRequest(r)
+	if s.isGitea() {
+		if key, err := s.readSignedCookie(r, sessionCookieName); err == nil {
+			_, _ = s.gitea.session(key, true)
+		}
+	}
 	http.SetCookie(w, expiredCookie(sessionCookieName))
 	slog.Info("authentication", "actor", actorLogin(user), "action", "auth.logout", "outcome", auditOutcomeSuccess)
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -435,6 +468,20 @@ func (s *Server) userFromRequest(r *http.Request) (*authUser, error) {
 	raw, err := s.readSignedCookie(r, sessionCookieName)
 	if err != nil {
 		return nil, err
+	}
+	if s.isGitea() {
+		user, err := s.gitea.session(raw, false)
+		if err != nil {
+			return nil, err
+		}
+		s.gitea.mu.Lock()
+		session := s.gitea.sessions[user.Login]
+		s.gitea.mu.Unlock()
+		actor, err := s.giteaIdentity(r.Context(), session.token)
+		if err != nil || session.key != raw || user.GitHubID != actor.GitHubID || user.Login != actor.Login {
+			return nil, fmt.Errorf("invalid Gitea session")
+		}
+		return user, nil
 	}
 	var user authUser
 	if err := json.Unmarshal([]byte(raw), &user); err != nil {

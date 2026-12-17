@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 
-export async function checkProjectIntake(browser, origin, width, mode) {
+export async function checkProjectIntake(browser, origin, width, mode, provider = 'github') {
+  const host = provider === 'gitea' ? 'Gitea' : 'GitHub'
+  const id = provider === 'gitea' ? 'gitea-' + 'a'.repeat(32) + '-42' : 'github-42'
   const page = await browser.newPage({ locale: 'ja-JP', viewport: { width, height: 844 } })
   const base = '/api/rdad/projects/remotes'
   const repo = { repositoryId: 42, fullName: 'sample/intake', canCreate: true, canLink: true, intakeRequired: true }
-  const project = { id: 'github-42', name: repo.fullName, fullName: repo.fullName, repositoryId: 42, generation: 1, state: 'active', goals: [], intakeRequired: true, rfc: { state: '', sourceOperation: 'first' } }
+  const project = { id, name: repo.fullName, fullName: repo.fullName, repositoryId: 42, generation: 1, state: 'active', goals: [], intakeRequired: true, rfc: { state: '', sourceOperation: 'first' } }
   const choice = (n) => ({
     schemaVersion: 1, bundle: { id: 'guide', version: 'b' + n }, preset: { id: 'draft', version: 'p' + n },
     selectionDigest: String(n).repeat(64), approval: 'approved',
@@ -22,7 +24,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
   await page.route('**/api/**', async route => {
     const request = route.request()
     const { pathname, searchParams } = new URL(request.url())
-    if (pathname === '/api/auth/session') return route.fulfill({ json: { authenticated: true, rdadProjectsEnabled: true, user: { login: 'owner' } } })
+    if (pathname === '/api/auth/session') return route.fulfill({ json: { provider, authenticated: true, rdadProjectsEnabled: true, user: { login: 'owner' } } })
     if (pathname === '/api/rdad/projects') return route.fulfill({ json: { candidates: [], projects: [] } })
     if (pathname === base) return route.fulfill({ json: { repositories: [{ ...repo, canLink: !linked }], projects: linked ? [project] : [] } })
     if (pathname === base + '/intake' && request.method() === 'GET') {
@@ -42,7 +44,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
         linked = true
         return route.fulfill({ json: { id: project.id, generation: 1, state: 'active' } })
       }
-      if (pathname === base + '/github-42/issues/' + mode) {
+      if (pathname === base + '/' + id + '/issues/' + mode) {
         const expected = choice(selectedVersion)
         assert.deepEqual(body.selection, { schemaVersion: 1, bundle: expected.bundle, preset: expected.preset, selectionDigest: expected.selectionDigest })
         assert.equal(body.operationId, project.rfc.sourceOperation)
@@ -53,7 +55,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
         completed = true
         project.intakeRequired = false
         delete project.rfc
-        const issue = { id: 4201, repositoryId: 42, number: 1, url: 'https://github.com/sample/intake/issues/1',
+        const issue = { id: 4201, repositoryId: 42, number: 1, url: (provider === 'gitea' ? 'https://git.example.test/team' : 'https://github.com') + '/sample/intake/issues/1',
           title: 'Fixture', body: '', updatedAt: '2026-12-04T00:00:00Z' }
         project.goals = [{ operationId: body.operationId, issue }]
         return route.fulfill({ json: { operationId: body.operationId, issue } })
@@ -67,7 +69,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
     await page.goto(origin)
     await page.getByTestId('new-project-menu').click()
     const dialog = page.getByRole('dialog', { name: '新規プロジェクト' })
-    await dialog.getByRole('combobox', { name: 'GitHub リポジトリ' }).selectOption('42')
+    await dialog.getByRole('combobox', { name: host + ' リポジトリ' }).selectOption('42')
     await dialog.getByRole('button', { name: 'リポジトリを登録' }).click()
     await dialog.waitFor({ state: 'hidden' })
     const detail = page.getByTestId('remote-project-detail')
@@ -81,7 +83,7 @@ export async function checkProjectIntake(browser, origin, width, mode) {
     }
     const picker = detail.getByRole('combobox', { name: '資料 Bundle とモデルプリセット' })
     const review = detail.getByRole('button', { name: '選択内容を確認', exact: true })
-    const submit = detail.getByRole('button', { name: mode === 'create' ? 'GitHub に起票' : '起点 Issue に登録', exact: true })
+    const submit = detail.getByRole('button', { name: mode === 'create' ? host + ' に起票' : '起点 Issue に登録', exact: true })
     await picker.selectOption({ label: 'guide · b2 / draft · p2' })
     await review.click()
     await detail.getByText('Fixture destination 2', { exact: true }).waitFor()

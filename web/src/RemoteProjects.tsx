@@ -1,3 +1,4 @@
+import { GitHost } from './gitHost'
 import { GitHubNotification } from './GitHubNotification'
 import type { NotificationStatus } from './GitHubNotification'
 import { Plus } from 'lucide-react'
@@ -6,7 +7,7 @@ import { useReadState } from './readState'
 import { IntakeSummary } from './IntakeSummary'
 import { intakeError, intakeRejected, useProjectIntake } from './projectIntake'
 import type { IntakeSelection } from './projectIntake'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useContext, useEffect, useId, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { ApiError, explain, read } from './rdadApi'
 import type { T } from './rdadApi'
@@ -137,6 +138,7 @@ export function RepositoryLink({ project, label = project.fullName }: { project:
 }
 
 export function RepositoryStatus({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  const host = useContext(GitHost)
   const lastIssue = canRead ? project.goals?.at(-1)?.issue : undefined
   const pending = canRead && project.pending
   const unlinked = project.state === 'unlinked'
@@ -146,7 +148,7 @@ export function RepositoryStatus({ project, canRead, t }: { project: RemoteProje
     {lastIssue && !pending && <p className={'text-sm ' + wrap}>
       #{lastIssue.number} {lastIssue.title}
     </p>}
-    {!canRead && <p className="text-sm">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>}
+    {!canRead && <p className="text-sm">{t(`Ask your operator to check ${host} read access.`, `${host} の読取権限を運用担当者に確認してください。`)}</p>}
     {canRead && !pending && !project.rfc?.state && project.holdReason && <p className={'text-sm ' + wrap}>{project.holdReason}</p>}
   </>
 }
@@ -191,6 +193,7 @@ function RepositoryCard({ project, canRead, restore, t }: { project: RemoteProje
 }
 
 function NewProject({ index, legacy, login, changed, t }: { index: Remotes; legacy: Legacy[]; login: string; changed: () => void; t: T }) {
+  const host = useContext(GitHost)
   const dialog = useRef<HTMLDialogElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const title = useId()
@@ -326,7 +329,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
               placeholder={repo?.fullName || t('Defaults to the repository name', '未入力ならリポジトリ名')} onChange={event => setName(event.target.value)} />
           </label>}
           <div className="text-sm">
-            <label htmlFor={repositoryField}>{t('GitHub repository', 'GitHub リポジトリ')}</label>
+            <label htmlFor={repositoryField}>{t(`${host} repository`, `${host} リポジトリ`)}</label>
             <select id={repositoryField} className={input} aria-describedby={repo ? repositoryField + '-access' : undefined} required value={repo?.repositoryId ?? ''} disabled={busy || confirming || !!linked} onChange={event => {
               setRepoId(Number(event.target.value)); setDraft(emptyIssue); setError('')
             }}>
@@ -372,7 +375,7 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
           {awaitingIssue && linked ? <a className={primary} href={remoteLink(linked.project)}>{t('Open project', 'プロジェクトを開く')}</a>
             : (choices.length > 0 || linked) && <button type="submit" className={primary} disabled={busy || !repo || !ready}>
               {legacyTarget ? t('Link repository', '紐付ける') : staged ? t('Register repository', 'リポジトリを登録') : action === 'read' ? t('Create project', '作成')
-                : confirming ? t('Create project and GitHub issue', 'GitHub に起票して作成') : t('Review issue', '起票内容を確認')}
+                : confirming ? t(`Create project and ${host} issue`, `${host} に起票して作成`) : t('Review issue', '起票内容を確認')}
             </button>}
         </div>
       </form>
@@ -381,18 +384,19 @@ function NewProject({ index, legacy, login, changed, t }: { index: Remotes; lega
 }
 
 function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead: boolean; t: T }) {
+  const host = useContext(GitHost)
   if (canRead && project.state === 'active' && !project.goals?.length) return null
   return <section className={panel}>
     <h2 className="font-semibold">{t('Registered source issues', '登録済みの起点 Issue')}</h2>
     {canRead && !!project.goals?.length && <p className="text-sm text-soft">{t(
       'Issues created or explicitly selected in ARUN as the starting point for work.',
       'ARUN で作成・指定した Issue です。')}</p>}
-    {!canRead ? <p className="text-sm text-soft">{t('Ask your operator to check GitHub read access.', 'GitHub の読取権限を運用担当者に確認してください。')}</p>
+    {!canRead ? <p className="text-sm text-soft">{t(`Ask your operator to check ${host} read access.`, `${host} の読取権限を運用担当者に確認してください。`)}</p>
       : project.goals?.length ? project.goals.map(({ operationId, issue }) => <details key={operationId} className="min-w-0 rounded-os border border-line p-3" open={project.goals.length === 1}>
       <summary className={'cursor-pointer font-medium ' + wrap}>#{issue.number} {issue.title}</summary>
       <p className={'my-2 whitespace-pre-wrap text-sm ' + wrap}>{issue.body?.replace(/\s*<!-- arun:issue-operation=[A-Za-z0-9][A-Za-z0-9._-]{0,127} -->\s*$/, '') || t('No description', '本文なし')}</p>
       <div className="rdad-meta justify-between text-xs text-soft">
-        <a className={'text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{issue.url.replace('https://github.com/', '').replace('/issues/' + issue.number, '#' + issue.number)}</a>
+        <a className={'text-cyan-os underline ' + wrap} href={issue.url} target="_blank" rel="noreferrer">{project.fullName + '#' + issue.number}</a>
         <p>{t('Issue updated', 'Issue 更新')} <time dateTime={issue.updatedAt}>{new Date(issue.updatedAt).toLocaleString()}</time></p>
       </div>
     </details>) : <p className="text-sm text-soft">{t('No saved issues', '記録なし')}</p>}
@@ -402,6 +406,7 @@ function IssueInputs({ project, canRead, t }: { project: RemoteProject; canRead:
 function IssueActions({ p, repo, login, refreshVersion, changed, t }: {
   p: RemoteProject; repo?: Repository; login: string; refreshVersion: number; changed: () => void; t: T
 }) {
+  const host = useContext(GitHost)
   const [draft, setDraft] = useState(emptyIssue)
   const [review, setReview] = useState<{ mode: IssueDraft['mode']; digest?: string; refreshVersion: number } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -448,8 +453,8 @@ function IssueActions({ p, repo, login, refreshVersion, changed, t }: {
         if (result.operationId !== id) throw new Error('operation ID mismatch')
         if (localId === id) remember('')
         setDraft({...draft, mode: 'create'}); setReview(null)
-        setMessage(t('GitHub never received the request. To create the issue, review it again.',
-          'GitHub への送信はありませんでした。起票するには、内容をもう一度確認してください。'))
+        setMessage(t(`${host} never received the request. To create the issue, review it again.`,
+          `${host} への送信はありませんでした。起票するには、内容をもう一度確認してください。`))
         return
       }
       if (action === 'read') { setDraft({...draft, issue: ''}); readOperation.current = { input: '', id: '' } }
@@ -512,7 +517,7 @@ function IssueActions({ p, repo, login, refreshVersion, changed, t }: {
         </>}
       </section>}
       <div className="flex flex-wrap gap-2"><button className={primary} disabled={busy || needsIntake && !selection || (activeMode === 'read' ? !draft.issue.trim() : !draft.title.trim())}>
-          {needsIntake && !confirming ? t('Review selection', '選択内容を確認') : activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t('Create on GitHub', 'GitHub に起票') : t('Review issue before creating', '起票内容を確認')}</button>
+          {needsIntake && !confirming ? t('Review selection', '選択内容を確認') : activeMode === 'read' ? t('Register as the source issue', '起点 Issue に登録') : confirming ? t(`Create on ${host}`, `${host} に起票`) : t('Review issue before creating', '起票内容を確認')}</button>
         {confirming && <button type="button" className={button} disabled={busy} onClick={() => setReview(null)}>{t('Edit', '編集に戻る')}</button>}
       </div>
     </form>}
@@ -522,6 +527,7 @@ function IssueActions({ p, repo, login, refreshVersion, changed, t }: {
 }
 
 function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T }) {
+  const host = useContext(GitHost)
   const dialog = useRef<HTMLDialogElement>(null)
   const title = useId()
   const [busy, setBusy] = useState(false)
@@ -545,8 +551,8 @@ function Unlink({ p, changed, t }: { p: RemoteProject; changed: () => void; t: T
     <dialog ref={dialog} aria-labelledby={title} className={dialogStyle} onCancel={event => { if (busy) event.preventDefault() }}>
       <h2 id={title} className="text-xl font-semibold text-red-os">{t('Unlink this project?', '紐付けを解除しますか？')}</h2>
       <p className={'mt-3 font-medium ' + wrap}>{p.name}{p.name !== p.fullName && <span className="ml-2 text-sm text-soft">{p.fullName}</span>}</p>
-      <p className="mt-2 text-sm">{t('This closes the registration for future work. You can still find the issues on GitHub and the work in registration history.',
-        'この登録での作業は終了します。Issue は GitHub、作業履歴は登録履歴で確認できます。')}</p>
+      <p className="mt-2 text-sm">{t(`This closes the registration for future work. You can still find the issues on ${host} and the work in registration history.`,
+        `この登録での作業は終了します。Issue は ${host}、作業履歴は登録履歴で確認できます。`)}</p>
       {(error || blocked) && <p role="alert" className={'mt-2 text-sm text-red-os ' + wrap}>{error || blocked}</p>}
       <div className="mt-4 flex flex-wrap justify-end gap-2">
         <button className={button} type="button" disabled={busy} onClick={() => dialog.current?.close()}>{t('Cancel', 'キャンセル')}</button>
@@ -745,7 +751,7 @@ export default function RemoteProjects({ t, login, legacyProjects, hash, legacyI
     </section>
   }
   if (!index.projects.length && !index.repositories.length) return overview(emptyLocal
-    ? <p className={panel}>{t('No projects or repositories available. Ask your operator to check project permissions and GitHub App access.', '利用できるプロジェクトやリポジトリがありません。運用担当者に権限と GitHub App の設定を確認してください。')}</p>
+    ? <p className={panel}>{t('No projects or repositories available. Ask your operator to check project permissions and Git host access.', '利用できるプロジェクトやリポジトリがありません。運用担当者に権限と Git ホストの設定を確認してください。')}</p>
     : null)
   return overview(history.length > 0 && <details className={panel} data-testid="project-registration-history">
     <summary className="cursor-pointer font-semibold">{t('Registration history', '登録履歴')} <span className="text-sm font-normal text-soft">({history.length})</span></summary>
