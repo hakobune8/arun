@@ -256,6 +256,9 @@ func (op *issueOperation) finish(s *Server, grant *remoteRepositoryGrant, issue 
 		if p.Pending == nil || p.Pending.Marker != pending.Marker {
 			return nil, rdad.ErrConflict
 		}
+		if err := op.sharedIssue(context.Background(), s, grant, pending, issue.SnapshotSHA256); err != nil {
+			return nil, err
+		}
 		digest = p.Pending.RequestSHA256
 		op.admission = p.Pending.Admission
 		p.Pending = nil
@@ -317,6 +320,9 @@ func (op *issueOperation) run(ctx context.Context, s *Server) (*github.ProjectIs
 	}
 	var issue github.ProjectIssue
 	if send {
+		if err := op.sharedIssue(ctx, s, &grant, pending, ""); err != nil {
+			return nil, err
+		}
 		issue, err = client.CreateProjectIssue(ctx, grant.InstallationID, grant.RepositoryID, op.input.Title, op.input.Body, pending.Marker)
 	} else {
 		var found bool

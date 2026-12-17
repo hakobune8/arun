@@ -84,6 +84,7 @@ func namedWorker(wp *Package, engine string) bool {
 var ErrVerifierPending = errors.New("waiting for independent verification")
 
 type Controller struct {
+	shared *sharedPhase
 	// ProjectID binds a registered project's HTTP and recovery controller to
 	// its durable phase. Single-grant installations leave this empty.
 	ProjectID string
@@ -266,6 +267,14 @@ func (c *Controller) operate(ctx context.Context, action, key, wpID string) (*St
 			st.event(c.plan.Owner, wpID, action, key)
 			changed = true
 		}
+	}
+	// In shared mode persist admission before attempting a capacity-limited
+	// assignment. A successor can drive pending work with the original ID.
+	if c.shared != nil && changed {
+		if err := c.save(st); err != nil {
+			return nil, err
+		}
+		changed = false
 	}
 	return c.run(ctx, st, changed, tx)
 }
@@ -785,6 +794,11 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 			adapter = c.Adapters[engine]
 			job, err = c.dispatchSpec(engine, wp, w, a, req)
 			if err != nil {
+				return err
+			}
+		}
+		if c.shared != nil {
+			if err := c.claimShared(ctx, a.ID, st.sharedRevision); err != nil {
 				return err
 			}
 		}

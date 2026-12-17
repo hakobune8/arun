@@ -136,14 +136,25 @@ func validatePlan(p *Plan) error {
 }
 
 func (c *Controller) snapshot() (*State, error) {
-	data, err := os.ReadFile(filepath.Join(c.dir, "phase.json"))
+	var data []byte
+	var err error
+	var rev int64
+	if c.shared != nil {
+		data, rev, err = c.readShared()
+	} else {
+		data, err = os.ReadFile(filepath.Join(c.dir, "phase.json"))
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotStarted
 	}
 	if err != nil {
 		return nil, err
 	}
+	return c.decodePhase(data, rev)
+}
+func (c *Controller) decodePhase(data []byte, rev int64) (*State, error) {
 	var st State
+	st.sharedRevision = rev
 	if err := json.Unmarshal(data, &st); err != nil {
 		return nil, err
 	}
@@ -250,6 +261,9 @@ func (c *Controller) snapshot() (*State, error) {
 
 func (c *Controller) save(st *State) error {
 	st.Ledger = c.ledger(st)
+	if c.shared != nil {
+		return c.saveShared(st)
+	}
 	// Under the sole writer lease the pending path can be reused after a
 	// crash. Readers only consume phase.json, and unrelated files are untouched.
 	pending := filepath.Join(c.dir, "phase.pending")

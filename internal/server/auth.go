@@ -255,6 +255,10 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "create OAuth state", http.StatusInternalServerError)
 		return
 	}
+	if s.control != nil && s.control.BeginLogin(r.Context(), state.Nonce, state.ExpiresAt) != nil {
+		http.Error(w, "login unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	http.SetCookie(w, signedCookie(stateCookieName, string(stateJSON), loginLifetime, s.auth.SessionSecret))
 	u, err := url.Parse(s.auth.AuthorizeURL)
 	if err != nil {
@@ -353,6 +357,10 @@ func (s *Server) handleAuthDevicePoll(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "create session", http.StatusInternalServerError)
 		return
 	}
+	if s.control != nil && s.control.IssueSession(r.Context(), string(session), user.ExpiresAt) != nil {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	http.SetCookie(w, signedCookie(sessionCookieName, string(session), 24*time.Hour, s.auth.SessionSecret))
 	_ = json.NewEncoder(w).Encode(authDevicePollResponse{
 		Status: "authenticated",
@@ -388,6 +396,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 	returnTo := ""
 	if now.Before(login.ReturnUntil) {
 		returnTo = s.projectReturnFragment(login.ReturnTo)
+	}
+	if s.control != nil && s.control.ConsumeLogin(r.Context(), state) != nil {
+		http.Error(w, "invalid OAuth state", http.StatusBadRequest)
+		return
 	}
 	var verifier string
 	if s.isGitea() {
@@ -431,6 +443,10 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "create session", http.StatusInternalServerError)
 		return
 	}
+	if s.control != nil && s.control.IssueSession(r.Context(), string(session), user.ExpiresAt) != nil {
+		http.Error(w, "session unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	http.SetCookie(w, signedCookie(sessionCookieName, string(session), 24*time.Hour, s.auth.SessionSecret))
 	http.SetCookie(w, expiredCookie(stateCookieName))
 	http.Redirect(w, r, "/"+returnTo, http.StatusFound)
@@ -438,6 +454,12 @@ func (s *Server) handleAuthCallback(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	user, _ := s.userFromRequest(r)
+	if s.control != nil {
+		if key, err := s.readSignedCookie(r, sessionCookieName); err == nil && s.control.CheckSession(r.Context(), key, true) != nil {
+			http.Error(w, "session revocation unconfirmed", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	if s.isGitea() {
 		if key, err := s.readSignedCookie(r, sessionCookieName); err == nil {
 			_, _ = s.gitea.session(key, true)
@@ -468,6 +490,11 @@ func (s *Server) userFromRequest(r *http.Request) (*authUser, error) {
 	raw, err := s.readSignedCookie(r, sessionCookieName)
 	if err != nil {
 		return nil, err
+	}
+	if s.control != nil {
+		if err := s.control.CheckSession(r.Context(), raw, false); err != nil {
+			return nil, err
+		}
 	}
 	if s.isGitea() {
 		user, err := s.gitea.session(raw, false)

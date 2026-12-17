@@ -179,6 +179,22 @@ func (s *Server) rdadController(
 		}
 		return current.Plan, nil
 	}
+	if s.projectRegistry != nil && s.projectRegistry.control != nil {
+		w := s.projectRegistry.control
+		regs, err := w.Registrations(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		var generation int64
+		for _, r := range regs {
+			if r.ID == c.ProjectID {
+				generation = r.Generation
+			}
+		}
+		if err := c.BindShared(w, generation); err != nil {
+			return nil, err
+		}
+	}
 	return c, nil
 }
 

@@ -57,8 +57,9 @@ type notificationDelivery struct {
 }
 
 type notificationLedger struct {
-	Version    int                    `json:"version"`
-	Deliveries []notificationDelivery `json:"deliveries"`
+	sharedInput []byte
+	Version     int                    `json:"version"`
+	Deliveries  []notificationDelivery `json:"deliveries"`
 }
 
 type notificationStatus struct {
@@ -101,15 +102,29 @@ func (s *Server) notificationPath(repoID int64, create bool) (string, error) {
 
 func (s *Server) readNotificationLedger(repoID int64) (*notificationLedger, error) {
 	ledger := &notificationLedger{Version: 1, Deliveries: []notificationDelivery{}}
-	path, err := s.notificationPath(repoID, false)
-	if err == nil {
-		err = decodeProtectedRecord(path, notificationFileLimit, ledger)
-	}
-	if errors.Is(err, os.ErrNotExist) {
-		return ledger, nil
-	}
-	if err != nil {
-		return nil, err
+	if s.control != nil {
+		r, err := s.sharedRegistration(repoID)
+		if err != nil {
+			return nil, err
+		}
+		if len(r.Outbox) == 0 {
+			return ledger, nil
+		}
+		if len(r.Outbox) > notificationFileLimit || json.Unmarshal(r.Outbox, ledger) != nil {
+			return nil, rdad.ErrInvalid
+		}
+		ledger.sharedInput = r.Outbox
+	} else {
+		path, err := s.notificationPath(repoID, false)
+		if err == nil {
+			err = decodeProtectedRecord(path, notificationFileLimit, ledger)
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			return ledger, nil
+		}
+		if err != nil {
+			return nil, err
+		}
 	}
 	if ledger.Version != 1 {
 		return nil, errors.New("invalid GitHub notification ledger version")
@@ -139,6 +154,17 @@ func (s *Server) writeNotificationLedger(repoID int64, ledger *notificationLedge
 	}
 	if len(raw) > notificationFileLimit {
 		return errors.New("GitHub notification ledger capacity reached")
+	}
+	if s.control != nil {
+		r, err := s.sharedRegistration(repoID)
+		if err != nil {
+			return err
+		}
+		if err := s.control.SaveOutbox(context.Background(), r.ID, r.Generation, ledger.sharedInput, raw); err != nil {
+			return err
+		}
+		ledger.sharedInput = raw
+		return nil
 	}
 	path, err := s.notificationPath(repoID, true)
 	if err != nil {
