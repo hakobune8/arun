@@ -13,6 +13,8 @@ import (
 // The operator provisions one ledger per trust domain, with a shared slot
 // limit. Phase records include their audit trail, decisions and reservations.
 type controlData struct {
+	GiteaOrigin       string `json:",omitempty"`
+	RegistrationGap   bool   `json:",omitempty"`
 	Auth              map[string]time.Time
 	Schema            int
 	Migration, Digest string

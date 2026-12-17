@@ -63,6 +63,58 @@ type archivedGeneration struct {
 	Effects      map[string]effect
 }
 
+// Registry distinguishes an unused repository from a held registration.
+// A restore gap must never be interpreted as permission to relink.
+func (w *Writer) Registry(ctx context.Context, repo int64) (Registration, bool, error) {
+	var r Registration
+	err := w.update(ctx, func(d *controlData, _ time.Time) error {
+		if !d.Active {
+			return ErrFenced
+		}
+		if d.RegistrationGap {
+			return ErrPending
+		}
+		for _, p := range d.Projects {
+			if p.Registration.Repository == repo {
+				if p.Held {
+					return ErrPending
+				}
+				r = p.Registration
+				break
+			}
+		}
+		return nil
+	})
+	return r, r.ID != "", err
+}
+
+// LinkRegistry inserts only generation one after the host and operator grant
+// checks. A link cannot grant execution, an approved plan or a model budget.
+func (w *Writer) LinkRegistry(ctx context.Context, id string, repo, installation int64, raw []byte, expires time.Time) error {
+	r := Registration{ID: id, Repository: repo, Installation: installation, Generation: 1, Registry: append(json.RawMessage(nil), raw...)}
+	if repo < 1 || installation < 0 || !identifier.MatchString(id) || !validRegistry(raw, &r) {
+		return ErrInvalid
+	}
+	return w.update(ctx, func(d *controlData, now time.Time) error {
+		if !d.Active || !now.Before(expires) {
+			return ErrForbidden
+		}
+		if d.RegistrationGap {
+			return ErrPending
+		}
+		if d.Projects == nil || d.Projects[id] != nil {
+			return ErrConflict
+		}
+		for _, p := range d.Projects {
+			if p.Registration.Repository == repo {
+				return ErrConflict
+			}
+		}
+		d.Projects[id] = &sharedProject{Registration: r, Jobs: map[string]assignment{}, Effects: map[string]effect{}}
+		return nil
+	})
+}
+
 // SaveRegistry keeps the original history, and fences the previous phase
 // on unlink. A new registration needs its own approved plan before dispatch.
 func (w *Writer) SaveRegistry(ctx context.Context, id string, gen int64, before, after []byte) error {

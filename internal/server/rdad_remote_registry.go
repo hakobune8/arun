@@ -203,9 +203,12 @@ func (s *Server) remoteDir(create bool) (string, error) {
 func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 	var record remoteRecord
 	if s.control != nil {
-		r, err := s.sharedRegistration(repoID)
+		r, found, err := s.control.Registry(context.Background(), repoID)
 		if err != nil {
 			return nil, err
+		}
+		if !found {
+			return nil, os.ErrNotExist
 		}
 		if len(r.Registry) > remoteRecordLimit || json.Unmarshal(r.Registry, &record) != nil {
 			return nil, rdad.ErrConflict

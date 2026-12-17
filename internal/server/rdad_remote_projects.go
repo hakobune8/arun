@@ -352,6 +352,9 @@ func (s *Server) listRemoteProjects(w http.ResponseWriter, r *http.Request, user
 			continue
 		}
 		rec, err := s.readRemoteRecord(g.RepositoryID)
+		if errors.Is(err, rdad.ErrPending) {
+			continue
+		} // Do not offer relinking a held repository.
 		registered := err == nil
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			remoteFailure(w, err)
@@ -570,7 +573,22 @@ func (s *Server) linkRemote(r *http.Request, user *authUser, in *remoteRequest) 
 			Expires: user.ExpiresAt, InstallationID: current.InstallationID}
 	}
 	rec.Generations = append(rec.Generations, p)
-	if err := s.writeRemoteRecord(repo.ID, rec); err != nil {
+	if s.control != nil && p.Generation == 1 {
+		if in.LegacyProjectID != "" {
+			return nil, rdad.ErrConflict
+		}
+		data, e := json.Marshal(rec)
+		if e != nil {
+			return nil, e
+		}
+		if e := p.checkRecordSize(len(data)); e != nil {
+			return nil, e
+		}
+		err = s.control.LinkRegistry(r.Context(), p.ID, repo.ID, current.InstallationID, data, user.ExpiresAt)
+	} else {
+		err = s.writeRemoteRecord(repo.ID, rec)
+	}
+	if err != nil {
 		return nil, err
 	}
 	return &remoteResult{p.ID, p.Generation, p.State}, nil
