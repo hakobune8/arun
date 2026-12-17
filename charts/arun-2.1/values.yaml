@@ -1,0 +1,11 @@
+# References only. Both operator-prepared volumes and an activated database
+# must exist before startup. Never point these at the original 2.0 volume.
+image: ""
+migrationDigest: ""
+publicOrigin: ""
+gitHost: ""
+authSecret: ""
+claimA: ""
+claimB: ""
+# Leave empty until outbound restrictions and repository scope are verified.
+giteaIssueSecrets: {}

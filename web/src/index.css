@@ -1,4 +1,8 @@
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source ".";
+@source "../index.html";
+@source "../scripts";
+@source "../public";
 
 @theme {
   --color-void: #100f19;
