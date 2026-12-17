@@ -103,6 +103,7 @@ func receiverPhaseServer(grantPath string) (*Server, error) {
 		if err != nil {
 			return nil, err
 		}
+		server.projects = cat
 		return server.phaseServer(b), nil
 	}
 	return nil, errors.New("no project in the installed catalog uses this grant")

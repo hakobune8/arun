@@ -87,6 +87,8 @@ type Controller struct {
 	// ProjectID binds a registered project's HTTP and recovery controller to
 	// its durable phase. Single-grant installations leave this empty.
 	ProjectID string
+	// NativeProjectCurrent checks the live registration before Native assignment.
+	NativeProjectCurrent func() bool
 	// EvidenceGeneration binds archive-enabled execution IDs to their registered project generation.
 	EvidenceGeneration  int64
 	RecoveryAgent       RecoveryAgent
@@ -322,6 +324,18 @@ func (c *Controller) preflight(wp *Package, work *Work, n int, operation string)
 		return why
 	}
 	targetOS := currentContract(wp, work).TargetOS
+	engine, err := packageEngine(wp)
+	if err != nil {
+		return err.Error()
+	}
+	if engine == "native" {
+		if why := nativeTarget(wp, targetOS); why != "" {
+			return why
+		}
+		if c.nativeProjectChanged(engine) {
+			return nativeGenerationChanged
+		}
+	}
 	independent := c.IndependentVerifierKey != "" && targetOS == c.IndependentVerifierOS
 	acceptedPin := "verifier:" + c.IndependentVerifierKey
 	pinCount := 0
@@ -335,10 +349,6 @@ func (c *Controller) preflight(wp *Package, work *Work, n int, operation string)
 	}
 	if c.IndependentVerifierKey != "" && pinCount != 1 {
 		return "independent verifier not pinned for target OS"
-	}
-	engine, err := packageEngine(wp)
-	if err != nil {
-		return err.Error()
 	}
 	if namedWorker(wp, engine) {
 		adapter := c.Adapters[engine]
@@ -447,6 +457,9 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			if w.State == "reconciling" && browserPhase {
 				continue // a browser holder can overlap a different, browser-free worker
 			}
+			if w.State == "reconciling" {
+				dirty = c.holdNativePeers(st) || dirty
+			}
 			if w.State == "cancel_requested" || w.State == "reconciling" {
 				if dirty {
 					if err := c.save(st); err != nil {
@@ -489,6 +502,10 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 					w.BlockedKind = ""
 					w.State = "pending"
 					w.Reason = ""
+					dirty = true
+				}
+				if w.BlockedKind == "native_capacity" && !c.nativeBusy(st, w) {
+					w.State, w.Reason, w.BlockedKind = "pending", "", ""
 					dirty = true
 				}
 				if w.BlockedKind == "browser_seat" && c.browserConflict(st, wp, nil, "", "") == "" {
@@ -592,6 +609,10 @@ func (c *Controller) run(ctx context.Context, st *State, dirty bool, tx *writerT
 			if why == "" && unresolvedOtherWorker(st, w.ID) {
 				why = "another worker has not confirmed termination"
 				w.BlockedKind = "unresolved_worker"
+			}
+			if why == "" && c.nativeBusy(st, w) {
+				why = nativeCapacityWait
+				w.BlockedKind = "native_capacity"
 			}
 			if why != "" {
 				block(st, w, why)
@@ -724,6 +745,8 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 	var why string
 	if selectionErr != nil {
 		why = selectionErr.Error()
+	} else if w.State == "verifying" && c.nativeProjectChanged(engine) {
+		why = nativeGenerationChanged
 	} else if w.State == "verifying" && namedWorker(wp, engine) {
 		why = c.authority("verify")
 	} else {
@@ -768,6 +791,10 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 		w, a, err = c.external(ctx, tx, st, wp.ID, a.ID, a.Generation, func(child context.Context) {
 			if why := c.authority("build", "verify"); why != "" {
 				buildErr = errors.New(why)
+				return
+			}
+			if c.nativeProjectChanged(engine) {
+				buildErr = ErrForbidden
 				return
 			}
 			if adapter != nil {
@@ -863,6 +890,8 @@ func (c *Controller) advance(ctx context.Context, st *State, wp *Package, w *Wor
 	}
 	if checkErr != nil {
 		block(st, w, "verification evidence unavailable")
+	} else if c.nativeProjectChanged(engine) {
+		block(st, w, nativeGenerationChanged)
 	} else if why := c.authority("verify"); why != "" {
 		block(st, w, why)
 	} else {

@@ -125,6 +125,8 @@ func (s *Server) initialModelScopeMatches(p *remoteProject, g *remoteRepositoryG
 	return true
 }
 
+var errUnsupportedNativeTarget = errors.New("unsupported Native target")
+
 func (s *Server) authorizeInitialStart(p *remoteProject, g *remoteRepositoryGrant, state *initialPlanningState, plan *initialDraft,
 	user *authUser, in *initialPlanningAction, now time.Time) (*initialPlanningView, error) {
 	if !state.Contract.approved() || !state.Plan.approved() || in.RequestID != state.Plan.Request || in.Version != state.Plan.Version {
@@ -178,9 +180,12 @@ func (s *Server) authorizeInitialStart(p *remoteProject, g *remoteRepositoryGran
 	}
 	binding := bindingFor(spec, &config)
 	if !initialConfigAuthorized(g.Planning, &config, digest, plan.PhaseGrant, now) || !initialPlanMatches(plan, &config) ||
-		!s.initialModelScopeMatches(p, g, &config.Plan) ||
+		!config.matchesNativeProject(p) || !s.initialModelScopeMatches(p, g, &config.Plan) ||
 		overlappingRoots([]string{g.Planning.Drafts}, binding.roots()) || !initialPhaseUnopened(&config) {
 		return nil, rdad.ErrConflict
+	}
+	if !config.Plan.SupportsNativeTargets() {
+		return nil, errUnsupportedNativeTarget
 	}
 	if previous != nil {
 		state.StartHistory = append(state.StartHistory, *previous)
@@ -349,7 +354,7 @@ func (s *Server) activeInitialStart(repoID int64, start *initialStartRecord) (*r
 	}
 	config, digest, err := readRDADConfigSnapshot(spec.Config)
 	if err != nil || !initialConfigAuthorized(grant.Planning, &config, digest, start.PhaseGrant, now) ||
-		!s.initialModelScopeMatches(p, grant, &config.Plan) ||
+		!config.Plan.SupportsNativeTargets() || !config.matchesNativeProject(p) || !s.initialModelScopeMatches(p, grant, &config.Plan) ||
 		!initialPlanMatches(draft, &config) {
 		return nil, rdad.ErrForbidden
 	}
