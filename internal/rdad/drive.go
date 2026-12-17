@@ -91,12 +91,13 @@ func (c *Controller) DriveGranted(ctx context.Context) error {
 				needsPump = true
 			}
 		case "blocked":
+			nativeReady := w.BlockedKind == "native_capacity" && !c.nativeBusy(st, w)
 			seatFree := w.BlockedKind == "browser_seat" && c.browserConflict(st, spec, nil, "", "") == ""
 			canWakeBudget := w.BlockedKind == "budget" && nextRevision(w) < len(spec.Attempts) && spec.Attempts[nextRevision(w)].Units <= c.available(st)
 			waitResolved := w.BlockedKind == "unresolved_worker" && !unresolvedOtherWorker(st, w.ID)
 			pubReady := (w.BlockedKind == "publication" || w.BlockedKind == "publication_intent") && c.publicationHold(st, w.ID) != w.Reason
 			revisionReady := w.PlanRevision != nil && (w.BlockedKind == "revision_intent" && c.revisionIntentReady(spec, w) || w.BlockedKind == "preflight" && len(w.Attempts) == 0 && c.preflight(spec, w, 0, "") == "")
-			if ((w.BlockedKind == "unknown" && c.Reconcile != nil) || revisionReady || seatFree || canWakeBudget || waitResolved || pubReady) && c.authority("build", "verify") == "" {
+			if ((w.BlockedKind == "unknown" && c.Reconcile != nil) || revisionReady || nativeReady || seatFree || canWakeBudget || waitResolved || pubReady) && c.authority("build", "verify") == "" {
 				needsPump = true
 			}
 		}

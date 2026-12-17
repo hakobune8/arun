@@ -192,6 +192,7 @@ func (c *Controller) snapshot() (*State, error) {
 		if err := restoreContractPosition(&st, wp, work); err != nil {
 			return nil, err
 		}
+		base := wp.BaseSHA
 		for i := range work.Attempts {
 			a := &work.Attempts[i]
 			if a.Revision == 0 && a.CandidateSHA != "" && a.Spent != nil && !a.Terminated {
@@ -222,6 +223,12 @@ func (c *Controller) snapshot() (*State, error) {
 				}
 			} else if wp.needsBrowser() && !work.Attempts[i].Terminated {
 				return nil, fmt.Errorf("missing browser lease for %s", wp.ID)
+			}
+			if i > 0 && a.revisionIndex() != work.Attempts[i-1].revisionIndex() {
+				base = work.Attempts[i-1].CandidateSHA
+			}
+			if a.BaseSHA != base || !gitSHA.MatchString(base) {
+				return nil, fmt.Errorf("%w: inconsistent execution base for %s", ErrConflict, wp.ID)
 			}
 			ri := a.revisionIndex()
 			if ri < 0 || ri >= len(wp.Attempts) || a.Generation != i+1 || a.Number != i+1 || a.Reserved != wp.Attempts[ri].Units || a.Reserved < 0 ||

@@ -38,7 +38,10 @@ func initialRequest(t *testing.T, s *Server, method, path string, data any, logi
 	return out
 }
 
-func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
+func TestInitialPlanningRoutesAndLaunch(t *testing.T)  { exerciseInitialLaunch(t, "linux") }
+func TestRDADNativeAssignmentStartDenied(t *testing.T) { exerciseInitialLaunch(t, "windows") }
+
+func exerciseInitialLaunch(t *testing.T, target string) {
 	const ownerID, readerID = 44, 45
 	const remote = "/remotes/github-10"
 	ctx := context.Background()
@@ -52,6 +55,7 @@ func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
 
 	cfg, path := recoveryConfig(t)
 	cfg.StartKey = ""
+	cfg.Plan.Packages[0].Contract.TargetOS = target
 	cfg.ExecutionEnvironment = "隔離環境"
 	saveRecoveryJSON(t, path, &cfg)
 	_, cfgDigest, err := readRDADConfigSnapshot(path)
@@ -215,6 +219,15 @@ func TestInitialPlanningRoutesAndLaunch(t *testing.T) {
 	post("start", action(state.Plan, ""), "owner", ownerID, 409)
 	grant.Start.MaxBudget = cfg.Plan.Budget
 	save()
+	if target != "linux" {
+		res := initialRequest(t, f.s, "POST", remote+"/planning/start", action(state.Plan, ""), "owner", ownerID, 409)
+		got := load()
+		if !bytes.Contains(res.Body.Bytes(), []byte("Linux")) || got.Planning.Start != nil || got.LegacyProjectID != "" {
+			t.Fatalf("unsupported start: %s", res.Body)
+		}
+		notStarted()
+		return
+	}
 	post("start", action(state.Plan, ""), "owner", ownerID, 200)
 	notStarted()
 	grant.Start.Environment = "changed after authorization"

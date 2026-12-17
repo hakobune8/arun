@@ -34,6 +34,14 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
+// The legacy phase binding is unique across registration history. Check
+// every explicit generation pin against the same active record.
+func (cfg *rdadConfig) matchesNativeProject(p *remoteProject) bool {
+	scope, a := cfg.Plan.ModelScope, cfg.Archive
+	return p.State == "active" && (scope == nil || scope.Project == p.ID && scope.Generation == p.Generation) &&
+		(a == nil || a.RepositoryID == p.RepositoryID && a.Generation == p.Generation)
+}
+
 func (s *Server) rdadController(
 	cfg rdadConfig, //nolint:gocritic // The authorization callback retains this installed configuration snapshot.
 ) (*rdad.Controller, error) {
@@ -81,6 +89,20 @@ func (s *Server) rdadController(
 	}
 	if s.projectBinding != nil {
 		c.ProjectID = s.projectBinding.ID
+		c.NativeProjectCurrent = func() bool {
+			if s.projectRegistry == nil || s.projectRegistry.projects == nil {
+				return false
+			}
+			project, err := s.projectRegistry.findRemoteGeneration(func(p *remoteProject) bool { return p.LegacyProjectID == c.ProjectID })
+			if err != nil {
+				return false
+			}
+			if project == nil {
+				// Static 2.0 registrations reserve their identity for life.
+				return !s.projectBinding.PlanningOnly && cfg.Plan.ModelScope == nil && (cfg.Archive == nil || cfg.Archive.RepositoryID == 0 && cfg.Archive.Generation == 1)
+			}
+			return cfg.matchesNativeProject(project)
+		}
 		c.RecoveryAgent = recoveryMailbox{project: c.ProjectID, grant: s.readPhaseConfig}
 		c.RevisionEnvironment = s.revisionEnvironment
 	}

@@ -202,6 +202,8 @@ func remotePhaseHold(plan *rdad.Plan, state *rdad.State) string {
 
 func remoteFailure(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, errUnsupportedNativeTarget):
+		rdadFailure(w, 409, "Native の対象 OS は Linux のみです。承認した実行条件を確認してください。")
 	case errors.Is(err, errRemoteRecordFull):
 		rdadFailure(w, http.StatusInsufficientStorage, remoteCapacityMessage)
 	case errors.Is(err, rdad.ErrForbidden), errors.Is(err, arungh.ErrProjectGitHubDenied):

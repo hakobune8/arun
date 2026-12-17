@@ -15,7 +15,7 @@ import (
 )
 
 func testPlan() Plan {
-	contract := verify.Contract{Version: "spec-1", TargetOS: "darwin", Conditions: []verify.Condition{
+	contract := verify.Contract{Version: "spec-1", TargetOS: "linux", Conditions: []verify.Condition{
 		{ID: "output", Path: "value.txt", SHA256: strings.Repeat("a", 64)},
 	}}
 	first := Package{ID: "first", BaseSHA: strings.Repeat("b", 40), Contract: contract, Capabilities: []string{"isolated"},
@@ -65,7 +65,7 @@ func fixtureController(t *testing.T, dir string, p *Plan, build BuildFunc, check
 	if err != nil {
 		t.Fatal(err)
 	}
-	c.hostOS = "darwin"
+	c.hostOS = "linux"
 	c.supported = func() bool { return true }
 	c.CheckEvidence = func(context.Context, verify.Contract, verify.Request, string) error { return nil }
 	return c

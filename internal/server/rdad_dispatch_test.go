@@ -201,6 +201,9 @@ func TestRDADDispatchNative(t *testing.T) {
 	}
 	cfg, path, r := installDispatchFixture(t)
 	cfg.Plan.Packages[0].Capabilities = []string{"engine:native", "isolated", "filesystem"}
+	if runtime.GOOS != "linux" {
+		useLinuxFixture(t, &cfg)
+	}
 	saveRecoveryJSON(t, filepath.Join(cfg.CodexDirectory, "worker.json"), r)
 	saveRecoveryJSON(t, path, cfg)
 	observer, err := (&Server{rdadPath: path}).rdadController(cfg)

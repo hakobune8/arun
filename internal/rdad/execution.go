@@ -392,6 +392,9 @@ func (c *Controller) controlLocked(action, key, wp, id string, gen int, reason s
 		if why := c.browserConflict(st, p, nil, "", ""); why != "" {
 			return nil, fmt.Errorf("%w: %s", ErrConflict, why)
 		}
+		if c.nativeBusy(st, w) {
+			return nil, fmt.Errorf("%w: %s", ErrConflict, nativeCapacityWait)
+		}
 		if rev.Units > c.available(st) {
 			return nil, fmt.Errorf("%w: reservation budget unavailable", ErrConflict)
 		}

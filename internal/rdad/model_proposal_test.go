@@ -21,9 +21,12 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/gittool"
 	"github.com/hakobune8/arun/internal/rdad/native"
 	"github.com/hakobune8/arun/internal/rdad/rdadtest"
+	"github.com/hakobune8/arun/internal/rdad/rdadtest/signedfixture"
 	"github.com/hakobune8/arun/internal/rdad/verify"
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
+
+func TestArchiveFixtureSigner(t *testing.T) { signedfixture.Serve(t) }
 
 func TestMain(m *testing.M) {
 	if len(os.Args) == 2 && os.Args[1] == native.WorkerArg {
@@ -144,7 +147,6 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			plan.Operations = append(plan.Operations, "decide")
 			wp := &plan.Packages[0]
 			wp.Attempts = []Revision{{Meter: "files", Units: 1, ProposalPaths: []string{"out.txt"}}}
-			wp.Contract.TargetOS = runtime.GOOS
 			wp.Contract.Conditions = []verify.Condition{{ID: "output", Path: "out.txt", SHA256: historyDigest([]byte(content))}}
 			if scoped {
 				plan.ModelScope = &admission.Identity{Project: "github-10", Generation: 2}
@@ -171,6 +173,10 @@ func TestModelGatewayProposalFeedsNative(t *testing.T) {
 			if (scenario == "valid" || scenario == "web assets" || final && scenario != "final wrong phase") && webGrant == "" && native.Supported() {
 				repo = rdadtest.PrivateTempDir(t)
 				wp.BaseSHA = modelFixtureBase(t, repo)
+				if verifier == nil && runtime.GOOS != "linux" {
+					verifier = signedfixture.Config(t)
+					wp.Capabilities = append(wp.Capabilities, "build-os:"+runtime.GOOS, "verifier:"+verifier.PublicKey)
+				}
 			}
 			if verifier != nil && repo == "" {
 				t.Fatal("independent verification fixture requires isolated Native execution")
@@ -462,7 +468,6 @@ func modelProposalController(t *testing.T, p *Plan, stateDir, inbox, repo string
 	proposals := &ProposalStore{Inbox: inbox, Directory: rdadtest.PrivateTempDir(t)}
 	if repo == "" {
 		c := fixtureController(t, store, p, fixtureBuild, passVerify)
-		c.hostOS = runtime.GOOS
 		c.Proposals = proposals
 		return c, nil
 	}
@@ -547,7 +552,7 @@ func checkModelProposalNative(t *testing.T, c *Controller, independent *verifyli
 		if a.Verification.Manifest.ActualOS != "linux" {
 			t.Fatal("independent verification did not run on Linux")
 		}
-		t.Logf("verified Linux signature with key %s (%s/%s)", c.IndependentVerifierKey, a.Verification.Manifest.ActualOS, a.Verification.Manifest.Arch)
+		t.Logf("verified signature for Linux target with key %s (%s/%s)", c.IndependentVerifierKey, a.Verification.Manifest.ActualOS, a.Verification.Manifest.Arch)
 	}
 	t.Logf("Native candidate %s, proposal %s and verifier manifest %s", a.CandidateSHA, proposalID, a.Verification.ManifestSHA256)
 }
