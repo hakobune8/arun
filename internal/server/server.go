@@ -71,6 +71,7 @@ var scenarioVariableNamePattern = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]{0,62
 
 // Server serves the ARUN web UI and API endpoints.
 type Server struct {
+	control             *rdad.Writer
 	openEvidenceArchive func(archiveConfig) (*evidence.Archive, func(), error)
 
 	rdadPath              string
@@ -193,6 +194,13 @@ func (s *Server) Start() error {
 			_ = s.server.Shutdown(context.Background())
 			s.recoveryWorkers.Wait()
 		}()
+		if s.control != nil {
+			if err := s.control.Renew(s.rdadContext); err != nil {
+				return err
+			}
+			s.recoveryWorkers.Add(1)
+			go s.maintainControl(s.rdadContext)
+		}
 		s.recoverRegisteredProjects()
 		if s.rfcRunner == nil {
 			s.rfcRunner = runModelRFC

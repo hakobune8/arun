@@ -220,6 +220,10 @@ func (s *Server) finishGiteaLogin(w http.ResponseWriter, r *http.Request, code, 
 	lifetime := time.Duration(min(reply.Lifetime, 86400)) * time.Second
 	user.ExpiresAt = time.Now().Add(lifetime)
 	key := secureNonce()
+	if s.control != nil && s.control.IssueSession(r.Context(), key, user.ExpiresAt) != nil {
+		redirectSignInStatus(w, r, "failed", returnTo)
+		return
+	}
 	s.gitea.mu.Lock()
 	s.gitea.sessions[user.Login] = giteaSession{key, reply.Token, user}
 	s.gitea.mu.Unlock()

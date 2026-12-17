@@ -258,31 +258,45 @@ func (s *Server) runRemoteRFCs(ctx context.Context) {
 }
 
 func (s *Server) remoteRFCWork(ctx context.Context) []int64 {
-	dir, err := s.remoteDir(false)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("RFC registry unavailable", "error", err)
+	var ids []int64
+	if s.control != nil {
+		regs, err := s.control.Registrations(ctx)
+		if err != nil {
+			return nil
 		}
-		return nil
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		slog.Warn("RFC registry cannot be listed", "error", err)
-		return nil
+		for id := range regs {
+			ids = append(ids, id)
+		}
+	} else {
+		dir, err := s.remoteDir(false)
+		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("RFC registry unavailable", "error", err)
+			}
+			return nil
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			slog.Warn("RFC registry cannot be listed", "error", err)
+			return nil
+		}
+		for _, entry := range entries {
+			if ctx.Err() != nil {
+				break
+			}
+			name, ok := strings.CutSuffix(entry.Name(), ".json")
+			if !ok {
+				continue
+			}
+			id, err := s.remoteRepoID(name)
+			if err != nil {
+				continue
+			}
+			ids = append(ids, id)
+		}
 	}
 	var work []int64
-	for _, entry := range entries {
-		if ctx.Err() != nil {
-			break
-		}
-		name, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok {
-			continue
-		}
-		id, err := s.remoteRepoID(name)
-		if err != nil {
-			continue
-		}
+	for _, id := range ids {
 		record, err := s.readRemoteRecord(id)
 		if err != nil {
 			slog.Warn("RFC preparation record unavailable", "repository", id, "error", err)

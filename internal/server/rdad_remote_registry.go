@@ -136,6 +136,7 @@ type remoteProject struct {
 }
 
 type remoteRecord struct {
+	sharedInput []byte
 	Version     int             `json:"version"`
 	Generations []remoteProject `json:"generations"`
 }
@@ -200,14 +201,25 @@ func (s *Server) remoteDir(create bool) (string, error) {
 }
 
 func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
-	dir, err := s.remoteDir(false)
-	if err != nil {
-		return nil, err
-	}
-	path := filepath.Join(dir, s.remoteID(repoID)+".json")
 	var record remoteRecord
-	if err := decodeProtectedRecord(path, remoteRecordLimit, &record); err != nil {
-		return nil, err
+	if s.control != nil {
+		r, err := s.sharedRegistration(repoID)
+		if err != nil {
+			return nil, err
+		}
+		if len(r.Registry) > remoteRecordLimit || json.Unmarshal(r.Registry, &record) != nil {
+			return nil, rdad.ErrConflict
+		}
+		record.sharedInput = r.Registry
+	} else {
+		dir, err := s.remoteDir(false)
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, s.remoteID(repoID)+".json")
+		if err := decodeProtectedRecord(path, remoteRecordLimit, &record); err != nil {
+			return nil, err
+		}
 	}
 	if record.Version != 1 || len(record.Generations) == 0 {
 		return nil, errors.New("invalid remote project registry version or generation")
@@ -244,15 +256,22 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 // The serving catalog writer lease and remoteMu serialize the complete transaction.
 // A single rename commits the generation and its operation identity together.
 func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
-	dir, err := s.remoteDir(true)
-	if err != nil {
-		return err
-	}
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
 	if err := record.Generations[len(record.Generations)-1].checkRecordSize(len(data)); err != nil {
+		return err
+	}
+	if s.control != nil {
+		r, err := s.sharedRegistration(repoID)
+		if err != nil {
+			return err
+		}
+		return s.control.SaveRegistry(context.Background(), r.ID, r.Generation, record.sharedInput, data)
+	}
+	dir, err := s.remoteDir(true)
+	if err != nil {
 		return err
 	}
 	f, err := os.CreateTemp(dir, ".project-*")
@@ -348,6 +367,24 @@ func (s *Server) rejectRetargetedOperation(id int64, op string) error {
 }
 
 func (s *Server) findRemoteGeneration(matches func(*remoteProject) bool) (*remoteProject, error) {
+	if s.control != nil {
+		regs, err := s.control.Registrations(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		for id := range regs {
+			rec, err := s.readRemoteRecord(id)
+			if err != nil {
+				return nil, err
+			}
+			for i := range rec.Generations {
+				if matches(&rec.Generations[i]) {
+					return &rec.Generations[i], nil
+				}
+			}
+		}
+		return nil, nil
+	}
 	dir, err := s.remoteDir(false)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

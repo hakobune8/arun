@@ -198,6 +198,9 @@ func (op *issueOperation) runGitea(ctx context.Context, s *Server, grant *remote
 				return nil, err
 			}
 			var record giteaIssue
+			if err := op.sharedIssue(ctx, s, grant, p, ""); err != nil {
+				return nil, err
+			}
 			if g.request(ctx, giteaRequest{route: "/api/v1" + endpoint, authorization: "token " + writer, body: bytes.NewReader(data), contentType: "application/json", status: http.StatusCreated}, &record) != nil {
 				return nil, nil
 			}

@@ -117,6 +117,7 @@ type Operation struct {
 }
 
 type State struct {
+	sharedRevision      int64
 	ActivePlanSHA256    string                  `json:"activePlanSHA256,omitempty"`
 	ProjectID           string                  `json:"projectId,omitempty"`
 	BrowserLeaseVersion int                     `json:"browserLeaseVersion,omitempty"`
