@@ -8,7 +8,6 @@ import (
 	"errors"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -140,7 +139,6 @@ func TestProposalWaitDoesNotCreateARecoveryRequest(t *testing.T) {
 	p := testPlan()
 	p.Packages = p.Packages[:1]
 	wp := &p.Packages[0]
-	wp.Contract.TargetOS = runtime.GOOS
 	wp.Attempts = []Revision{{Units: 1, Meter: "files", ProposalPaths: []string{"value.txt"}}}
 	dir := rdadtest.PrivateTempDir(t)
 	c, _ := modelProposalController(t, &p, filepath.Join(dir, "state"), rdadtest.PrivateTempDir(t), "", nil)

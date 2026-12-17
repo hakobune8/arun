@@ -119,6 +119,9 @@ func TestRDADRestartCollectsCompletedWorkerOnce(t *testing.T) {
 		t.Skip("Native worker isolation unavailable")
 	}
 	cfg, configPath := recoveryConfig(t)
+	if runtime.GOOS != "linux" {
+		useLinuxFixture(t, &cfg)
+	}
 	saveRecoveryJSON(t, configPath, cfg)
 	const wp = recoveryWP
 	var err error
@@ -146,6 +149,10 @@ func TestRDADRestartCollectsCompletedWorkerOnce(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if v := cfg.IndependentVerifier; v != nil {
+		seed.IndependentVerifierKey = v.PublicKey
+		seed.IndependentVerifierOS = v.TargetOS
 	}
 	seed.Reconcile = func(_ context.Context, _ string, a rdad.Attempt) (rdad.WorkerObservation, error) {
 		return rdad.WorkerObservation{ExecutionID: a.ID, Generation: a.Generation}, nil
