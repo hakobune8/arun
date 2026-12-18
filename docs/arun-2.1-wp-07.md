@@ -107,3 +107,17 @@ go build ./...
 | V-08 | E-01 単一 Linux の1/2/4/8案件と枠数、待ち・p95・資源・単一行負荷、E-02 モデル・価格と実費、E-03 読取専用の分析と重複排除、E-04 認可・検索の同一入力比較。欠測と影響を記録。 |
 
 最終候補 SHA・署名・digest、環境、入力版を固定し、初回、修正と再実行、未実施、証拠の再利用可否と根拠、残件と担当を条件ごとに記録。候補作成から分離した経路で判定し、最終受入をオーナーへ求める。公開と運用適用は個別に判断する。
+
+## 共有台帳の運用入口と再現手順
+
+[専用コマンド](../cmd/arun-control/main.go) を `go build ./cmd/arun-control` で別途作成。Web と旧 writer を停止し外部通信を隔離した運用環境のみで、上記 DB URL ファイルを ARUN_CONTROL_DSN_FILE に指定し、`arun-control 操作名 /absolute/operator.json` を1操作ずつ使う。DB 作成、原本抽出、署名、配備は行わない。リース失効を待ち、タイムアウトや非ゼロ終了時は停止状態で確定状況を照合する。
+
+[指示ファイル](../internal/server/rdad_operator.go) は復元物や候補から独立して運用者が配備。親ディレクトリを含め書込者を限定し、指示と Payload は本人限定の通常ファイル、絶対パスとする。JSON の Action は操作名、Host は github.com または Gitea の HTTPS Origin、Expires は RFC3339、Digest は移行または新規入力の SHA-256 小文字 hex。署名対象がある場合、Payload は原バイトのファイル名、PublicKey と Signature は信頼済み Ed25519 公開鍵と分離署名の base64。入力に同梱された鍵を信用しない。
+
+1. stage は Migration JSON と案件 ID 別の Plans（Plan と EvidenceGeneration）、証拠があれば Archive・Proofs を照合。新規の new-gitea は手順5の JSON。出力 digest、原本件数・版・判断・予約を外部記録と照合する。
+2. activate は Payload なしで別指示。checkpoint も Payload なしで案件別ハッシュを出す。復元点以後の操作は独立記録を継続する。
+3. restore-check は隔離した復元先で、独立記録から作る署名済み `{"Kind":"arun-restore-v1","Digest":"…","Projects":{"案件ID":"照合ハッシュ"}}` を使用。最新の独立記録の SHA-256 を指示の JournalSHA256 に別途固定。照合でセッションを無効化し、不一致案件を保留する。署名・入力不備では照合前に停止するため、成功と外部履歴の確認まで通信・受付を解放しない。
+
+登録時点の実行権は空。本人の許可時に共有キーと PhaseID・計画ハッシュ・証拠世代を開始記録と同時に保存。解除再登録で旧許可を継承しない。PhaseID は省略可能。旧 writer との混在は禁止。
+
+`bash scripts/test-control-signing.sh` は Git HEAD の 2.1 chart を `package-final-chart.rb --control` で一時署名し、検証・イメージ差替え拒否・改変拒否後に鍵と成果物を撤去。正式署名・OCI・SBOM・配備値の固定は別途必要。[V-08 の入力、結果、欠測](arun-2.1-v08.md) を参照。
