@@ -744,6 +744,9 @@ func (c *Controller) CheckDispatch(ctx context.Context, job Dispatch) error { //
 	if why := c.dependencyEvidence(ctx, wp, state); why != "" {
 		return fmt.Errorf("%w: %s", ErrForbidden, why)
 	}
+	if c.shared != nil && engine == "native" {
+		return c.checkSharedDispatch(ctx, a.ID, state.sharedRevision)
+	}
 	return nil
 }
 

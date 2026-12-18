@@ -47,6 +47,7 @@ type projectCatalog struct {
 // Pin all resource bindings durably at registration. Operators can update a
 // grant's delegations without redirecting an existing project's data or workers.
 type projectRegistration struct {
+	QueueBinding   string `json:"queueBinding,omitempty"`
 	ArchiveBinding string `json:"archiveBinding,omitempty"`
 	ID             string `json:"id"`
 	Config         string `json:"config"`
@@ -65,7 +66,12 @@ func bindingFor(p *projectSpec, cfg *rdadConfig) projectRegistration {
 		raw, _ := json.Marshal(cfg.Archive)
 		archivePin = fmt.Sprintf("%x", sha256.Sum256(raw))
 	}
-	return projectRegistration{ArchiveBinding: archivePin,
+	var queuePin string
+	if cfg.SharedNativeQueue != nil {
+		raw, _ := json.Marshal(cfg.SharedNativeQueue)
+		queuePin = fmt.Sprintf("%x", sha256.Sum256(raw))
+	}
+	return projectRegistration{ArchiveBinding: archivePin, QueueBinding: queuePin,
 		ID: p.ID, Config: p.Config, Repository: cfg.Repository, State: cfg.Directory, PlanningOnly: p.PlanningOnly,
 		Native: cfg.NativeDirectory, Codex: cfg.CodexDirectory,
 		Outputs: cfg.OutputsDirectory, Proposals: cfg.ProposalDirectory,

@@ -535,6 +535,12 @@ func TestSharedInterruptedDispatch(t *testing.T) {
 	if a == nil || a.CandidateSHA != "" || st.Ledger.Reserved != 3 {
 		t.Fatal("uncertain worker released")
 	}
+	if err := other.checkSharedDispatch(ctx, a.ID, st.sharedRevision); !errors.Is(err, ErrFenced) {
+		t.Fatal("successor authorized old delivery", err)
+	}
+	if err := c.checkSharedDispatch(ctx, a.ID, st.sharedRevision); !errors.Is(err, ErrFenced) {
+		t.Fatal("old writer authorized delivery", err)
+	}
 	if err := other.claimShared(ctx, a.ID, st.sharedRevision); !errors.Is(err, ErrPending) {
 		t.Fatal("reassignment", err)
 	}

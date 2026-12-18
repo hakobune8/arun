@@ -174,3 +174,20 @@ func (c *Controller) claimShared(ctx context.Context, id string, rev int64) erro
 		return nil
 	})
 }
+
+// A successor must not deliver an unconfirmed job from an older writer.
+// Recheck the revision after validating the job against the snapshot.
+func (c *Controller) checkSharedDispatch(ctx context.Context, id string, rev int64) error {
+	w := c.shared.writer
+	return w.update(ctx, func(d *controlData, _ time.Time) error {
+		p, err := c.sharedProject(d)
+		if err != nil {
+			return err
+		}
+		job := p.Jobs[id]
+		if !job.Started || job.Epoch != w.epoch || job.Generation != c.shared.generation || p.Revision != rev {
+			return ErrFenced
+		}
+		return nil
+	})
+}
