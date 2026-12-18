@@ -67,13 +67,25 @@ func (c *Controller) BindShared(w *Writer, generation int64) error {
 	return nil
 }
 
+// BindRegistration keeps the stable remote key across local phase binding.
+func (c *Controller) BindRegistration(w *Writer, r *Registration) error {
+	if r == nil || !identifier.MatchString(r.ID) || r.ControllerID() != c.ProjectID || r.Plan != c.planSHA || r.EvidenceGeneration != c.EvidenceGeneration {
+		return ErrConflict
+	}
+	if err := c.BindShared(w, r.Generation); err != nil {
+		return err
+	}
+	c.shared.id = r.ID
+	return nil
+}
+
 func (c *Controller) sharedProject(d *controlData) (*sharedProject, error) {
 	b := c.shared
 	p, err := d.project(b.id, b.generation)
 	if err != nil {
 		return nil, err
 	}
-	if p.Unlinked || c.ProjectID != b.id || p.Registration.Plan != c.planSHA || p.Registration.EvidenceGeneration != c.EvidenceGeneration {
+	if p.Unlinked || c.ProjectID != p.Registration.ControllerID() || p.Registration.Plan != c.planSHA || p.Registration.EvidenceGeneration != c.EvidenceGeneration {
 		return nil, ErrConflict
 	}
 	return p, nil
@@ -124,7 +136,7 @@ func (c *Controller) saveShared(st *State) error {
 		}
 		used := len(next)
 		for id, other := range d.Projects {
-			if id != c.ProjectID {
+			if id != c.shared.id {
 				used += len(other.Jobs)
 			}
 		}

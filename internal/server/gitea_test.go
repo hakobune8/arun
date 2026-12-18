@@ -407,7 +407,13 @@ func checkGiteaGates(t *testing.T, f *giteaFixture, remote, config string, start
 	grant := &cat.RemoteRepositories[0]
 	grant.Planning = &initialPlanningGrant{Generation: 1, Owner: github.ProjectNotificationRecipient{UserID: 44, Login: "owner"}, Phase: "phase", Drafts: drafts, Expires: time.Now().Add(time.Hour)}
 	saveRecoveryJSON(t, cat.path, cat)
+	writer := f.s.control
 	f.restart()
+	if writer != nil {
+		if err := f.s.BindControl(context.Background(), writer); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.login(true)
 	load := func() *remoteProject {
 		p, err := f.s.activeRemoteProject(10, 1)
@@ -508,11 +514,13 @@ func TestGiteaHostBoundary(t *testing.T) {
 	}
 }
 
-func TestGiteaArtifactDecision(t *testing.T) {
+func TestGiteaArtifactDecision(t *testing.T)      { giteaArtifactDecision(t, newGiteaFixture) }
+func TestWP07SharedArtifactDecision(t *testing.T) { giteaArtifactDecision(t, newSharedGitea) }
+func giteaArtifactDecision(t *testing.T, setup func(*testing.T) *giteaFixture) {
 	if !native.Supported() {
 		t.Skip("Native unavailable on this host")
 	}
-	f := newGiteaFixture(t)
+	f := setup(t)
 	f.login(true)
 	remote := f.link(10, "new")
 	f.call("POST", remote+"/issues/read", issueInput{Generation: 1, OperationID: "new", Issue: "1"}, 200)

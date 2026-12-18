@@ -259,6 +259,10 @@ func (s *Server) readRemoteRecord(repoID int64) (*remoteRecord, error) {
 // The serving catalog writer lease and remoteMu serialize the complete transaction.
 // A single rename commits the generation and its operation identity together.
 func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
+	return s.commitRemoteRecord(repoID, record, nil)
+}
+
+func (s *Server) commitRemoteRecord(repoID int64, record *remoteRecord, grant *rdad.InitialGrant) error {
 	data, err := json.Marshal(record)
 	if err != nil {
 		return err
@@ -271,7 +275,7 @@ func (s *Server) writeRemoteRecord(repoID int64, record *remoteRecord) error {
 		if err != nil {
 			return err
 		}
-		return s.control.SaveRegistry(context.Background(), r.ID, r.Generation, record.sharedInput, data)
+		return s.control.SaveStart(context.Background(), r.ID, r.Generation, record.sharedInput, data, grant)
 	}
 	dir, err := s.remoteDir(true)
 	if err != nil {
@@ -330,6 +334,9 @@ func (s *Server) activeRemoteProject(repoID, generation int64) (*remoteProject, 
 
 // Call with remoteMu held, using a freshly read active generation.
 func (s *Server) saveRemoteProject(p *remoteProject) error {
+	return s.saveRemoteStart(p, nil)
+}
+func (s *Server) saveRemoteStart(p *remoteProject, grant *rdad.InitialGrant) error {
 	rec, err := s.readRemoteRecord(p.RepositoryID)
 	if err != nil {
 		return err
@@ -339,7 +346,7 @@ func (s *Server) saveRemoteProject(p *remoteProject) error {
 		return rdad.ErrConflict
 	}
 	rec.Generations[i] = *p
-	return s.writeRemoteRecord(p.RepositoryID, rec)
+	return s.commitRemoteRecord(p.RepositoryID, rec, grant)
 }
 
 func (s *Server) legacyFence(id string) *sync.Mutex {

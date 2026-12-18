@@ -185,13 +185,17 @@ func (s *Server) rdadController(
 		if err != nil {
 			return nil, err
 		}
-		var generation int64
-		for _, r := range regs {
-			if r.ID == c.ProjectID {
-				generation = r.Generation
+		var registration *rdad.Registration
+		for id := range regs {
+			r := regs[id]
+			if r.ControllerID() == c.ProjectID {
+				if registration != nil {
+					return nil, rdad.ErrConflict
+				}
+				registration = &r
 			}
 		}
-		if err := c.BindShared(w, generation); err != nil {
+		if err := c.BindRegistration(w, registration); err != nil {
 			return nil, err
 		}
 	}

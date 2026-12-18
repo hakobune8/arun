@@ -229,11 +229,12 @@ func TestWP07Peer(t *testing.T) {
 	}
 }
 
-func TestWP07GiteaNew(t *testing.T) {
+func newSharedGitea(t *testing.T) *giteaFixture {
+	t.Helper()
 	f := newGiteaFixture(t)
 	ctx := context.Background()
 	db := sql.OpenDB(&electionConn{})
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	db.SetMaxOpenConns(1)
 	writer, err := rdad.AcquireWriter(ctx, db, "first")
 	if err != nil {
@@ -262,6 +263,13 @@ func TestWP07GiteaNew(t *testing.T) {
 	if err = f.s.elect(ctx, rt, time.Second); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+func TestWP07GiteaNew(t *testing.T) {
+	f := newSharedGitea(t)
+	ctx := context.Background()
+	digest := strings.Repeat("1", 64)
 	f.login(true)
 	a, b := f.link(10, "new"), f.link(20, "old")
 	f.call("POST", b+"/issues/read", issueInput{Generation: 1, OperationID: "old", Issue: "1"}, 200)
@@ -294,5 +302,36 @@ func TestWP07GiteaNew(t *testing.T) {
 	}
 	if _, _, err = f.s.control.Registry(ctx, 30); !errors.Is(err, rdad.ErrPending) {
 		t.Fatal("registration allowed across restore gap")
+	}
+}
+
+func TestWP07SharedLaunch(t *testing.T) {
+	f := newSharedGitea(t)
+	f.login(true)
+	remote := f.link(10, "first")
+	f.call("POST", remote+"/issues/read", issueInput{Generation: 1, OperationID: "first", Issue: "1"}, 200)
+	fixture := issueFixture{s: f.s, t: t}
+	fixture.driveRFCs()
+	f.call("POST", remote+"/rfc/decide", map[string]any{"generation": 1, "version": fixture.rfc(10).Version, "action": "adopt"}, 200)
+	cfg, file := recoveryConfig(t)
+	cfg.StartKey = ""
+	cfg.ExecutionEnvironment = "fixture"
+	cfg.Plan.Packages[0].Contract.TargetOS = "linux"
+	saveRecoveryJSON(t, file, &cfg)
+	checkGiteaGates(t, f, remote, file, true)
+	reg, err := f.s.projects.registered(f.s.projects.phaseSpec("phase"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.s.phaseServer(reg).rdadController(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := c.Snapshot()
+	if err != nil || len(state.Operations) != 1 {
+		t.Fatalf("shared start: %v", err)
+	}
+	if _, err = os.Stat(filepath.Join(cfg.Directory, "controller", "phase.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("local fallback")
 	}
 }

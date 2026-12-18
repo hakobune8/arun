@@ -1,3 +1,8 @@
+{{- range $annotation, $value := .Chart.Annotations -}}
+{{- if and (eq $annotation "arun.hakobune8.github.io/image") (ne $value $.Values.image) -}}
+{{- fail "image differs from the signed control chart" -}}
+{{- end -}}
+{{- end -}}
 {{- if not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$" .Values.image) -}}
 {{- fail "pin the candidate image by digest" -}}
 {{- end -}}

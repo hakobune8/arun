@@ -539,3 +539,37 @@ func TestSharedInterruptedDispatch(t *testing.T) {
 		t.Fatal("reassignment", err)
 	}
 }
+
+func TestWP07Rebind(t *testing.T) {
+	ctx := context.Background()
+	w := controlWriter(t, &controlFixture{})
+	provision(t, w)
+	const first = `{"version":1,"generations":[{"id":"new","repositoryId":33,"generation":1,"state":"active"}]}`
+	const closed = `{"version":1,"generations":[{"id":"new","repositoryId":33,"generation":1,"state":"unlinked"}`
+	const second = closed + `,{"id":"new","repositoryId":33,"generation":2,"state":"active"`
+	plan := testPlan()
+	grant := &InitialGrant{Phase: "phase-b", Plan: &plan, EvidenceGeneration: 2, Expires: plan.Expires}
+	if err := w.LinkRegistry(ctx, "new", 33, 7, []byte(first), plan.Expires); err != nil {
+		t.Fatal(err)
+	}
+	off, on, bound := []byte(closed+"]}"), []byte(second+"}]}"), []byte(second+`,"legacyProjectId":"phase-b"}]}`)
+	if err := w.SaveRegistry(ctx, "new", 1, []byte(first), off); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.SaveRegistry(ctx, "new", 1, off, on); err != nil {
+		t.Fatal(err)
+	}
+	if r, ok, err := w.Registry(ctx, 33); err != nil || !ok || r.Plan != "" || r.Generation != 2 {
+		t.Fatal("unsafe relink", err)
+	}
+	if w.SaveStart(ctx, "new", 1, on, bound, grant) == nil {
+		t.Fatal("stale generation")
+	}
+	if err := w.SaveStart(ctx, "new", 2, on, bound, grant); err != nil {
+		t.Fatal(err)
+	}
+	plan.Budget++
+	if !errors.Is(w.SaveStart(ctx, "new", 2, bound, bound, grant), ErrConflict) {
+		t.Fatal("plan substitution")
+	}
+}
