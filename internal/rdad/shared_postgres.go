@@ -101,6 +101,24 @@ type Writer struct {
 	epoch   int64
 }
 
+// CheckControlTarget verifies the operator-selected installation before
+// either forwarding traffic or attempting to replace a writer.
+func CheckControlTarget(ctx context.Context, db *sql.DB, digest, host string) error {
+	if db == nil {
+		return ErrInvalid
+	}
+	var raw []byte
+	if err := db.QueryRowContext(ctx, `SELECT body FROM arun_control_v1 WHERE singleton
+ AND current_setting('server_version_num')::int / 10000 = 17`).Scan(&raw); err != nil {
+		return err
+	}
+	var d controlData
+	if json.Unmarshal(raw, &d) != nil {
+		return ErrInvalid
+	}
+	return d.requireActive(digest, host)
+}
+
 // AcquireWriter requires a dedicated PostgreSQL 17 connection pool.
 func AcquireWriter(ctx context.Context, db *sql.DB, holder string) (*Writer, error) {
 	if db == nil {

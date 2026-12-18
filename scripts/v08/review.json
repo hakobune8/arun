@@ -1,0 +1,8 @@
+[
+  {"name":"permit","actor":"owner","repo":"alpha","action":"review","doc":"source","version":"1","revoked":false,"want":true},
+  {"name":"other","actor":"owner","repo":"other","action":"review","doc":"source","version":"1","revoked":false,"want":false},
+  {"name":"revoked","actor":"owner","repo":"alpha","action":"review","doc":"source","version":"1","revoked":true,"want":false},
+  {"name":"gate","actor":"owner","repo":"alpha","action":"overwrite","doc":"source","version":"1","revoked":false,"want":false},
+  {"name":"private","actor":"owner","repo":"private","action":"review","doc":"source","version":"1","revoked":false,"want":false},
+  {"name":"rebuilt","actor":"owner","repo":"alpha","action":"review","doc":"source","version":"1","revoked":false,"want":true}
+]

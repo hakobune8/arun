@@ -196,7 +196,11 @@ func (s *Server) authorizeInitialStart(p *remoteProject, g *remoteRepositoryGran
 		MaxBudget: g.Planning.Start.MaxBudget, Operations: slices.Clone(g.Planning.Start.Operations),
 		Expires: minTime(minTime(minTime(*view.Expires, user.ExpiresAt), state.Plan.Expires), state.Contract.Expires)}
 	p.LegacyProjectID = spec.ID
-	if err := s.saveRemoteProject(p); err != nil {
+	grant := &rdad.InitialGrant{Phase: spec.ID, Plan: &config.Plan, Expires: state.Start.Expires}
+	if config.Archive != nil {
+		grant.EvidenceGeneration = config.Archive.Generation
+	}
+	if err := s.saveRemoteStart(p, grant); err != nil {
 		return nil, err
 	}
 	return s.planningView(p, g, user, now), nil

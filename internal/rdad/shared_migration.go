@@ -4,11 +4,13 @@
 package rdad
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net/url"
 	"time"
 
 	"github.com/hakobune8/arun/internal/rdad/evidence"
@@ -17,6 +19,7 @@ import (
 // Registration carries stable IDs, never credentials. The protected registry
 // export includes the original source, policy and outstanding remote intents.
 type Registration struct {
+	PhaseID                             string `json:",omitempty"` // approved planning-only phase; ID remains the remote ledger key
 	Outbox                              []byte
 	ID, Plan                            string
 	Generation, EvidenceGeneration      int64
@@ -50,7 +53,7 @@ type ImportPolicy struct {
 func (p *ImportPolicy) prepare(ctx context.Context, in *ImportProject) (*sharedProject, error) {
 	r := in.Registration
 	c := p.Controllers[r.ID]
-	if !identifier.MatchString(r.ID) || r.Generation < 1 || r.Repository < 1 || r.Installation < 0 || r.SendLimit < 0 || c == nil || c.ProjectID != r.ID || c.planSHA != r.Plan || r.EvidenceGeneration != c.EvidenceGeneration || r.EvidenceGeneration != 0 && r.EvidenceGeneration != r.Generation {
+	if r.PhaseID != "" || !identifier.MatchString(r.ID) || r.Generation < 1 || r.Repository < 1 || r.Installation < 0 || r.SendLimit < 0 || c == nil || c.ProjectID != r.ID || c.planSHA != r.Plan || r.EvidenceGeneration != c.EvidenceGeneration || r.EvidenceGeneration != 0 && r.EvidenceGeneration != r.Generation {
 		return nil, ErrInvalid
 	}
 	if !validRegistry(r.Registry, &r) || len(r.Outbox) > 0 && !json.Valid(r.Outbox) {
@@ -173,6 +176,47 @@ func (w *Writer) Stage(ctx context.Context, raw, signature []byte, p *ImportPoli
 	return digest, nil
 }
 
+// StageGitea prepares an empty, explicitly signed installation. It cannot
+// import 2.0 data or replace a migration. Activation remains a separate step.
+func (w *Writer) StageGitea(ctx context.Context, raw, signature []byte, key ed25519.PublicKey) (string, error) {
+	if len(key) != ed25519.PublicKeySize || !ed25519.Verify(key, raw, signature) {
+		return "", ErrForbidden
+	}
+	var in struct {
+		Kind, ID, Origin string
+		Slots            int
+	}
+	if json.Unmarshal(raw, &in) != nil || in.Kind != "arun-gitea-new-v1" || !identifier.MatchString(in.ID) || in.Slots < 1 {
+		return "", ErrInvalid
+	}
+	// Require a unique representation so a signed migration or additional
+	// fields cannot be interpreted as an instruction to start empty.
+	canonical, err := json.Marshal(in)
+	if err != nil || !bytes.Equal(canonical, raw) {
+		return "", ErrInvalid
+	}
+	origin, err := url.Parse(in.Origin)
+	if err != nil || origin.Scheme != "https" || origin.Hostname() == "" || origin.User != nil || origin.RawQuery != "" || origin.Fragment != "" {
+		return "", ErrInvalid
+	}
+	sum := sha256.Sum256(raw)
+	digest := hex.EncodeToString(sum[:])
+	err = w.update(ctx, func(d *controlData, _ time.Time) error {
+		if d.Migration != "" {
+			if d.Digest == digest && d.GiteaOrigin == in.Origin {
+				return nil
+			}
+			return ErrConflict
+		}
+		*d = controlData{Schema: 1, Migration: in.ID, Digest: digest, GiteaOrigin: in.Origin, Slots: in.Slots, Projects: map[string]*sharedProject{}}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return digest, nil
+}
+
 // Activate is restricted to the operator after comparing the staged digest.
 func (w *Writer) Activate(ctx context.Context, digest string) error {
 	return w.update(ctx, func(d *controlData, _ time.Time) error {
@@ -184,6 +228,40 @@ func (w *Writer) Activate(ctx context.Context, digest string) error {
 	})
 }
 
+func (d *controlData) matchesTarget(digest, host string) bool {
+	expected := d.GiteaOrigin
+	if expected == "" {
+		expected = "github.com"
+	}
+	return d.Schema == 1 && host == expected && sha256Text.MatchString(digest) && d.Digest == digest
+}
+
+// ActivateForHost checks the operator target in the activation transaction.
+func (w *Writer) ActivateForHost(ctx context.Context, digest, host string) error {
+	return w.update(ctx, func(d *controlData, _ time.Time) error {
+		if !d.matchesTarget(digest, host) || d.RegistrationGap {
+			return ErrConflict
+		}
+		d.Active = true
+		return nil
+	})
+}
+
+// RequireActive pins startup to the migration approved outside the database.
+// Starting a replica must never activate a staged or restored copy implicitly.
+func (w *Writer) RequireActive(ctx context.Context, digest, host string) error {
+	return w.update(ctx, func(d *controlData, _ time.Time) error {
+		return d.requireActive(digest, host)
+	})
+}
+
+func (d *controlData) requireActive(digest, host string) error {
+	if !d.matchesTarget(digest, host) || !d.Active || d.RegistrationGap {
+		return ErrConflict
+	}
+	return nil
+}
+
 // Checkpoint exports hashes only. An independent journal must cover the gap
 // after the restore point, including approvals, pending sends and object refs.
 func (w *Writer) Checkpoint(ctx context.Context) (map[string]string, error) {
@@ -191,6 +269,9 @@ func (w *Writer) Checkpoint(ctx context.Context) (map[string]string, error) {
 	err := w.update(ctx, func(d *controlData, _ time.Time) error {
 		if !d.Active {
 			return ErrFenced
+		}
+		if d.RegistrationGap {
+			return ErrPending
 		}
 		for id, p := range d.Projects {
 			if p.Held {
@@ -214,18 +295,34 @@ func (w *Writer) Checkpoint(ctx context.Context) (map[string]string, error) {
 // independent records or changed references keep the affected scope closed.
 // Only a complete, trusted journal may be passed. Never derive it from the backup.
 func (w *Writer) RestoreCheck(ctx context.Context, journal map[string]string) error {
+	return w.checkRestore(ctx, "", "", journal)
+}
+
+// ReconcileRestore checks the pinned target even when a previous gap is held.
+func (w *Writer) ReconcileRestore(ctx context.Context, digest, host string, journal map[string]string) error {
+	if digest == "" || host == "" {
+		return ErrInvalid
+	}
+	return w.checkRestore(ctx, digest, host, journal)
+}
+func (w *Writer) checkRestore(ctx context.Context, digest, host string, journal map[string]string) error {
 	held := false
 	err := w.update(ctx, func(d *controlData, _ time.Time) error {
 		if !d.Active {
 			return ErrFenced
 		}
+		if digest != "" && !d.matchesTarget(digest, host) {
+			return ErrConflict
+		}
 		d.Auth = nil // A restored session must never resurrect a revoked credential.
-		extra := false
+		extra := journal == nil
 		for id := range journal {
 			if d.Projects[id] == nil {
 				extra = true
 			}
 		}
+		d.RegistrationGap = extra
+		held = extra
 		for id, p := range d.Projects {
 			p.Held = false
 			hash, err := fingerprint(p)
@@ -262,5 +359,22 @@ func (e *ImportEvidence) Verify(ctx context.Context, id string, generation int64
 	if record.Current.Version != version {
 		return ErrConflict
 	}
+	return nil
+}
+
+// AddPlan builds a decoder from the operator's pinned plan without opening
+// a writable Phase or constructing a worker.
+func (p *ImportPolicy) AddPlan(id string, plan *Plan, generation int64) error {
+	if plan == nil || plan.Validate() != nil || !identifier.MatchString(id) || generation < 0 || p.Controllers[id] != nil {
+		return ErrInvalid
+	}
+	digest, err := planHash(plan)
+	if err != nil {
+		return err
+	}
+	if p.Controllers == nil {
+		p.Controllers = make(map[string]*Controller)
+	}
+	p.Controllers[id] = &Controller{ProjectID: id, plan: *plan, planSHA: digest, EvidenceGeneration: generation}
 	return nil
 }

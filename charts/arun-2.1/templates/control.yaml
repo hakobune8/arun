@@ -1,0 +1,147 @@
+{{- range $annotation, $value := .Chart.Annotations -}}
+{{- if and (eq $annotation "arun.hakobune8.github.io/image") (ne $value $.Values.image) -}}
+{{- fail "image differs from the signed control chart" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$" .Values.image) -}}
+{{- fail "pin the candidate image by digest" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9a-f]{64}$" .Values.migrationDigest) -}}
+{{- fail "set the approved migration digest" -}}
+{{- end -}}
+{{- if or (not (regexMatch "^https://[a-z0-9.-]+(:[0-9]+)?$" .Values.publicOrigin)) (not (has .Values.gitHost (list "github" "gitea"))) -}}
+{{- fail "choose github or gitea and a public HTTPS origin" -}}
+{{- end -}}
+{{- if or (not .Values.authSecret) (not .Values.claimA) (not .Values.claimB) (eq .Values.claimA .Values.claimB) -}}
+{{- fail "supply an auth secret and separate operator-prepared claims" -}}
+{{- end -}}
+{{- if not (kindIs "slice" .Values.nativeTransportProjects) -}}
+{{- fail "nativeTransportProjects must be a list" -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $name := .Values.nativeTransportProjects -}}
+{{- if or (not (kindIs "string" $name)) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" $name)) (hasKey $seen $name) -}}
+{{- fail "use unique, single-component Native transport names" -}}
+{{- end -}}
+{{- $_ := set $seen $name true -}}
+{{- end -}}
+{{- $host := trimPrefix "https://" .Values.publicOrigin -}}
+{{- $provider := upper .Values.gitHost -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector:
+    arun-release: {{ .Release.Name | quote }}
+  ports:
+    - {name: https, port: 443, targetPort: https}
+{{ range $id, $claim := dict "a" .Values.claimA "b" .Values.claimB }}
+{{- $other := ternary "b" "a" (eq $id "a") }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $id }}
+spec:
+  selector:
+    arun-release: {{ $.Release.Name | quote }}
+    arun-replica: {{ $id }}
+  ports:
+    - {name: peer, port: 9443, targetPort: peer}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $id }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels:
+      arun-release: {{ $.Release.Name | quote }}
+      arun-replica: {{ $id }}
+  template:
+    metadata:
+      labels:
+        arun-release: {{ $.Release.Name | quote }}
+        arun-replica: {{ $id }}
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 100
+        runAsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: arun
+          image: {{ $.Values.image | quote }}
+          args: ["serve", "--shared-control", "--port", "8443"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          ports:
+            - {name: https, containerPort: 8443}
+            - {name: peer, containerPort: 9443}
+          readinessProbe:
+            periodSeconds: 3
+            httpGet:
+              path: /api/health
+              scheme: HTTPS
+              port: https
+              httpHeaders:
+                - {name: Host, value: {{ $host | quote }}}
+          env:
+            - {name: HOME, value: /var/lib/arun/data}
+            - {name: ARUN_HOME, value: /var/lib/arun/data}
+            - {name: ARUN_RDAD_PROJECTS, value: /var/lib/arun/config/catalog.json}
+            - {name: ARUN_RDAD_LISTEN_HOST, value: "0.0.0.0"}
+            - {name: ARUN_PUBLIC_URL, value: {{ $.Values.publicOrigin | quote }}}
+            - {name: ARUN_AUTH_REQUIRED, value: "true"}
+            - {name: ARUN_TLS_CERT_FILE, value: /control/web.crt}
+            - {name: ARUN_TLS_KEY_FILE, value: /control/web.key}
+            - {name: ARUN_EVIDENCE_CREDENTIALS_FILE, value: /control/evidence.json}
+            - {name: ARUN_CONTROL_ID, value: {{ $id }}}
+            - {name: ARUN_CONTROL_PEER, value: "https://{{ $.Release.Name }}-{{ $other }}.{{ $.Release.Namespace }}.svc:9443"}
+            - {name: ARUN_CONTROL_DIGEST, value: {{ $.Values.migrationDigest | quote }}}
+            - {name: ARUN_CONTROL_DSN_FILE, value: /control/database.url}
+            - {name: ARUN_CONTROL_CA_FILE, value: /control/ca.crt}
+            - {name: ARUN_CONTROL_CERT_FILE, value: /control/peer.crt}
+            - {name: ARUN_CONTROL_KEY_FILE, value: /control/peer.key}
+            - {name: {{ $provider }}_OAUTH_CALLBACK_URL, value: "{{ $.Values.publicOrigin }}/auth/callback"}
+            {{- $keys := list "ARUN_SESSION_SECRET" (printf "%s_OAUTH_CLIENT_ID" $provider) (printf "%s_OAUTH_CLIENT_SECRET" $provider) }}
+            {{- if eq $provider "GITHUB" }}
+            - {name: GITHUB_APP_PRIVATE_KEY_FILE, value: /control/app.pem}
+            {{- $keys = append $keys "GITHUB_APP_ID" }}
+            {{- end }}
+            {{- range $key := $keys }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef: {name: {{ $.Values.authSecret | quote }}, key: {{ $key }}}
+            {{- end }}
+            {{- range $repo, $secret := $.Values.giteaIssueSecrets }}
+            {{- if or (ne $provider "GITEA") (not (regexMatch "^[1-9][0-9]*$" $repo)) (not $secret) }}
+            {{- fail "issue credentials require Gitea and an explicit repository id" }}
+            {{- end }}
+            - name: GITEA_ISSUE_TOKEN_{{ $repo }}
+              valueFrom:
+                secretKeyRef: {name: {{ $secret | quote }}, key: token}
+            {{- end }}
+          volumeMounts:
+            - {name: local, mountPath: /var/lib/arun/data, subPath: data}
+            - {name: local, mountPath: /var/lib/arun/config, subPath: config, readOnly: true}
+            - {name: local, mountPath: /control, subPath: control, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- range $name := $.Values.nativeTransportProjects }}
+            - name: local
+              mountPath: {{ printf "/run/arun-native/%s" $name | quote }}
+              subPath: {{ printf "transport/%s" $name | quote }}
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: local
+          persistentVolumeClaim: {claimName: {{ $claim | quote }}}
+        - name: tmp
+          emptyDir: {}
+{{ end }}

@@ -391,6 +391,11 @@ func TestGiteaOriginsAndRecovery(t *testing.T) {
 
 func checkGiteaGates(t *testing.T, f *giteaFixture, remote, config string, start bool) {
 	t.Helper()
+	rec, err := f.s.readRemoteRecord(10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gen := rec.Generations[len(rec.Generations)-1].Generation
 	cfg, digest, err := readRDADConfigSnapshot(config)
 	if err != nil {
 		t.Fatal(err)
@@ -405,12 +410,18 @@ func checkGiteaGates(t *testing.T, f *giteaFixture, remote, config string, start
 	}
 	cat.Projects = []projectSpec{{projectName: projectName{ID: "phase", Name: "phase"}, Config: config, PlanningOnly: true}}
 	grant := &cat.RemoteRepositories[0]
-	grant.Planning = &initialPlanningGrant{Generation: 1, Owner: github.ProjectNotificationRecipient{UserID: 44, Login: "owner"}, Phase: "phase", Drafts: drafts, Expires: time.Now().Add(time.Hour)}
+	grant.Planning = &initialPlanningGrant{Generation: gen, Owner: github.ProjectNotificationRecipient{UserID: 44, Login: "owner"}, Phase: "phase", Drafts: drafts, Expires: time.Now().Add(time.Hour)}
 	saveRecoveryJSON(t, cat.path, cat)
+	writer := f.s.control
 	f.restart()
+	if writer != nil {
+		if err := f.s.BindControl(context.Background(), writer); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.login(true)
 	load := func() *remoteProject {
-		p, err := f.s.activeRemoteProject(10, 1)
+		p, err := f.s.activeRemoteProject(10, gen)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -446,7 +457,7 @@ func checkGiteaGates(t *testing.T, f *giteaFixture, remote, config string, start
 			t.Fatalf("missing %s", kind)
 		}
 		parent = gate.Version
-		input := initialPlanningAction{Generation: 1, RequestID: gate.Request, Version: gate.Version, Action: "approve"}
+		input := initialPlanningAction{Generation: gen, RequestID: gate.Request, Version: gate.Version, Action: "approve"}
 		f.setMode("revoked")
 		f.call("POST", remote+"/planning/"+string(kind), input, 403)
 		f.setMode("")
@@ -459,7 +470,7 @@ func checkGiteaGates(t *testing.T, f *giteaFixture, remote, config string, start
 		gate := load().Planning.Plan
 		grant.Planning.Start = &initialStartPolicy{PlanVersion: gate.Version, Environment: cfg.ExecutionEnvironment, MaxBudget: cfg.Plan.Budget, Operations: cfg.Plan.Operations, Expires: time.Now().Add(time.Hour)}
 		saveRecoveryJSON(t, cat.path, cat)
-		f.call("POST", remote+"/planning/start", initialPlanningAction{Generation: 1, RequestID: gate.Request, Version: gate.Version}, 200)
+		f.call("POST", remote+"/planning/start", initialPlanningAction{Generation: gen, RequestID: gate.Request, Version: gate.Version}, 200)
 		if err := f.s.driveInitialPlanning(context.Background(), 10); err != nil {
 			t.Fatal(err)
 		}
@@ -508,21 +519,28 @@ func TestGiteaHostBoundary(t *testing.T) {
 	}
 }
 
-func TestGiteaArtifactDecision(t *testing.T) {
+func TestGiteaArtifactDecision(t *testing.T)      { giteaArtifactDecision(t, newGiteaFixture, 1) }
+func TestWP07SharedArtifactDecision(t *testing.T) { giteaArtifactDecision(t, newSharedGitea, 1) }
+func TestWP07SharedRelinkDecision(t *testing.T)   { giteaArtifactDecision(t, newSharedGitea, 2) }
+func giteaArtifactDecision(t *testing.T, setup func(*testing.T) *giteaFixture, gen int64) {
 	if !native.Supported() {
 		t.Skip("Native unavailable on this host")
 	}
-	f := newGiteaFixture(t)
+	f := setup(t)
 	f.login(true)
 	remote := f.link(10, "new")
-	f.call("POST", remote+"/issues/read", issueInput{Generation: 1, OperationID: "new", Issue: "1"}, 200)
+	if gen == 2 {
+		f.call("POST", remoteBase+"/unlink", map[string]any{"projectId": f.s.remoteID(10), "generation": 1, "operationId": "unlink"}, 200)
+		f.call("POST", remoteBase+"/link", map[string]any{"repositoryId": 10, "generation": 1, "operationId": "relink", "initialIssueOperation": "new"}, 200)
+	}
+	f.call("POST", remote+"/issues/read", issueInput{Generation: gen, OperationID: "new", Issue: "1"}, 200)
 	fixture := issueFixture{s: f.s, t: t}
 	fixture.driveRFCs()
-	f.call("POST", remote+"/rfc/decide", map[string]any{"generation": 1, "version": fixture.rfc(10).Version, "action": "adopt"}, 200)
+	f.call("POST", remote+"/rfc/decide", map[string]any{"generation": gen, "version": fixture.rfc(10).Version, "action": "adopt"}, 200)
 	cfg, file := recoveryConfig(t)
 	cfg.StartKey = ""
 	cfg.ExecutionEnvironment = "fixture"
-	cfg.Archive = &archiveConfig{Endpoint: "fixture.invalid", Region: "local", Bucket: "original", RestoreBucket: "restored", RepositoryID: 10, Generation: 1, RetentionDays: 1, Operator: "owner"}
+	cfg.Archive = &archiveConfig{Endpoint: "fixture.invalid", Region: "local", Bucket: "original", RestoreBucket: "restored", RepositoryID: 10, Generation: gen, RetentionDays: 1, Operator: "owner"}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)

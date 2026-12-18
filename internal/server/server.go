@@ -159,15 +159,35 @@ func NewServer(port int) *Server {
 }
 
 // Start starts the HTTP server and blocks until Shutdown is called.
-func (s *Server) Start() error {
+func (s *Server) Start() error { return s.start(false) }
+
+// StartShared requires explicit operator configuration and an activated ledger.
+func (s *Server) StartShared() error { return s.start(true) }
+
+func (s *Server) start(shared bool) error {
 	if s.rdadCancel != nil {
 		defer s.rdadCancel()
+	}
+	if !shared && (os.Getenv("ARUN_CONTROL_DSN_FILE") != "" || os.Getenv("ARUN_CONTROL_ID") != "") {
+		return errors.New("shared control configuration requires --shared-control")
 	}
 	if s.projectSetupErr != nil {
 		return s.projectSetupErr
 	}
 	if err := s.configureWebTLS(); err != nil {
 		return err
+	}
+	var peer *http.Server
+	if shared {
+		runtime, err := s.sharedRuntime()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = runtime.db.Close() }()
+		if err := s.elect(s.rdadContext, runtime, 5*time.Second); err != nil {
+			return err
+		}
+		peer = runtime.peer
 	}
 	if s.projects != nil {
 		lease, err := rdad.TryCatalogWriter(s.projects.Directory)
@@ -227,6 +247,9 @@ func (s *Server) Start() error {
 		if err := s.recoverRDAD(s.rdadContext); err != nil {
 			return fmt.Errorf("open RDAD phase: %w", err)
 		}
+	}
+	if peer != nil {
+		return s.servePair(peer)
 	}
 	slog.Info("ARUN Web UI starting", "port", s.port)
 	if s.server.TLSConfig != nil {

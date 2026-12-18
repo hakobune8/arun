@@ -21,6 +21,8 @@ ARUN 2.0 の基準は RDAD v0.4 正式仕様です。適用する仕様とテン
 
 ## 運用と引継ぎ
 
+- [2.1 開発候補の構成図・データフロー・移行と障害時の確認手順](docs/arun-2.1-wp-07.md)
+
 - [Helm chart の設定と GitHub App の権限](charts/arun-2.0/README.md)
 - [初回 Gate の準備と開始認可](docs/arun-2.0-initial-planning.md)
 - [LiteLLM の事前確認と費用台帳](docs/arun-2.0-model-preflight.md)

@@ -23,9 +23,16 @@ import (
 	"github.com/hakobune8/arun/internal/rdad/verifylink"
 )
 
+type sharedNativeQueue struct {
+	Socket       string `json:"socket"`
+	Worker       string `json:"worker"`
+	BinarySHA256 string `json:"binarySHA256"`
+}
+
 // rdadConfig is an owner-installed grant. An HTTP request names an operation;
 // it cannot supply a checkout, a grant, a test definition or a storage path.
 type rdadConfig struct {
+	SharedNativeQueue        *sharedNativeQueue                    `json:"sharedNativeQueue,omitempty"`
 	Archive                  *archiveConfig                        `json:"evidenceArchive,omitempty"`
 	ExecutionEnvironment     string                                `json:"executionEnvironment,omitempty"`
 	PlanRevisionEnvironments []planRevisionEnvironment             `json:"planRevisionEnvironments,omitempty"`
@@ -126,6 +133,16 @@ func decodeRDADConfig(path string, raw []byte) (rdadConfig, error) {
 			}
 		}
 		roots = append(roots, *sidecar)
+	}
+	if q := config.SharedNativeQueue; q != nil {
+		if config.NativeDirectory == "" || !filepath.IsAbs(q.Socket) || filepath.Clean(q.Socket) != q.Socket || q.Worker == "" || !isWorkerDigest(q.BinarySHA256) {
+			return config, errors.New("invalid shared Native queue")
+		}
+		for _, root := range roots {
+			if rdadWithin(q.Socket, root) {
+				return config, errors.New("shared Native socket must be outside project resources")
+			}
+		}
 	}
 	for engine, tool := range config.WorkerLifecycle {
 		if tool == nil || engine != "native" && engine != "codex" || engine == "native" && config.NativeDirectory == "" || engine == "codex" && config.CodexDirectory == "" {

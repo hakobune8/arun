@@ -27,16 +27,18 @@ import (
 )
 
 var servePort int
+var sharedControl bool
 
 var serveCmd = &cobra.Command{
 	Use:   "serve",
-	Short: "Start the 2.0 project Web UI",
+	Short: "Start the project Web UI",
 	Args:  cobra.NoArgs,
 	RunE:  func(cmd *cobra.Command, _ []string) error { return runServe(cmd.Context()) },
 }
 
 func init() {
 	rootCmd.AddCommand(serveCmd)
+	serveCmd.Flags().BoolVar(&sharedControl, "shared-control", false, "require the activated 2.1 PostgreSQL ledger and peer mTLS")
 	serveCmd.Flags().IntVarP(&servePort, "port", "p", 8080, "HTTP server port")
 }
 
@@ -45,7 +47,11 @@ func runServe(parent context.Context) error {
 	defer stop()
 	srv := server.NewServer(servePort)
 	serving := make(chan error, 1)
-	go func() { serving <- srv.Start() }()
+	start := srv.Start
+	if sharedControl {
+		start = srv.StartShared
+	}
+	go func() { serving <- start() }()
 	select {
 	case err := <-serving:
 		return err

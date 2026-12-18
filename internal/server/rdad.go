@@ -45,6 +45,9 @@ func (cfg *rdadConfig) matchesNativeProject(p *remoteProject) bool {
 func (s *Server) rdadController(
 	cfg rdadConfig, //nolint:gocritic // The authorization callback retains this installed configuration snapshot.
 ) (*rdad.Controller, error) {
+	if cfg.SharedNativeQueue != nil && (s.projectBinding == nil || s.projectRegistry == nil || s.projectRegistry.control == nil) {
+		return nil, errors.New("shared Native queue requires the active control plane")
+	}
 	if err := cfg.checkVerifier(); err != nil {
 		return nil, err
 	}
@@ -107,7 +110,10 @@ func (s *Server) rdadController(
 		c.RevisionEnvironment = s.revisionEnvironment
 	}
 	c.Adapters = make(map[string]rdad.ExecutionAdapter)
-	if cfg.NativeDirectory != "" {
+	// A standalone receiver cannot read a shared assignment. Leave the
+	// named adapter unavailable at preflight unless the queue is installed.
+	shared := s.projectRegistry != nil && s.projectRegistry.control != nil
+	if cfg.NativeDirectory != "" && (!shared || cfg.SharedNativeQueue != nil) {
 		c.Adapters["native"] = codexMailbox{directory: cfg.NativeDirectory, gitDir: adapter.GitDir(), engine: "native", lifecycle: cfg.WorkerLifecycle["native"], authorize: c.CheckDispatch}
 	}
 	if cfg.CodexDirectory != "" {
@@ -174,24 +180,28 @@ func (s *Server) rdadController(
 		if err != nil {
 			return rdad.Plan{}, err
 		}
-		if !reflect.DeepEqual(current.Archive, cfg.Archive) || !reflect.DeepEqual(current.WorkerLifecycle, cfg.WorkerLifecycle) || !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
+		if !reflect.DeepEqual(current.SharedNativeQueue, cfg.SharedNativeQueue) || !reflect.DeepEqual(current.Archive, cfg.Archive) || !reflect.DeepEqual(current.WorkerLifecycle, cfg.WorkerLifecycle) || !reflect.DeepEqual(current.IndependentVerifier, cfg.IndependentVerifier) || current.NativeDirectory != cfg.NativeDirectory || current.CodexDirectory != cfg.CodexDirectory || current.StartKey != cfg.StartKey || current.Directory != cfg.Directory || current.Repository != cfg.Repository || current.OutputsDirectory != cfg.OutputsDirectory || current.ProposalDirectory != cfg.ProposalDirectory || current.EvidencePolicy != cfg.EvidencePolicy {
 			return rdad.Plan{}, errors.New("RDAD installation changed during operation")
 		}
 		return current.Plan, nil
 	}
-	if s.projectRegistry != nil && s.projectRegistry.control != nil {
+	if shared {
 		w := s.projectRegistry.control
 		regs, err := w.Registrations(context.Background())
 		if err != nil {
 			return nil, err
 		}
-		var generation int64
-		for _, r := range regs {
-			if r.ID == c.ProjectID {
-				generation = r.Generation
+		var registration *rdad.Registration
+		for id := range regs {
+			r := regs[id]
+			if r.ControllerID() == c.ProjectID {
+				if registration != nil {
+					return nil, rdad.ErrConflict
+				}
+				registration = &r
 			}
 		}
-		if err := c.BindShared(w, generation); err != nil {
+		if err := c.BindRegistration(w, registration); err != nil {
 			return nil, err
 		}
 	}
@@ -589,6 +599,13 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	if err != nil {
 		return codexbridge.Receiver{}, err
 	}
+	if cfg.SharedNativeQueue != nil {
+		return codexbridge.Receiver{}, rdad.ErrForbidden
+	}
+	return phase.nativeReceiver(&cfg, worker, binarySHA)
+}
+
+func (phase *Server) nativeReceiver(cfg *rdadConfig, worker, binarySHA string) (codexbridge.Receiver, error) {
 	if cfg.NativeDirectory == "" {
 		return codexbridge.Receiver{}, errors.New("registered Native exchange unavailable")
 	}
@@ -605,7 +622,7 @@ func NativeReceiver(grantPath, worker, binarySHA string) (codexbridge.Receiver, 
 	if json.Unmarshal(raw, &r) != nil || r.Engine != "native" || r.Worker != worker || !isWorkerDigest(binarySHA) || binarySHA != r.BinarySHA256 {
 		return codexbridge.Receiver{}, errors.New("registered Native worker identity or binary pin differs")
 	}
-	c, err := phase.rdadController(cfg)
+	c, err := phase.rdadController(*cfg)
 	if err != nil {
 		return codexbridge.Receiver{}, err
 	}
@@ -670,6 +687,25 @@ func (s *Server) recoverRDAD(ctx context.Context) error {
 	c, err := s.rdadController(cfg)
 	if err != nil {
 		return err
+	}
+	// Only the elected controller has the live writer. The isolated
+	// worker receives a bounded job over IPC, never database credentials.
+	if q := cfg.SharedNativeQueue; q != nil {
+		receiver, e := s.nativeReceiver(&cfg, q.Worker, q.BinarySHA256)
+		if e != nil {
+			return e
+		}
+		if s.recoveryWorkers != nil {
+			s.recoveryWorkers.Add(1)
+		}
+		go func() {
+			if s.recoveryWorkers != nil {
+				defer s.recoveryWorkers.Done()
+			}
+			if err := receiver.RunNativeQueue(ctx, q.Socket, 2*time.Minute); err != nil && ctx.Err() == nil {
+				slog.Warn("shared Native queue stopped", "project", s.projectBinding.ID, "error", err)
+			}
+		}()
 	}
 	if s.recoveryWorkers != nil {
 		s.recoveryWorkers.Add(1)

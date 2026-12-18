@@ -1,0 +1,5 @@
+apiVersion: v2
+name: arun-control
+description: ARUN 2.1 two-replica control plane verification candidate
+version: 2.1.0-dev.1
+type: application

@@ -29,6 +29,9 @@ func validRegistry(raw []byte, r *Registration) bool {
 		}
 	}
 	last := record.Generations[len(record.Generations)-1]
+	if r.PhaseID != "" {
+		return last.State == "active" && last.ID == r.ID && last.LegacyProjectID == r.PhaseID
+	}
 	return last.State == "active" && (last.LegacyProjectID == r.ID || last.LegacyProjectID == "" && last.ID == r.ID)
 }
 
@@ -63,10 +66,83 @@ type archivedGeneration struct {
 	Effects      map[string]effect
 }
 
+// Registry distinguishes an unused repository from a held registration.
+// A restore gap must never be interpreted as permission to relink.
+func (w *Writer) Registry(ctx context.Context, repo int64) (Registration, bool, error) {
+	var r Registration
+	err := w.update(ctx, func(d *controlData, _ time.Time) error {
+		if !d.Active {
+			return ErrFenced
+		}
+		if d.RegistrationGap {
+			return ErrPending
+		}
+		for _, p := range d.Projects {
+			if p.Registration.Repository == repo {
+				if p.Held {
+					return ErrPending
+				}
+				r = p.Registration
+				break
+			}
+		}
+		return nil
+	})
+	return r, r.ID != "", err
+}
+
+// LinkRegistry inserts only generation one after the host and operator grant
+// checks. A link cannot grant execution, an approved plan or a model budget.
+func (w *Writer) LinkRegistry(ctx context.Context, id string, repo, installation int64, raw []byte, expires time.Time) error {
+	r := Registration{ID: id, Repository: repo, Installation: installation, Generation: 1, Registry: append(json.RawMessage(nil), raw...)}
+	if repo < 1 || installation < 0 || !identifier.MatchString(id) || !validRegistry(raw, &r) {
+		return ErrInvalid
+	}
+	return w.update(ctx, func(d *controlData, now time.Time) error {
+		if !d.Active || !now.Before(expires) {
+			return ErrForbidden
+		}
+		if d.RegistrationGap {
+			return ErrPending
+		}
+		if d.Projects == nil || d.Projects[id] != nil {
+			return ErrConflict
+		}
+		for _, p := range d.Projects {
+			if p.Registration.Repository == repo {
+				return ErrConflict
+			}
+		}
+		d.Projects[id] = &sharedProject{Registration: r, Jobs: map[string]assignment{}, Effects: map[string]effect{}}
+		return nil
+	})
+}
+
+// ControllerID is the local phase identity, not the repository routing key.
+func (r *Registration) ControllerID() string {
+	if r.PhaseID != "" {
+		return r.PhaseID
+	}
+	return r.ID
+}
+
+// InitialGrant is supplied only by the authenticated start decision.
+type InitialGrant struct {
+	Phase              string
+	Plan               *Plan
+	EvidenceGeneration int64
+	Expires            time.Time
+}
+
 // SaveRegistry keeps the original history, and fences the previous phase
 // on unlink. A new registration needs its own approved plan before dispatch.
 func (w *Writer) SaveRegistry(ctx context.Context, id string, gen int64, before, after []byte) error {
-	return w.update(ctx, func(d *controlData, _ time.Time) error {
+	return w.SaveStart(ctx, id, gen, before, after, nil)
+}
+
+// SaveStart commits the approved plan and the corresponding registry CAS together.
+func (w *Writer) SaveStart(ctx context.Context, id string, gen int64, before, after []byte, grant *InitialGrant) error {
+	return w.update(ctx, func(d *controlData, now time.Time) error {
 		p, err := d.project(id, gen)
 		if err != nil {
 			return err
@@ -77,6 +153,24 @@ func (w *Writer) SaveRegistry(ctx context.Context, id string, gen int64, before,
 			return ErrConflict
 		}
 		last := record.Generations[len(record.Generations)-1]
+		if grant != nil {
+			if p.Unlinked || last.State != "active" || !identifier.MatchString(grant.Phase) || grant.Phase != last.LegacyProjectID || grant.Plan == nil || grant.Plan.Revoked || grant.Plan.Validate() != nil || !now.Before(grant.Expires) || !now.Before(grant.Plan.Expires) || (grant.EvidenceGeneration != 0 && grant.EvidenceGeneration != gen) {
+				return ErrForbidden
+			}
+			digest, err := planHash(grant.Plan)
+			if err != nil {
+				return err
+			}
+			if r.Plan != "" && (r.Plan != digest || r.ControllerID() != grant.Phase || r.EvidenceGeneration != grant.EvidenceGeneration) {
+				return ErrConflict
+			}
+			for key, other := range d.Projects {
+				if key != id && (other.Registration.ControllerID() == grant.Phase || key == grant.Phase) {
+					return ErrConflict
+				}
+			}
+			r.PhaseID, r.Plan, r.EvidenceGeneration = grant.Phase, digest, grant.EvidenceGeneration
+		}
 		switch {
 		case p.Unlinked:
 			if last.Generation != gen+1 || last.LegacyProjectID != "" || last.ID != id {

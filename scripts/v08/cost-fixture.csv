@@ -1,0 +1,6 @@
+event,wp,attempt,independent,currency,amount
+a1,A,1,pass,USD,0.10
+b1,B,1,fail,USD,0.20
+b2,B,2,pass,USD,0.30
+b2,B,2,pass,USD,0.30
+c1,C,1,pass,USD,unknown

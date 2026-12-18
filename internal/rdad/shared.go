@@ -13,6 +13,8 @@ import (
 // The operator provisions one ledger per trust domain, with a shared slot
 // limit. Phase records include their audit trail, decisions and reservations.
 type controlData struct {
+	GiteaOrigin       string `json:",omitempty"`
+	RegistrationGap   bool   `json:",omitempty"`
 	Auth              map[string]time.Time
 	Schema            int
 	Migration, Digest string
@@ -65,13 +67,25 @@ func (c *Controller) BindShared(w *Writer, generation int64) error {
 	return nil
 }
 
+// BindRegistration keeps the stable remote key across local phase binding.
+func (c *Controller) BindRegistration(w *Writer, r *Registration) error {
+	if r == nil || !identifier.MatchString(r.ID) || r.ControllerID() != c.ProjectID || r.Plan != c.planSHA || r.EvidenceGeneration != c.EvidenceGeneration {
+		return ErrConflict
+	}
+	if err := c.BindShared(w, r.Generation); err != nil {
+		return err
+	}
+	c.shared.id = r.ID
+	return nil
+}
+
 func (c *Controller) sharedProject(d *controlData) (*sharedProject, error) {
 	b := c.shared
 	p, err := d.project(b.id, b.generation)
 	if err != nil {
 		return nil, err
 	}
-	if p.Unlinked || c.ProjectID != b.id || p.Registration.Plan != c.planSHA || p.Registration.EvidenceGeneration != c.EvidenceGeneration {
+	if p.Unlinked || c.ProjectID != p.Registration.ControllerID() || p.Registration.Plan != c.planSHA || p.Registration.EvidenceGeneration != c.EvidenceGeneration {
 		return nil, ErrConflict
 	}
 	return p, nil
@@ -122,7 +136,7 @@ func (c *Controller) saveShared(st *State) error {
 		}
 		used := len(next)
 		for id, other := range d.Projects {
-			if id != c.ProjectID {
+			if id != c.shared.id {
 				used += len(other.Jobs)
 			}
 		}
@@ -157,6 +171,23 @@ func (c *Controller) claimShared(ctx context.Context, id string, rev int64) erro
 		}
 		job.Epoch, job.Started = w.epoch, true
 		p.Jobs[id] = job
+		return nil
+	})
+}
+
+// A successor must not deliver an unconfirmed job from an older writer.
+// Recheck the revision after validating the job against the snapshot.
+func (c *Controller) checkSharedDispatch(ctx context.Context, id string, rev int64) error {
+	w := c.shared.writer
+	return w.update(ctx, func(d *controlData, _ time.Time) error {
+		p, err := c.sharedProject(d)
+		if err != nil {
+			return err
+		}
+		job := p.Jobs[id]
+		if !job.Started || job.Epoch != w.epoch || job.Generation != c.shared.generation || p.Revision != rev {
+			return ErrFenced
+		}
 		return nil
 	})
 }
