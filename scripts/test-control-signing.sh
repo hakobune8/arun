@@ -23,6 +23,8 @@ render() {
 }
 render > "$tmp/render"
 grep -F "registry.invalid/arun@sha256:$digest" "$tmp/render"
+render --set-string 'nativeTransportProjects[0]=alpha' > "$tmp/transport"
+test "$(grep -Fc 'mountPath: "/run/arun-native/alpha"' "$tmp/transport")" -eq 2
 if render --set-string "image=registry.invalid/arun@sha256:$(printf '%064d' 2)" > "$tmp/rejected" 2>&1; then exit 1; fi
 grep -F 'image differs from the signed control chart' "$tmp/rejected"
 printf x >> "$chart"

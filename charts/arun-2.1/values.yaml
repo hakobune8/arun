@@ -9,3 +9,6 @@ claimA: ""
 claimB: ""
 # Leave empty until outbound restrictions and repository scope are verified.
 giteaIssueSecrets: {}
+# Operator-prepared transport/<name> directories on both claims, one per
+# registered Native project. Mount only the listed sockets' directories.
+nativeTransportProjects: []

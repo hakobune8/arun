@@ -15,6 +15,16 @@
 {{- if or (not .Values.authSecret) (not .Values.claimA) (not .Values.claimB) (eq .Values.claimA .Values.claimB) -}}
 {{- fail "supply an auth secret and separate operator-prepared claims" -}}
 {{- end -}}
+{{- if not (kindIs "slice" .Values.nativeTransportProjects) -}}
+{{- fail "nativeTransportProjects must be a list" -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range $name := .Values.nativeTransportProjects -}}
+{{- if or (not (kindIs "string" $name)) (not (regexMatch "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" $name)) (hasKey $seen $name) -}}
+{{- fail "use unique, single-component Native transport names" -}}
+{{- end -}}
+{{- $_ := set $seen $name true -}}
+{{- end -}}
 {{- $host := trimPrefix "https://" .Values.publicOrigin -}}
 {{- $provider := upper .Values.gitHost -}}
 apiVersion: v1
@@ -123,6 +133,12 @@ spec:
             - {name: local, mountPath: /var/lib/arun/config, subPath: config, readOnly: true}
             - {name: local, mountPath: /control, subPath: control, readOnly: true}
             - {name: tmp, mountPath: /tmp}
+            {{- range $name := $.Values.nativeTransportProjects }}
+            - name: local
+              mountPath: {{ printf "/run/arun-native/%s" $name | quote }}
+              subPath: {{ printf "transport/%s" $name | quote }}
+              readOnly: true
+            {{- end }}
       volumes:
         - name: local
           persistentVolumeClaim: {claimName: {{ $claim | quote }}}

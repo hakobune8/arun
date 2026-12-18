@@ -36,7 +36,30 @@ end
     abort 'write enabled by default' if env.keys.any? { |k| k.start_with?('GITEA_ISSUE_TOKEN_') }
     abort 'mutable control files' unless container['volumeMounts'].find { |v| v['mountPath'] == '/control' }['readOnly']
   end
+  abort 'transport enabled by default' if text.include?('/run/arun-native/')
+  text, status = render.call('gitHost' => host, 'nativeTransportProjects[0]' => 'alpha',
+                             'nativeTransportProjects[1]' => 'beta')
+  abort text unless status.success?
+  enabled = YAML.load_stream(text)
+  enabled.each do |doc|
+    next unless doc['kind'] == 'Deployment'
+    mounts = doc.dig('spec', 'template', 'spec', 'containers', 0, 'volumeMounts')
+    %w[alpha beta].each do |project|
+      expected = {'name' => 'local', 'mountPath' => "/run/arun-native/#{project}",
+                  'subPath' => "transport/#{project}", 'readOnly' => true}
+      abort "missing protected transport for #{project}" unless mounts.delete(expected)
+    end
+  end
+  abort 'unexpected changes outside transport mounts' unless enabled == docs
 end
+['../control', 'foo/bar', '.', 'a:b', '', 'a' * 65].each do |project|
+  _, status = render.call('nativeTransportProjects[0]' => project)
+  abort "unsafe transport accepted #{project}" if status.success?
+end
+_, status = render.call('nativeTransportProjects[0]' => 'alpha', 'nativeTransportProjects[1]' => 'alpha')
+abort 'duplicate transport accepted' if status.success?
+_, status = render.call('nativeTransportProjects' => 'alpha')
+abort 'scalar transport accepted' if status.success?
 text, status = render.call('gitHost' => 'gitea', 'giteaIssueSecrets.10' => 'fixture-ref')
 abort 'incorrect issue binding' unless status.success? && text.scan('GITEA_ISSUE_TOKEN_10').size == 2
 {'giteaIssueSecrets.10' => 'fixture-ref', 'image' => 'arun:latest', 'migrationDigest' => '', 'claimB' => 'local-a', 'gitHost' => 'other',
@@ -44,4 +67,4 @@ abort 'incorrect issue binding' unless status.success? && text.scan('GITEA_ISSUE
   _, status = render.call(key => value)
   abort "unsafe input accepted #{key}" if status.success?
 end
-puts '2 provider layouts plus a scoped reference and 7 rejected configurations passed'
+puts '2 provider layouts with and without transport, scoped reference and 15 rejected configurations passed'
